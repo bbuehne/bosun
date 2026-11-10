@@ -1598,6 +1598,37 @@ left open, recorded so they are not relitigated:
 - *A stuck Unmount all does not lock out Restart Bosun.* Each repair has its own in-flight guard,
   and Unmount all gives up after 90 s and says so.
 
+### Amendment (2026-11-09, bs-u68d): an rcd that stops answering is restarted
+
+*Context.* `RcloneProcessService` restarted rcd only when the process exited. An rcd that stays alive
+but stops answering rc calls (one cause was found by the 2026-11-09 review: its output pipes were
+never read, fixed in bs-0lq) left every mount wedged, and nothing recovered it.
+
+*Decided by the maintainer:* while rcd is Healthy, Bosun checks every 30 s that it still answers. After
+3 failed checks in a row it restarts rcd automatically. A restart drops every mount; the mounts of a
+hung rcd are usually wedged already, and the restart ends in the same reconcile-from-scratch as a
+crash restart (I1 still holds: nothing remounts without a fresh probe).
+
+- *The call is `rc/noopauth`*, not `core/version`. Both are answered without the mount lock
+  (`mountMu`, see the bs-6lu amendment), so a busy rcd in a long `mount/mount` still answers: in
+  rclone v1.75.0 the rc server runs each request on its own goroutine with no shared queue
+  (`fs/rc/rcserver/rcserver.go`, `fs/rc/jobs/job.go`). `core/version` also reads the Windows version
+  from the registry on every call, which a liveness check does not need. `rc/noopauth` needs the rc
+  credential, so it also confirms the process answering is still Bosun's own. Read from rclone's
+  source, not measured.
+- *Each check has a 10 s timeout.* Only failures in a row count; one success resets the count.
+- *The restart uses the crash-restart path.* The check marks rcd Faulted with a fault kind of its own,
+  so the health banner names the cause, kills the process and confirms its exit, and the supervise
+  loop starts a new one, so the port guard, the Job Object and the Healthy transition that triggers
+  the reconcile all apply. It is not a second restart mechanism.
+- *Sleep does not count.* No check runs while a suspend is pending or the machine is asleep, and the
+  count starts again from zero at resume, so a check that straddles a sleep cannot cause a restart.
+- *It is not rate-limited separately.* Each restart is a full start attempt, and a new rcd must answer
+  before the checks resume.
+
+*Not changed:* the watchdog (Decision 3), which restarts Bosun when the supervisor loop stalls, and
+the manual Restart rclone repair (Decision 5).
+
 ---
 
 ## ADR-021 · Restore Claude Code sessions that Windows Terminal lost
