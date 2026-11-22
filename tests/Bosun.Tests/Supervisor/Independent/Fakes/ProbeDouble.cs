@@ -34,6 +34,7 @@ internal sealed class ProbeDouble(SupervisorCallLog log) : IProbe
 
     private readonly Dictionary<string, int> shallowCounts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, int> deepCounts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> mountedCounts = new(StringComparer.Ordinal);
 
     public ShallowProbeOutcome DefaultShallow { get; set; } = ShallowProbeOutcome.Success;
 
@@ -61,7 +62,13 @@ internal sealed class ProbeDouble(SupervisorCallLog log) : IProbe
     public int ShallowCount(string hostname) =>
         shallowCounts.TryGetValue(hostname, out var n) ? n : 0;
 
+    /// <summary>Every deep-kind probe of <paramref name="hostKey"/>: the pre-mount
+    /// <see cref="IProbe.ProbeDeepAsync"/> and the mounted <see cref="IProbe.ProbeMountedAsync"/>
+    /// together, since the supervisor reads both the same way and both draw on one script (bs-8cm).</summary>
     public int DeepCount(string hostKey) => deepCounts.TryGetValue(hostKey, out var n) ? n : 0;
+
+    /// <summary>The subset of <see cref="DeepCount"/> made through <see cref="IProbe.ProbeMountedAsync"/>.</summary>
+    public int MountedCount(string hostKey) => mountedCounts.TryGetValue(hostKey, out var n) ? n : 0;
 
     public Task<ShallowProbeResult> ProbeShallowAsync(
         string hostname, int port, TimeSpan timeout, CancellationToken cancellationToken)
@@ -84,6 +91,12 @@ internal sealed class ProbeDouble(SupervisorCallLog log) : IProbe
             Elapsed = TimeSpan.Zero,
             Detail = outcome == ShallowProbeOutcome.Success ? null : $"scripted {outcome}",
         });
+    }
+
+    public Task<DeepProbeResult> ProbeMountedAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        mountedCounts[hostKey] = MountedCount(hostKey) + 1;
+        return ProbeDeepAsync(hostKey, timeout, cancellationToken);
     }
 
     public Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken)

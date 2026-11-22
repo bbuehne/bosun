@@ -228,6 +228,23 @@ internal sealed class FakeRcloneMountClient : IRcloneClient
         return vfsQueueThrows is not null ? throw vfsQueueThrows : vfsQueue;
     }
 
+    /// <summary>The fs string of every <c>vfs/refresh</c> (the mounted deep probe's call, bs-8cm).</summary>
+    public List<string> VfsRefreshFsArguments { get; } = [];
+
+    private Exception? vfsRefreshThrows;
+
+    public void MakeVfsRefreshThrow(Exception exception) => vfsRefreshThrows = exception;
+
+    public async Task RefreshVfsAsync(string fs, CancellationToken cancellationToken)
+    {
+        VfsRefreshFsArguments.Add(fs);
+        await MaybeHangAsync(cancellationToken);
+        if (vfsRefreshThrows is not null)
+        {
+            throw vfsRefreshThrows;
+        }
+    }
+
     private readonly object vfsCallGate = new();
     private int vfsCallTotal;
     private readonly List<(int Total, TaskCompletionSource Signal)> vfsCallWaiters = [];

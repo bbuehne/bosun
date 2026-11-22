@@ -192,12 +192,11 @@ public static class BosunHostFactory
         builder.Services.AddSingleton<IRcloneRemoteProvisioner, RcloneRemoteProvisioner>();
         builder.Services.AddSingleton<IWinFspDetector, WinFspDetector>();
 
-        // IRemoteRootLister is the seam E4 defined and deliberately left unimplemented (its own
-        // doc comment: "E3 owns IRcloneClient and will provide the real implementation once it
-        // lands"). HostProbe/IProbe can now be registered too -- this is the exact line E4 left
-        // as a comment ("Wire up builder.Services.AddSingleton<IProbe, HostProbe>() once E3
-        // provides it").
-        builder.Services.AddSingleton<IRemoteRootLister, RemoteRootLister>();
+        // IMountProbeTransport is the seam E4 defined (as IRemoteRootLister, bs-8cm renamed and widened
+        // it) and left for E3 to implement over IRcloneClient. HostProbe/IProbe is registered on top
+        // of it -- the line E4 left as a comment ("Wire up builder.Services.AddSingleton<IProbe,
+        // HostProbe>() once E3 provides it").
+        builder.Services.AddSingleton<IMountProbeTransport, MountProbeTransport>();
         builder.Services.AddSingleton<IProbe, HostProbe>();
 
         // E7c (bs-k41): constructing IFragmentWriter does no I/O -- no directory is created and no

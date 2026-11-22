@@ -36,7 +36,15 @@ internal sealed class FaultableProbe(ProbeDouble scripted) : IProbe
         string hostname, int port, TimeSpan timeout, CancellationToken cancellationToken) =>
         Scripted.ProbeShallowAsync(hostname, port, timeout, cancellationToken);
 
-    public Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken)
+    public Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken) =>
+        DeepAsync(hostKey, timeout, cancellationToken, Scripted.ProbeDeepAsync);
+
+    public Task<DeepProbeResult> ProbeMountedAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken) =>
+        DeepAsync(hostKey, timeout, cancellationToken, Scripted.ProbeMountedAsync);
+
+    private Task<DeepProbeResult> DeepAsync(
+        string hostKey, TimeSpan timeout, CancellationToken cancellationToken,
+        Func<string, TimeSpan, CancellationToken, Task<DeepProbeResult>> next)
     {
         Func<Exception>? factory = null;
         lock (gate)
@@ -54,6 +62,6 @@ internal sealed class FaultableProbe(ProbeDouble scripted) : IProbe
             return Task.FromException<DeepProbeResult>(factory());
         }
 
-        return Scripted.ProbeDeepAsync(hostKey, timeout, cancellationToken);
+        return next(hostKey, timeout, cancellationToken);
     }
 }

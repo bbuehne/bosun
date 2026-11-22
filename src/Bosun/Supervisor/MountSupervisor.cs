@@ -2120,6 +2120,8 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         host.ProbeTimer?.Dispose();
         host.ProbeTimer = null;
 
+        // The PRE-MOUNT deep probe (IProbe.ProbeDeepAsync): lists the mount's exact fs string, so it
+        // also proves mount.remote_path exists. The mounted probes below use ProbeMountedAsync (bs-8cm).
         var deep = await ProbeDeepSafelyAsync(host.Key, ProbeTimeout(), ct).ConfigureAwait(false);
         if (deep.Outcome != DeepProbeOutcome.Success)
         {
@@ -2145,6 +2147,14 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             if (deepHostKeyFailure is { } deepHostKeyKind)
             {
                 deepProbeFailureReason = HostKeyFailure.Describe(deepHostKeyKind);
+            }
+
+            // bs-8cm: the probe lists the mount's own directory, so a remote_path that does not exist
+            // now fails it. Say that, not rclone's bare "directory not found". Only for a failure that
+            // is not a host-key refusal; the two texts cannot both be true of one failure.
+            if (deepHostKeyFailure is null && RemotePathFailure.IsNotFound(deep.Detail))
+            {
+                deepProbeFailureReason = RemotePathFailure.Describe(host.Config.Mount.RemotePath ?? string.Empty);
             }
 
             host.ConsecutiveMountFailures++;
@@ -2188,7 +2198,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
 
         var drive = host.Config.Mount.Drive!;
-        var fs = RcloneRemoteNaming.RemoteFsPath(host.Key, host.Config.Mount.RemotePath!);
+        var fs = RcloneRemoteNaming.MountFsFor(host.Config);
 
         try
         {
@@ -2472,7 +2482,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             return;
         }
 
-        var result = await ProbeDeepSafelyAsync(host.Key, ProbeTimeout(), ct, preemption).ConfigureAwait(false);
+        // bs-8cm: the MOUNTED probe (vfs/refresh through the mount's own connections), never the
+        // pre-mount ProbeDeepAsync, which would log in afresh and pass over a dead mount.
+        var result = await ProbeMountedSafelyAsync(host.Key, ProbeTimeout(), ct, preemption).ConfigureAwait(false);
 
         if (TickPreempted(preemption, "mounted deep probe", host.Key))
         {
@@ -2626,7 +2638,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// </summary>
     /// <remarks>
     /// The VFS is identified by the exact <c>fs</c> string <see cref="TryBeginMountAsync"/> passes to
-    /// <c>mount/mount</c> (<see cref="RcloneRemoteNaming.RemoteFsPath"/>), compared ordinally with
+    /// <c>mount/mount</c> (<see cref="RcloneRemoteNaming.MountFsFor"/>), compared ordinally with
     /// the names <c>vfs/list</c> returns. No match is a failure, never a guess: another VFS's
     /// counters would say nothing about this drive, and "no activity seen" is the answer that
     /// unmounts it. A missing <c>diskCache</c> (cache mode off) or <c>metadataCache</c> is a failure
@@ -2635,7 +2647,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     private async Task<VfsPoll> PollVfsAsync(
         HostRuntime host, bool includeQueue, CancellationToken ct, CancellationToken preemption = default)
     {
-        var fs = RcloneRemoteNaming.RemoteFsPath(host.Key, host.Config.Mount.RemotePath!);
+        var fs = RcloneRemoteNaming.MountFsFor(host.Config);
 
         // The preemption token is linked in so a suspend releases a hung rcd call at once (ADR-023),
         // but it is deliberately NOT part of the catch filter below: that filter asks "is this
@@ -3409,8 +3421,8 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             // to be set whenever Drive is (mode != none); if it is somehow absent, expectedFs is
             // null and the string comparison below can never match, so the mount safely falls
             // through to the clear branch rather than being adopted on a null/empty fs.
-            var expectedFs = host?.Config.Mount.RemotePath is { } remotePath
-                ? RcloneRemoteNaming.RemoteFsPath(host.Key, remotePath)
+            var expectedFs = host?.Config.Mount.RemotePath is not null
+                ? RcloneRemoteNaming.MountFsFor(host.Config)
                 : null;
             var servesItsOwnRemote = expectedFs is not null &&
                 string.Equals(expectedFs, mount.Fs, StringComparison.Ordinal);
@@ -3715,7 +3727,8 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// </summary>
     private async Task ForceDeepProbeAfterTransitionAsync(HostRuntime host, string trigger, CancellationToken ct)
     {
-        var result = await ProbeDeepSafelyAsync(host.Key, ProbeTimeout(), ct).ConfigureAwait(false);
+        // bs-8cm: a host that is still Mounted is probed through the mount's own connections.
+        var result = await ProbeMountedSafelyAsync(host.Key, ProbeTimeout(), ct).ConfigureAwait(false);
 
         if (result.Outcome == DeepProbeOutcome.Success)
         {
@@ -4197,17 +4210,30 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
     }
 
-    /// <summary>Deep-probe counterpart of <see cref="ProbeShallowSafelyAsync"/>. Matters most in
+    /// <summary>Deep-probe counterpart of <see cref="ProbeShallowSafelyAsync"/>, for the PRE-MOUNT probe
+    /// (<see cref="IProbe.ProbeDeepAsync"/>), the only probe that authorises a mount. Matters most in
     /// <see cref="TryBeginMountAsync"/>, where the host is already in <c>Mounting</c> when the
     /// probe runs: a throw there would leave it in <c>Mounting</c> forever instead of draining.</summary>
-    private async Task<DeepProbeResult> ProbeDeepSafelyAsync(
-        string hostKey, TimeSpan timeout, CancellationToken ct, CancellationToken preemption = default)
+    private Task<DeepProbeResult> ProbeDeepSafelyAsync(
+        string hostKey, TimeSpan timeout, CancellationToken ct, CancellationToken preemption = default) =>
+        ProbeSafelyAsync(probe.ProbeDeepAsync, "Deep probe", hostKey, timeout, ct, preemption);
+
+    /// <summary>The same wrapper for the MOUNTED deep probe (<see cref="IProbe.ProbeMountedAsync"/>, bs-8cm):
+    /// the recurring probe of ADR-016 and the forced one after a transition (ADR-017). Its result
+    /// feeds the failure counters, never a mount.</summary>
+    private Task<DeepProbeResult> ProbeMountedSafelyAsync(
+        string hostKey, TimeSpan timeout, CancellationToken ct, CancellationToken preemption = default) =>
+        ProbeSafelyAsync(probe.ProbeMountedAsync, "Mounted deep probe", hostKey, timeout, ct, preemption);
+
+    private async Task<DeepProbeResult> ProbeSafelyAsync(
+        Func<string, TimeSpan, CancellationToken, Task<DeepProbeResult>> run, string what,
+        string hostKey, TimeSpan timeout, CancellationToken ct, CancellationToken preemption)
     {
         // Two tokens, never one: see ProbeShallowSafelyAsync's remarks (ADR-023, bs-4ca).
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, preemption);
         try
         {
-            var result = await probe.ProbeDeepAsync(hostKey, timeout, linked.Token).ConfigureAwait(false);
+            var result = await run(hostKey, timeout, linked.Token).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
             return result;
         }
@@ -4215,11 +4241,11 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         {
             if (preemption.IsCancellationRequested)
             {
-                logger.LogDebug(ex, "Deep probe of {HostKey} threw after being preempted by a suspend", hostKey);
+                logger.LogDebug(ex, "{Probe} of {HostKey} threw after being preempted by a suspend", what, hostKey);
             }
             else
             {
-                logger.LogWarning(ex, "Deep probe of {HostKey} threw instead of returning a result; treating as failed", hostKey);
+                logger.LogWarning(ex, "{Probe} of {HostKey} threw instead of returning a result; treating as failed", what, hostKey);
             }
 
             return new DeepProbeResult

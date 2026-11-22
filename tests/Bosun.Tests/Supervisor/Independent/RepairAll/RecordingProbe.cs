@@ -19,9 +19,17 @@ internal sealed class RecordingProbe(ProbeDouble scripted, RepairEventLog log) :
         return result;
     }
 
-    public async Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken)
+    public Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken) =>
+        DeepAsync(hostKey, timeout, cancellationToken, Scripted.ProbeDeepAsync);
+
+    public Task<DeepProbeResult> ProbeMountedAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken) =>
+        DeepAsync(hostKey, timeout, cancellationToken, Scripted.ProbeMountedAsync);
+
+    private async Task<DeepProbeResult> DeepAsync(
+        string hostKey, TimeSpan timeout, CancellationToken cancellationToken,
+        Func<string, TimeSpan, CancellationToken, Task<DeepProbeResult>> next)
     {
-        var result = await Scripted.ProbeDeepAsync(hostKey, timeout, cancellationToken).ConfigureAwait(false);
+        var result = await next(hostKey, timeout, cancellationToken).ConfigureAwait(false);
         log.Record(RepairEventLog.Deep, hostKey, result.Outcome == DeepProbeOutcome.Success);
         return result;
     }

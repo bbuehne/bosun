@@ -4,7 +4,7 @@ namespace Bosun.Tests.Rclone.Fakes;
 
 /// <summary>
 /// Scriptable <see cref="IRcloneClient"/> for testing components that depend on it
-/// (<see cref="RcloneRemoteProvisioner"/>, <see cref="RemoteRootLister"/>,
+/// (<see cref="RcloneRemoteProvisioner"/>, <see cref="MountProbeTransport"/>,
 /// <see cref="Bosun.Rclone.Process.RcloneProcessService"/>) without a real rc HTTP call
 /// (CLAUDE.md worktree-safety rules). Every call is recorded so tests can assert on what was
 /// actually sent, not just the observable outcome.
@@ -176,6 +176,19 @@ internal sealed class FakeRcloneClient : IRcloneClient
 
     public Task<IReadOnlyList<RcloneVfsQueueItem>> GetVfsQueueAsync(string fs, CancellationToken cancellationToken) =>
         Task.FromResult(IdleVfs.EmptyQueue);
+
+    /// <summary>Every <c>vfs/refresh</c> this fake was asked for, by fs string (bs-8cm).</summary>
+    public List<string> RefreshCalls { get; } = [];
+
+    private Exception? _refreshThrows;
+
+    public void RefreshThrows(Exception exception) => _refreshThrows = exception;
+
+    public Task RefreshVfsAsync(string fs, CancellationToken cancellationToken)
+    {
+        RefreshCalls.Add(fs);
+        return _refreshThrows is not null ? Task.FromException(_refreshThrows) : Task.CompletedTask;
+    }
 
     private Exception? _listThrows;
 

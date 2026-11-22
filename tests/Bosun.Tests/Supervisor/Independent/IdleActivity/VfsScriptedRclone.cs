@@ -241,6 +241,14 @@ internal sealed class VfsScriptedRclone(TimeProvider time, SupervisorCallLog log
         }
     }
 
+    /// <summary>The mounted deep probe's call (bs-8cm); nothing in the idle-activity tests drives it,
+    /// because they use a fake probe.</summary>
+    public Task RefreshVfsAsync(string fs, CancellationToken cancellationToken)
+    {
+        RecordVfs("vfs/refresh", fs);
+        return Task.CompletedTask;
+    }
+
     /// <summary>
     /// The drive whose VFS a <c>vfs/stats</c> / <c>vfs/queue</c> call names. Deliberately lenient,
     /// so that a supervisor which GUESSES at a VFS name (an indexed <c>fs[0]</c>, a trailing slash)

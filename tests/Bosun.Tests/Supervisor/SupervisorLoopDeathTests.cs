@@ -267,5 +267,8 @@ public sealed class SupervisorLoopDeathTests
 
         public Task<IReadOnlyList<RcloneVfsQueueItem>> GetVfsQueueAsync(string fs, CancellationToken ct) =>
             inner.GetVfsQueueAsync(fs, ct);
+
+        public Task RefreshVfsAsync(string fs, CancellationToken ct) =>
+            inner.RefreshVfsAsync(fs, ct);
     }
 }

@@ -220,7 +220,7 @@ public sealed class RcTimeoutHandlingTests
     [Fact]
     public async Task Rc_deep_probe_timeout_through_the_real_probe_is_a_failed_probe_that_drains_before_mounting()
     {
-        // Real HostProbe + RemoteRootLister over a fake rclone client whose operations/list times
+        // Real HostProbe + MountProbeTransport over a fake rclone client whose operations/list times
         // out: the deep-probe path end to end, with only the transport faked.
         var host = HostFixtures.OnDemand("archive", drive: "Q:");
         var config = HostFixtures.Build(HostFixtures.Global(), host);
@@ -229,7 +229,7 @@ public sealed class RcTimeoutHandlingTests
         var rclone = new FakeRcloneMountClient();
         var tcp = new FakeTcpProbeTransport();
         tcp.SucceedsImmediately();
-        var probe = new HostProbe(tcp, new RemoteRootLister(rclone, store), time, NullLogger<HostProbe>.Instance);
+        var probe = new HostProbe(tcp, new MountProbeTransport(rclone, store), time, NullLogger<HostProbe>.Instance);
         var supervisor = new MountSupervisor(store, rclone, probe, new FakeDriveTypeReader(), time, NullLogger<MountSupervisor>.Instance);
 
         var start = supervisor.StartAsync();

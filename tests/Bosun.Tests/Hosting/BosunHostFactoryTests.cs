@@ -269,7 +269,7 @@ public sealed class BosunHostFactoryTests : IDisposable
         Assert.NotNull(host.Services.GetRequiredService<ISessionMonitor>());
         Assert.NotNull(host.Services.GetRequiredService<IRcloneClient>());
         Assert.NotNull(host.Services.GetRequiredService<IFragmentWriter>());
-        Assert.NotNull(host.Services.GetRequiredService<IRemoteRootLister>());
+        Assert.NotNull(host.Services.GetRequiredService<IMountProbeTransport>());
         Assert.NotNull(host.Services.GetRequiredService<IWinFspDetector>());
 
         // bs-ds3: App.InitializeUserInterface resolves this for the dispatcher. Resolving it builds

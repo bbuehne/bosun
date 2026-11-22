@@ -21,7 +21,7 @@ public sealed class HostProbeShallowTests
     {
         var transport = new FakeTcpProbeTransport();
         transport.SucceedsImmediately();
-        var probe = CreateProbe(transport, new FakeRemoteRootLister(), new FakeTimeProvider());
+        var probe = CreateProbe(transport, new FakeMountProbeTransport(), new FakeTimeProvider());
 
         var result = await probe.ProbeShallowAsync("example-nas.internal", 22, TimeSpan.FromSeconds(5), CancellationToken.None);
 
@@ -34,7 +34,7 @@ public sealed class HostProbeShallowTests
     {
         var transport = new FakeTcpProbeTransport();
         transport.ThrowsImmediately(new SocketException((int)SocketError.ConnectionRefused));
-        var probe = CreateProbe(transport, new FakeRemoteRootLister(), new FakeTimeProvider());
+        var probe = CreateProbe(transport, new FakeMountProbeTransport(), new FakeTimeProvider());
 
         var result = await probe.ProbeShallowAsync("example-nas.internal", 22, TimeSpan.FromSeconds(5), CancellationToken.None);
 
@@ -50,7 +50,7 @@ public sealed class HostProbeShallowTests
     {
         var transport = new FakeTcpProbeTransport();
         transport.ThrowsImmediately(new SocketException((int)error));
-        var probe = CreateProbe(transport, new FakeRemoteRootLister(), new FakeTimeProvider());
+        var probe = CreateProbe(transport, new FakeMountProbeTransport(), new FakeTimeProvider());
 
         var result = await probe.ProbeShallowAsync("no-such-host.invalid", 22, TimeSpan.FromSeconds(5), CancellationToken.None);
 
@@ -62,7 +62,7 @@ public sealed class HostProbeShallowTests
     {
         var transport = new FakeTcpProbeTransport();
         transport.ThrowsImmediately(new SocketException((int)SocketError.NetworkUnreachable));
-        var probe = CreateProbe(transport, new FakeRemoteRootLister(), new FakeTimeProvider());
+        var probe = CreateProbe(transport, new FakeMountProbeTransport(), new FakeTimeProvider());
 
         var result = await probe.ProbeShallowAsync("example-nas.internal", 22, TimeSpan.FromSeconds(5), CancellationToken.None);
 
@@ -75,7 +75,7 @@ public sealed class HostProbeShallowTests
         var transport = new FakeTcpProbeTransport();
         transport.Hangs();
         var time = new FakeTimeProvider();
-        var probe = CreateProbe(transport, new FakeRemoteRootLister(), time);
+        var probe = CreateProbe(transport, new FakeMountProbeTransport(), time);
 
         var probeTask = probe.ProbeShallowAsync("example-nas.internal", 22, TimeSpan.FromSeconds(5), CancellationToken.None);
         time.Advance(TimeSpan.FromSeconds(5));
@@ -90,7 +90,7 @@ public sealed class HostProbeShallowTests
         var transport = new FakeTcpProbeTransport();
         transport.Hangs();
         var time = new FakeTimeProvider();
-        var probe = CreateProbe(transport, new FakeRemoteRootLister(), time);
+        var probe = CreateProbe(transport, new FakeMountProbeTransport(), time);
 
         var probeTask = probe.ProbeShallowAsync("example-nas.internal", 22, TimeSpan.FromSeconds(5), CancellationToken.None);
         time.Advance(TimeSpan.FromSeconds(4));
@@ -103,7 +103,7 @@ public sealed class HostProbeShallowTests
     {
         var transport = new FakeTcpProbeTransport();
         transport.Hangs();
-        var probe = CreateProbe(transport, new FakeRemoteRootLister(), new FakeTimeProvider());
+        var probe = CreateProbe(transport, new FakeMountProbeTransport(), new FakeTimeProvider());
         using var cts = new CancellationTokenSource();
 
         var probeTask = probe.ProbeShallowAsync("example-nas.internal", 22, TimeSpan.FromSeconds(30), cts.Token);
@@ -119,7 +119,7 @@ public sealed class HostProbeShallowTests
         var transport = new FakeTcpProbeTransport();
         transport.Hangs();
         var time = new FakeTimeProvider();
-        var probe = CreateProbe(transport, new FakeRemoteRootLister(), time);
+        var probe = CreateProbe(transport, new FakeMountProbeTransport(), time);
 
         var probeTask = probe.ProbeShallowAsync("example-nas.internal", 22, TimeSpan.FromSeconds(5), CancellationToken.None);
         time.Advance(TimeSpan.FromSeconds(5));
@@ -128,6 +128,6 @@ public sealed class HostProbeShallowTests
         Assert.Equal(TimeSpan.FromSeconds(5), result.Elapsed);
     }
 
-    private static HostProbe CreateProbe(FakeTcpProbeTransport transport, FakeRemoteRootLister lister, TimeProvider time) =>
+    private static HostProbe CreateProbe(FakeTcpProbeTransport transport, FakeMountProbeTransport lister, TimeProvider time) =>
         new(transport, lister, time, NullLogger<HostProbe>.Instance);
 }

@@ -153,6 +153,8 @@ internal sealed class RepairRcloneDouble(RepairEventLog log) : IRcloneClient
     public Task<IReadOnlyList<RcloneVfsQueueItem>> GetVfsQueueAsync(string fs, CancellationToken cancellationToken) =>
         Task.FromResult(IdleVfs.EmptyQueue);
 
+    public Task RefreshVfsAsync(string fs, CancellationToken cancellationToken) => Task.CompletedTask;
+
     private static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     private static string Key(string operation, string drive) => $"{operation}|{drive}";
