@@ -378,10 +378,14 @@ public sealed class RcloneProcessService(
     /// when <see cref="RcloneProcessServiceOptions.LivenessFailuresBeforeRestart"/> checks in a row failed.
     /// </summary>
     /// <remarks>
-    /// The exit signal is a token cancelled synchronously from <see cref="IRcloneProcessHandle.Exited"/>,
-    /// so a pending liveness delay (and its timer) is gone before the handler returns: the restart delay
-    /// the loop then waits out is the only timer left, which the tests' "is the loop waiting out
-    /// RestartDelay" check relies on. A process that exits while a check is in flight cancels that check,
+    /// The exit is signalled the way <see cref="WaitForUnexpectedExitAsync"/> signals it: a
+    /// <see cref="TaskCompletionSource"/> completed from <see cref="IRcloneProcessHandle.Exited"/> and
+    /// deliberately NOT <c>RunContinuationsAsynchronously</c>, so the loop's resumption stays on the call
+    /// stack of whatever raised <c>Exited</c> and a test that calls <c>SimulateExit()</c> sees the loop
+    /// already at its restart delay when that call returns. (<c>Task.Delay</c>'s own cancellation does not
+    /// give that: its task completes asynchronously, which is why the wait races the delay against this
+    /// signal instead of relying on cancelling it.) Only after that does the handler cancel the token that
+    /// ends a check in flight. A process that exits while a check is in flight therefore cancels the check,
     /// which is not a failure; the caller then handles the exit, once.
     /// </remarks>
     private async Task<Exception?> WaitWhileHealthyAsync(IRcloneProcessHandle handle, CancellationToken cancellationToken)
@@ -391,9 +395,11 @@ public sealed class RcloneProcessService(
             return null;
         }
 
+        var stopped = new TaskCompletionSource();
         using var exitSignal = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         void OnExited(object? sender, EventArgs e)
         {
+            stopped.TrySetResult();
             try
             {
                 exitSignal.Cancel();
@@ -412,14 +418,18 @@ public sealed class RcloneProcessService(
                 return null;
             }
 
+            // Shutdown or a restart: the same signal, so the wait ends without an exception.
+            await using var registration = cancellationToken.Register(
+                static state => ((TaskCompletionSource)state!).TrySetResult(), stopped);
+
             if (options.LivenessCheckInterval <= TimeSpan.Zero)
             {
                 // Liveness checking switched off: only the process's exit (or shutdown) ends the wait.
-                await WaitForUnexpectedExitAsync(handle, cancellationToken).ConfigureAwait(false);
+                await stopped.Task.ConfigureAwait(false);
                 return null;
             }
 
-            var lastFailure = await RunLivenessChecksAsync(exitSignal.Token).ConfigureAwait(false);
+            var lastFailure = await RunLivenessChecksAsync(stopped.Task, exitSignal.Token).ConfigureAwait(false);
 
             // A failure that arrives while the process is exiting is the exit, not an unresponsive rcd.
             return lastFailure is not null && !handle.HasExited && !cancellationToken.IsCancellationRequested
@@ -436,15 +446,16 @@ public sealed class RcloneProcessService(
     /// The liveness loop. Returns the last failure once
     /// <see cref="RcloneProcessServiceOptions.LivenessFailuresBeforeRestart"/> checks in a row have failed
     /// and nothing (a suspend, a resume) interrupted them, or <see langword="null"/> when
-    /// <paramref name="stopToken"/> was cancelled (the process exited, a restart or the shutdown).
+    /// <paramref name="stopped"/> completed (the process exited, a restart or the shutdown).
+    /// <paramref name="stopToken"/> is cancelled just after that, and ends a check in flight.
     /// </summary>
-    private async Task<Exception?> RunLivenessChecksAsync(CancellationToken stopToken)
+    private async Task<Exception?> RunLivenessChecksAsync(Task stopped, CancellationToken stopToken)
     {
         var failures = 0;
         Exception? lastFailure = null;
         var threshold = Math.Max(1, options.LivenessFailuresBeforeRestart);
 
-        while (!stopToken.IsCancellationRequested)
+        while (!stopped.IsCompleted)
         {
             CancellationTokenSource reset;
             bool asleep;
@@ -457,24 +468,21 @@ public sealed class RcloneProcessService(
             // Ends when Suspend or Resume replaces `reset`, or when the caller stops the loop.
             using var epoch = CancellationTokenSource.CreateLinkedTokenSource(stopToken, reset.Token);
 
-            // The wait ends by cancellation in the ordinary cases (the process exits, a suspend, a
-            // resume), so it is awaited without throwing: an exception on the process-exit path costs
-            // enough time to matter to the tests' synchronous-continuation style (see the note on
-            // WaitForUnexpectedExitAsync).
             // Asleep: no timer, nothing is checked until the resume cancels this epoch.
             var wait = asleep
                 ? Task.Delay(Timeout.Infinite, epoch.Token)
                 : Task.Delay(options.LivenessCheckInterval, timeProvider, epoch.Token);
-            await wait.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await Task.WhenAny(wait, stopped).ConfigureAwait(false);
+
+            if (stopped.IsCompleted)
+            {
+                // Takes the pending delay (and its timer) with it.
+                CancelQuietly(epoch);
+                return null;
+            }
 
             if (epoch.IsCancellationRequested)
             {
-                if (stopToken.IsCancellationRequested)
-                {
-                    // The process exited, or a restart or the shutdown stopped the loop.
-                    return null;
-                }
-
                 // A suspend or a resume replaced this epoch: sleep never counts, and the count starts
                 // again from zero with a full interval before the next check.
                 failures = 0;
@@ -519,20 +527,31 @@ public sealed class RcloneProcessService(
             }
             catch (OperationCanceledException)
             {
-                if (stopToken.IsCancellationRequested)
+                if (stopped.IsCompleted || stopToken.IsCancellationRequested)
                 {
                     // The process exited, or a restart or the shutdown stopped the loop: not a failure.
                     return null;
                 }
 
-                // A suspend or a resume interrupted the wait or the check: sleep never counts, and the
-                // count starts again from zero with a full interval before the next check.
+                // A suspend or a resume cancelled the check in flight: not a failure either.
                 failures = 0;
                 lastFailure = null;
             }
         }
 
         return null;
+    }
+
+    private static void CancelQuietly(CancellationTokenSource source)
+    {
+        try
+        {
+            source.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already gone.
+        }
     }
 
     /// <summary>One <c>rc/noopauth</c> call, bounded by <see cref="RcloneProcessServiceOptions.LivenessCheckTimeout"/>.
