@@ -75,8 +75,8 @@ public sealed record GlobalConfig
     /// only by <see cref="ConfigValidator"/>; this type accepts whatever was bound.</summary>
     public int MountedProbeIntervalSeconds { get; init; } = DefaultMountedProbeIntervalSeconds;
 
-    /// <summary>Cadence of the periodic DEEP probe (<c>operations/list</c>, via
-    /// <see cref="Probe.IProbe.ProbeDeepAsync"/>) run for every host in <c>Mounted</c>, on top of
+    /// <summary>Cadence of the periodic DEEP probe (<c>vfs/refresh</c> on the mount's own VFS, via
+    /// <see cref="Probe.IProbe.ProbeMountedAsync"/>, bs-8cm) run for every host in <c>Mounted</c>, on top of
     /// (never instead of) the shallow probe governed by <see cref="MountedProbeIntervalSeconds"/>
     /// (bs-2eg / ADR-016). A shallow TCP probe proves only that the host's port answers — it
     /// cannot detect a mount whose underlying SSH channel died while the TCP-level host stayed

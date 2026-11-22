@@ -235,7 +235,8 @@ public sealed class MountedProbeChannelTests
         var callsBefore = chain.Rclone.VfsCallTotal;
         chain.Time.Advance(DeepInterval);
         var drain = chain.Supervisor.DrainAsync();
-        await chain.Rclone.WaitForVfsCallAsync(callsBefore + 1);
+        // A bound on the wait, so a probe that never makes the call fails the test rather than hanging it.
+        await chain.Rclone.WaitForVfsCallAsync(callsBefore + 1).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.False(drain.IsCompleted, "the hung vfs/refresh should be holding the channel");
 
         chain.Time.Advance(TimeSpan.FromSeconds(4));

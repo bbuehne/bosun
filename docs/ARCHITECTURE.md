@@ -109,7 +109,8 @@ Thin typed wrapper over the rclone rc HTTP API. The endpoints in use:
 | `mount/mount` | Mount a remote at a drive letter |
 | `mount/unmount` | Unmount |
 | `mount/listmounts` | Reconcile actual state against intended state |
-| `operations/list` | Deep probe — verifies SFTP works, not just TCP |
+| `operations/list` | Pre-mount deep probe — lists the mount's own fs string (`bosun-<key>:<remote_path>`), so it verifies SFTP works and that `remote_path` exists, not just TCP |
+| `vfs/refresh` | Mounted deep probe — re-reads the root of the mount's own VFS (no `dir`, not recursive), through the mount's own connections (ADR-016, 2026-11-22 amendment) |
 | `vfs/list`, `vfs/stats`, `vfs/queue` | Idle-unmount activity and upload safety for on-demand hosts (§4 rule 7). Read-only; never `inUse` |
 
 ### `IProbe`
@@ -117,10 +118,24 @@ Two levels:
 
 - **Shallow** — TCP connect to `host:port`, 5s timeout. Cheap. This is the
   recurring liveness check.
-- **Deep** — `operations/list` on the remote root, depth 1. Proves
-  authentication and the SFTP subsystem work. Run once before each transition
-  into `Mounting`, **and** on its own recurring (slower) cadence for every host
-  already in `Mounted` — see §4 rule 3a and ADR-016.
+- **Deep** — proves authentication and the SFTP subsystem work, and does so
+  through **the mount's own fs string**, `bosun-<key>:<remote_path>` (one helper,
+  `RcloneRemoteNaming.MountFsFor`, builds it for `mount/mount` and both probes),
+  never through the remote root. rcd keeps one `Fs`, and so one pool of SSH
+  connections, per fs string; a probe that names any other string logs in afresh
+  and can succeed while every connection the mount holds is dead. Two forms:
+  - **Before a mount** (`IProbe.ProbeDeepAsync`): `operations/list` on that
+    string, depth 1. Run once before each transition into `Mounting` (§4 rule
+    2). Because it lists the mount's own directory, it also fails when
+    `remote_path` does not exist, and the failure reason says so.
+  - **On a `Mounted` host** (`IProbe.ProbeMountedAsync`): `vfs/refresh` of that
+    VFS's root directory, not recursive, on its own recurring (slower) cadence
+    — see §4 rule 3a and ADR-016 — and as the forced probe after a resume or
+    network change (ADR-017). `vfs/refresh` reports a directory it could not
+    read as an error string inside an HTTP 200 body; `RcloneClient` treats
+    that, a missing result for the root, a timeout and any other error as a
+    failure. Only the pre-mount probe ever authorises a mount.
+  Neither form touches the drive letter.
 
 TCP success does not imply SFTP success. Never mount on a shallow probe alone —
 and, symmetrically, a shallow probe continuing to succeed on a `Mounted` host
@@ -360,8 +375,9 @@ right before building any UI.
 
 1. `Mounting` is reachable **only** from `Ready`. There is no path from
    `Unreachable` or `Probing` directly to `Mounting`. (Invariant I1.)
-2. Entering `Mounting` triggers a deep probe. Deep probe failure routes to
-   `Draining`, not to `Mounted`.
+2. Entering `Mounting` triggers a deep probe (`operations/list` on the mount's
+   own fs string, §3 `IProbe`). Deep probe failure routes to `Draining`, not to
+   `Mounted`.
 
 2a. **A confirmed `mount/mount` is not yet `Mounted`: the drive must read back as
     a network drive (Invariant I7, `bs-dtk`).** Once `mount/mount` returns, the
@@ -416,7 +432,8 @@ right before building any UI.
    for the same reason: a host configured with a long idle interval must not
    inherit an unbounded unmount latency once mounted. See ADR-011.
 
-3a. While `Mounted`, a host is **also** deep-probed (`operations/list`), on its
+3a. While `Mounted`, a host is **also** deep-probed (`vfs/refresh` on the mount's
+    own VFS, through the mount's own connections; §3 `IProbe`), on its
     own cadence: `global.mounted_deep_probe_interval_seconds` (default 300),
     independent of and slower than the shallow cadence in rule 3. Shallow
     success alone is not evidence the mount is alive (§3) — only the deep probe
@@ -425,7 +442,7 @@ right before building any UI.
     — never the shallow probe's `ConsecutiveMountedFailures` — and drain after
     a fixed **2** consecutive deep-probe failures, a threshold deliberately
     smaller than the configurable `failures_before_unmount` (default 3): a
-    dead-mount signal from `operations/list` is stronger evidence than a TCP
+    dead-mount signal from `vfs/refresh` is stronger evidence than a TCP
     timeout, so it should not need as many consecutive confirmations. A
     deep-probe success resets `ConsecutiveDeepProbeFailures` to zero,
     independently of whatever the shallow counter reads. The two counters are
