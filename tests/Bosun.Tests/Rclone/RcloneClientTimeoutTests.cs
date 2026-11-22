@@ -15,7 +15,7 @@ public sealed class RcloneClientTimeoutTests
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(10);
 
     public static TheoryData<string> Endpoints =>
-        new() { "core/version", "rc/noopauth", "config/get", "config/create", "mount/mount", "mount/unmount", "mount/listmounts", "operations/list" };
+        new() { "core/version", "rc/noopauth", "config/get", "config/create", "mount/mount", "mount/unmount", "mount/listmounts", "operations/list", "vfs/refresh" };
 
     private static TimeSpan ExpectedTimeout(string endpoint) => endpoint switch
     {
@@ -26,6 +26,7 @@ public sealed class RcloneClientTimeoutTests
         "mount/unmount" => RcloneClient.UnmountTimeout,
         "mount/mount" => RcloneClient.MountTimeout,
         "operations/list" => RcloneClient.ListTimeout,
+        "vfs/refresh" => RcloneClient.VfsRefreshTimeout,
         _ => throw new ArgumentOutOfRangeException(nameof(endpoint), endpoint, null),
     };
 
@@ -39,6 +40,7 @@ public sealed class RcloneClientTimeoutTests
         "mount/unmount" => client.UnmountAsync("Q:", ct),
         "mount/listmounts" => client.ListMountsAsync(ct),
         "operations/list" => client.ListAsync("bosun-example-nas:", "", ct),
+        "vfs/refresh" => client.RefreshVfsAsync("bosun-example-nas:/srv", ct),
         _ => throw new ArgumentOutOfRangeException(nameof(endpoint), endpoint, null),
     };
 
@@ -148,6 +150,7 @@ public sealed class RcloneClientTimeoutTests
         Assert.True(RcloneClient.ListMountsTimeout < RcloneClient.UnmountTimeout);
         Assert.True(RcloneClient.UnmountTimeout < RcloneClient.MountTimeout);
         Assert.True(RcloneClient.ListTimeout > TimeSpan.FromSeconds(Bosun.Configuration.GlobalConfig.DefaultProbeTimeoutSeconds));
+        Assert.True(RcloneClient.VfsRefreshTimeout > TimeSpan.FromSeconds(Bosun.Configuration.GlobalConfig.DefaultProbeTimeoutSeconds));
 
         // All well under HttpClient's 100 s default, which the old code relied on.
         Assert.True(RcloneClient.MountTimeout < TimeSpan.FromSeconds(100));

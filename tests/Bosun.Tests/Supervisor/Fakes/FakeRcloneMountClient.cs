@@ -74,6 +74,9 @@ internal sealed class FakeRcloneMountClient : IRcloneClient
 
     public int ListCallCount { get; private set; }
 
+    /// <summary>The fs string of every <see cref="ListAsync"/> call, in order (bs-8cm).</summary>
+    public List<string> ListFsArguments { get; } = [];
+
     /// <summary>The next <see cref="GetVersionAsync"/> call throws <paramref name="exception"/> --
     /// an <c>rclone rcd</c> that has not answered <c>core/version</c> yet (bs-brv/ADR-017's rcd-health
     /// gate on re-derivation after a resume or network change). One-shot, same shape as
@@ -303,6 +306,7 @@ internal sealed class FakeRcloneMountClient : IRcloneClient
     public Task<IReadOnlyList<RcloneListItem>> ListAsync(string fs, string remote, CancellationToken cancellationToken)
     {
         ListCallCount++;
+        ListFsArguments.Add(fs);
 
         return listThrows is not null
             ? Task.FromException<IReadOnlyList<RcloneListItem>>(listThrows)
