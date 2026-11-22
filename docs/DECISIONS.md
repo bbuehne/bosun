@@ -1060,6 +1060,41 @@ unchanged; only the arithmetic is corrected. `docs/ARCHITECTURE.md` §6 and
 `2D + 2P`.
 
 
+### Amendment (2026-11-22, `bs-8cm`): the deep probe goes through the mount's own connections
+
+*Context.* Found by the 2026-11-09 whole-project review, confirmed from rclone v1.75.0 source (read,
+not run). Decision 2 says the deep probe goes to rcd "exactly as the pre-mount deep probe does", and
+the Context assumes that checks the channel the mount depends on. It does not:
+
+- rcd caches one Fs object per canonical fs string (`fs/cache/cache.go`), and each sftp Fs has its own
+  pool of SSH connections (`backend/sftp/sftp.go`, `getSftpConnection`). The deep probe listed
+  `bosun-<key>:`; the mount uses `bosun-<key>:<remote_path>`. With a `remote_path` they are two pools,
+  and the probe always used a connection of its own.
+- A pooled connection is handed out without a liveness check (only `c.closed()`, which sees a death
+  the SSH library has already noticed), and an idle mount sends no keepalives. A connection that died
+  silently stays in the mount's pool; the next operation on it can block for minutes.
+- So a fresh login from the probe succeeded whenever the host was reachable, which is exactly the
+  case items 4 and 5 of the v1 definition of done depend on catching.
+- rclone closes a pool after `idle_timeout` (default 60 s) unused; the mount's next operation then
+  dials a fresh connection. The danger is a dead connection in a pool that is in use.
+
+*Decided by the maintainer:*
+
+1. A `Mounted` host's deep probe calls rc **`vfs/refresh`** on the mount's exact fs string (the VFS
+   name `mount/mount` was given), bounded by `probe_timeout_seconds`. That re-reads a directory
+   through the mount's own Fs and connection pool. A timeout or error is a deep failure and feeds
+   Decision 3's counter and I2 unchanged.
+2. The pre-mount deep probe lists the mount's exact fs string (`bosun-<key>:<remote_path>`), not the
+   remote root. It therefore also proves `remote_path` exists before the host is mounted.
+3. One helper builds the fs string, and the mount, the pre-mount probe and the mounted probe all use
+   it; a test pins that they agree.
+4. Neither probe touches the drive letter (Decision 2 stands).
+
+*To be checked against real rclone, by the maintainer:* cut the network under a live, in-use mount
+(for example a firewall rule blocking the host) and confirm the mounted deep probe fails within
+`probe_timeout_seconds`; and confirm `vfs/refresh` on a healthy mount succeeds without visible cost.
+If either fails, this decision is reopened.
+
 ---
 
 ## ADR-017 — State that survived a transition is not trusted
