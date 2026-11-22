@@ -114,6 +114,13 @@ internal sealed class FaultInjectingRcloneClient : IRcloneClient, IDisposable
         return _inner.GetVersionAsync(cancellationToken);
     }
 
+    // Deliberately forwarded, never failed (bs-u68d). T9 part E tests the supervisor's remount record
+    // across a window where rcd "does not answer" core/version and mount/mount. rcd is really fine, and
+    // RcloneProcessService's liveness check (rc/noopauth) must keep seeing that: if it failed here too,
+    // three failed checks would restart rcd in the middle of the window and change what the test observes.
+    public Task NoopAuthAsync(CancellationToken cancellationToken) =>
+        _inner.NoopAuthAsync(cancellationToken);
+
     public Task<RcloneMountResult> MountAsync(RcloneMountRequest request, CancellationToken cancellationToken)
     {
         ThrowIfInWindow("mount/mount");

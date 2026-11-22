@@ -159,6 +159,8 @@ internal sealed class VersionGatedRclone(RcloneDouble inner, SupervisorCallLog l
 
     public int VersionCalls { get; private set; }
 
+    public Task NoopAuthAsync(CancellationToken cancellationToken) => inner.NoopAuthAsync(cancellationToken);
+
     public Task<RcloneVersionInfo> GetVersionAsync(CancellationToken cancellationToken)
     {
         VersionCalls++;

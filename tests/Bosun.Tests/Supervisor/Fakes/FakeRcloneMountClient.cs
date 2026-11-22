@@ -84,6 +84,8 @@ internal sealed class FakeRcloneMountClient : IRcloneClient
     public int UnmountCallCountFor(string mountPoint) =>
         unmountCallCounts.TryGetValue(mountPoint, out var count) ? count : 0;
 
+    public Task NoopAuthAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     public Task<RcloneVersionInfo> GetVersionAsync(CancellationToken cancellationToken)
     {
         GetVersionCallCount++;

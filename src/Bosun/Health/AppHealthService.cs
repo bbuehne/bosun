@@ -372,6 +372,8 @@ public sealed class AppHealthService : IAppHealth, IAppHealthReporter, IDisposab
                 (HealthIssueCodes.RclonePortHeld, "Another program is using rclone's control port"),
             RcloneProcessFaultKind.ProcessExitedUnexpectedly =>
                 (HealthIssueCodes.RcloneExitedUnexpectedly, "rclone stopped unexpectedly"),
+            RcloneProcessFaultKind.StoppedAnswering =>
+                (HealthIssueCodes.RcloneStoppedAnswering, "rclone stopped answering and Bosun restarted it"),
 
             // FaultKind.None with Status Faulted should not happen; it still must not hide the fault.
             _ => (HealthIssueCodes.RcloneNotRunning, "rclone is not running"),

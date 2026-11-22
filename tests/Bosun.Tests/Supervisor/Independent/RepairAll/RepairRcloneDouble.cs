@@ -54,6 +54,8 @@ internal sealed class RepairRcloneDouble(RepairEventLog log) : IRcloneClient
 
     public void FailListMounts(Func<Exception> fault, int times) => SetFault(RepairEventLog.ListMounts, fault, times);
 
+    public Task NoopAuthAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     public Task<RcloneVersionInfo> GetVersionAsync(CancellationToken cancellationToken) =>
         Task.FromResult(new RcloneVersionInfo { Version = "v1.71.2-repair-double" });
 

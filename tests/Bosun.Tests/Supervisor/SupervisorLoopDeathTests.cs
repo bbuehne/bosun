@@ -226,6 +226,8 @@ public sealed class SupervisorLoopDeathTests
     /// the supervisor makes.</summary>
     private sealed class SlowRcloneClient(IRcloneClient inner, Action<string> onCall) : IRcloneClient
     {
+        public Task NoopAuthAsync(CancellationToken ct) => inner.NoopAuthAsync(ct);
+
         public Task<RcloneVersionInfo> GetVersionAsync(CancellationToken ct)
         {
             onCall(nameof(GetVersionAsync));

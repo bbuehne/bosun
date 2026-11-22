@@ -67,6 +67,12 @@ public sealed class RcloneClient : IRcloneClient
     /// there is no value in waiting longer.</summary>
     internal static readonly TimeSpan VersionTimeout = TimeSpan.FromSeconds(5);
 
+    /// <summary>rc/noopauth (bs-u68d): echoes its input from rcd's memory, no remote I/O and no mount
+    /// lock. It is the liveness check, so a slow answer means "not answering". 10 s because
+    /// <see cref="Process.RcloneProcessServiceOptions.LivenessCheckTimeout"/> is 10 s: the service
+    /// bounds each check itself, and this is the same bound for any other caller.</summary>
+    internal static readonly TimeSpan NoopAuthTimeout = TimeSpan.FromSeconds(10);
+
     /// <summary>config/get and config/create: edit rcd's in-memory config (no remote I/O), so they
     /// are quick, but they are not health pings and may serialise behind other config work.</summary>
     internal static readonly TimeSpan ConfigTimeout = TimeSpan.FromSeconds(10);
@@ -143,6 +149,12 @@ public sealed class RcloneClient : IRcloneClient
             Os = TryGetString(body, "os"),
             Arch = TryGetString(body, "arch"),
         };
+    }
+
+    public async Task NoopAuthAsync(CancellationToken cancellationToken)
+    {
+        // No parameters: https://rclone.org/rc/#rc-noopauth. The echoed output is not read.
+        await PostAsync("rc/noopauth", body: null, NoopAuthTimeout, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task CreateConfigAsync(

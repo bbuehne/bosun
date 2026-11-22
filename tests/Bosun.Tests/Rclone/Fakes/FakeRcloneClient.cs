@@ -25,7 +25,15 @@ internal sealed class FakeRcloneClient : IRcloneClient
     // as the real rc API would.
     private readonly List<RcloneMountInfo> _mounts = [];
 
+    // bs-u68d: rc/noopauth is RcloneProcessService's liveness check. Scripted like core/version; an
+    // empty script means "rcd answered". The script is taken under a lock (the supervise loop calls this
+    // from a pool thread) and run outside it.
+    private readonly object _noopAuthGate = new();
+    private readonly Queue<Func<CancellationToken, Task>> _noopAuthScript = new();
+
     public List<string> GetVersionCalls { get; } = [];
+
+    public int NoopAuthCallCount { get; private set; }
     public List<(string RemoteName, string Type, IReadOnlyDictionary<string, string> Parameters)> CreateConfigCalls { get; } = [];
     public List<string> GetConfigCalls { get; } = [];
     public List<RcloneMountRequest> MountCalls { get; } = [];
@@ -44,6 +52,32 @@ internal sealed class FakeRcloneClient : IRcloneClient
     /// <summary>Scripts one GetVersionAsync call with arbitrary behaviour (e.g. a side effect such as
     /// simulating the child process exiting, then a failure).</summary>
     public void EnqueueVersionScript(Func<Task<RcloneVersionInfo>> script) => _versionScript.Enqueue(script);
+
+    /// <summary>Scripts the next <see cref="NoopAuthAsync"/> call: it fails with <paramref name="exception"/>.</summary>
+    public void EnqueueNoopAuthFailure(Exception exception) =>
+        EnqueueNoopAuthScript(_ => Task.FromException(exception));
+
+    /// <summary>Scripts the next <see cref="NoopAuthAsync"/> call with arbitrary behaviour -- e.g. one that
+    /// only completes when a test says so, or only when the token it was given is cancelled.</summary>
+    public void EnqueueNoopAuthScript(Func<CancellationToken, Task> script)
+    {
+        lock (_noopAuthGate)
+        {
+            _noopAuthScript.Enqueue(script);
+        }
+    }
+
+    public Task NoopAuthAsync(CancellationToken cancellationToken)
+    {
+        Func<CancellationToken, Task>? next;
+        lock (_noopAuthGate)
+        {
+            NoopAuthCallCount++;
+            _noopAuthScript.TryDequeue(out next);
+        }
+
+        return next is null ? Task.CompletedTask : next(cancellationToken);
+    }
 
     public Task<RcloneVersionInfo> GetVersionAsync(CancellationToken cancellationToken)
     {

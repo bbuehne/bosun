@@ -430,6 +430,8 @@ internal sealed class HoldableRclone(RcloneDouble inner, TimeProvider time) : IR
         }
     }
 
+    public Task NoopAuthAsync(CancellationToken cancellationToken) => inner.NoopAuthAsync(cancellationToken);
+
     public Task<RcloneVersionInfo> GetVersionAsync(CancellationToken cancellationToken) =>
         Through("version", null, cancellationToken, () => inner.GetVersionAsync(cancellationToken));
 
