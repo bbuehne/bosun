@@ -224,6 +224,36 @@ public sealed class RcloneClientTests
         await Assert.ThrowsAsync<RcloneRcException>(() => client.GetVersionAsync(CancellationToken.None));
     }
 
+    // -- bs-u68d: rc/noopauth, the liveness check ---------------------------------------------
+
+    [Fact]
+    public async Task NoopAuthAsync_posts_to_rc_noopauth_with_Basic_auth_and_no_parameters()
+    {
+        var credential = new RcloneRcCredential("bosun-test-user", "bosun-test-pass");
+        var (client, handler) = CreateClient(credential);
+        handler.EnqueueJson(HttpStatusCode.OK, "{}");
+
+        await client.NoopAuthAsync(CancellationToken.None);
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal("rc/noopauth", request.Endpoint);
+        Assert.Equal("{}", request.Body);
+        AssertBasicAuth(request.Authorization, credential);
+    }
+
+    [Fact]
+    public async Task NoopAuthAsync_turns_an_HTTP_401_into_an_RcloneRcException_that_carries_the_status()
+    {
+        // The credential is what makes this call a proof that the process answering is Bosun's own rcd.
+        var (client, handler) = CreateClient();
+        handler.EnqueueJson(HttpStatusCode.Unauthorized, "{\"error\":\"unauthorized\"}");
+
+        var ex = await Assert.ThrowsAsync<RcloneRcException>(() => client.NoopAuthAsync(CancellationToken.None));
+
+        Assert.Equal(401, ex.HttpStatusCode);
+        Assert.Equal("rc/noopauth", ex.Endpoint);
+    }
+
     // -- bs-ard: Basic auth on every request ------------------------------------------------
 
     [Fact]
@@ -242,6 +272,7 @@ public sealed class RcloneClientTests
 
     [Theory]
     [InlineData("core/version")]
+    [InlineData("rc/noopauth")]
     [InlineData("config/create")]
     [InlineData("config/get")]
     [InlineData("mount/mount")]
@@ -258,6 +289,9 @@ public sealed class RcloneClientTests
         {
             case "core/version":
                 await client.GetVersionAsync(CancellationToken.None);
+                break;
+            case "rc/noopauth":
+                await client.NoopAuthAsync(CancellationToken.None);
                 break;
             case "config/create":
                 await client.CreateConfigAsync("bosun-example-nas", "sftp", new Dictionary<string, string>(), CancellationToken.None);

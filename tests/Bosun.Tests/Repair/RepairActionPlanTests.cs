@@ -28,6 +28,7 @@ public sealed class RepairActionPlanTests
     [InlineData(HealthIssueCodes.RcloneExitedBeforeHealthy)]
     [InlineData(HealthIssueCodes.RclonePortHeld)]
     [InlineData(HealthIssueCodes.RcloneExitedUnexpectedly)]
+    [InlineData(HealthIssueCodes.RcloneStoppedAnswering)]
     [InlineData(HealthIssueCodes.RcloneNotRunning)]
     public void Rclone_issues_lead_with_Restart_rclone(string code)
     {

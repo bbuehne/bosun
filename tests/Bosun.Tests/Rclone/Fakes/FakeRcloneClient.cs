@@ -33,7 +33,27 @@ internal sealed class FakeRcloneClient : IRcloneClient
 
     public List<string> GetVersionCalls { get; } = [];
 
+    private readonly List<(int Count, TaskCompletionSource Tcs)> _noopAuthWaiters = [];
+
     public int NoopAuthCallCount { get; private set; }
+
+    /// <summary>Completes once <see cref="NoopAuthAsync"/> has been called at least
+    /// <paramref name="count"/> times (immediately, if it already has). The deterministic way to wait for
+    /// "the liveness check has started" without a sleep.</summary>
+    public Task WhenNoopAuthCallsAtLeastAsync(int count)
+    {
+        lock (_noopAuthGate)
+        {
+            if (NoopAuthCallCount >= count)
+            {
+                return Task.CompletedTask;
+            }
+
+            var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _noopAuthWaiters.Add((count, tcs));
+            return tcs.Task;
+        }
+    }
     public List<(string RemoteName, string Type, IReadOnlyDictionary<string, string> Parameters)> CreateConfigCalls { get; } = [];
     public List<string> GetConfigCalls { get; } = [];
     public List<RcloneMountRequest> MountCalls { get; } = [];
@@ -70,10 +90,28 @@ internal sealed class FakeRcloneClient : IRcloneClient
     public Task NoopAuthAsync(CancellationToken cancellationToken)
     {
         Func<CancellationToken, Task>? next;
+        List<TaskCompletionSource>? satisfied = null;
         lock (_noopAuthGate)
         {
             NoopAuthCallCount++;
             _noopAuthScript.TryDequeue(out next);
+
+            for (var i = _noopAuthWaiters.Count - 1; i >= 0; i--)
+            {
+                if (NoopAuthCallCount >= _noopAuthWaiters[i].Count)
+                {
+                    (satisfied ??= []).Add(_noopAuthWaiters[i].Tcs);
+                    _noopAuthWaiters.RemoveAt(i);
+                }
+            }
+        }
+
+        if (satisfied is not null)
+        {
+            foreach (var tcs in satisfied)
+            {
+                tcs.TrySetResult();
+            }
         }
 
         return next is null ? Task.CompletedTask : next(cancellationToken);
