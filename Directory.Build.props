@@ -12,14 +12,6 @@
     <AnalysisLevel>latest</AnalysisLevel>
 
     <!--
-      Locked restore (bs-qga, ADR-001 amendment). Each project commits a packages.lock.json and CI
-      and release.yml restore in locked mode, so a package version cannot change between the
-      commit that CI tested and the Bosun.exe that ships. After changing a PackageReference,
-      regenerate the lock files with `dotnet restore` and its force-evaluate flag (docs/OPERATIONS.md).
-    -->
-    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-
-    <!--
       NEVER set PublishTrimmed here or in any project. Trimming is
       unsupported for WPF and fails at runtime in non-obvious ways.
       See CLAUDE.md §4 and .github/workflows/release.yml.
