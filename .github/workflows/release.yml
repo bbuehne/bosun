@@ -3,21 +3,72 @@ name: release
 on:
   push:
     tags: ['v*']
+  # Re-run a release for an existing tag: pick the tag, not a branch, in the "Use workflow from"
+  # box. The `verify` job refuses any other ref.
   workflow_dispatch:
 
+# Nothing is writable by default. Only the `publish` job, which uploads, asks for more.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  # Builds and tests the tagged commit, then hands two files to `publish`. Runs with a read-only
+  # token, so the code under test never holds a token that can write to the repository.
+  verify:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      # Full history, so the ancestry check below can see origin/main.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      # Work has reached a tag without ever reaching main before (CLAUDE.md section 5), and
+      # workflow_dispatch can run from any ref. A release is only ever cut from a commit that is
+      # already on main, i.e. one that went through main's build.yml.
+      - name: Refuse a commit that is not on main
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::A release must run from a tag, but this run is on $REF_TYPE '$REF_NAME'. Pick the tag in 'Use workflow from'."
+            exit 1
+          fi
+          if ! git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then
+            echo "::error::origin/main is not available in this checkout, so the commit cannot be checked against it."
+            exit 1
+          fi
+          # HEAD, not $GITHUB_SHA: it is the commit the checkout resolved, whatever kind of tag
+          # object the ref names.
+          commit=$(git rev-parse HEAD)
+          echo "Tag $REF_NAME -> commit $commit (GITHUB_SHA=$GITHUB_SHA)"
+          rc=0
+          git merge-base --is-ancestor "$commit" refs/remotes/origin/main || rc=$?
+          if [ "$rc" -eq 1 ]; then
+            echo "::error::Refusing to release $commit: it is not an ancestor of origin/main. Merge it to main, let build.yml pass there, then tag a commit on main."
+            exit 1
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::git merge-base --is-ancestor failed with exit code $rc."
+            exit "$rc"
+          fi
+          echo "OK: $commit is on origin/main."
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: '10.0.x'
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --no-restore -c Release
+
+      # The full suite, as build.yml runs it. A failure here fails the job, `publish` never
+      # starts, and nothing is uploaded.
+      - name: Test
+        run: dotnet test --no-build -c Release --verbosity normal
 
       # The publish shape (single-file, self-contained, win-x64, compressed) lives in
       # src/Bosun/Bosun.csproj, NOT here — so that a local `dotnet publish` produces exactly what
@@ -27,7 +78,7 @@ jobs:
       # PublishTrimmed is deliberately absent there and must stay absent: trimming is unsupported
       # for WPF and fails at runtime in non-obvious ways.
       - name: Publish
-        run: dotnet publish src/Bosun/Bosun.csproj -c Release -o publish
+        run: dotnet publish src/Bosun/Bosun.csproj -c Release --no-restore -o publish
 
       - name: Report artifact size
         shell: pwsh
@@ -35,8 +86,51 @@ jobs:
           $exe = Get-Item publish/Bosun.exe
           "Bosun.exe: {0:N0} bytes ({1:N0} MB)" -f $exe.Length, ($exe.Length / 1MB)
 
-      - name: Upload to release
-        uses: softprops/action-gh-release@v2
+      # sha256sum format: "<lowercase hex>, two spaces, file name, newline". Written with explicit
+      # bytes (no BOM, LF) because Set-Content and Out-File add CRLF, which `sha256sum -c` reads
+      # as part of the file name.
+      - name: Compute SHA-256
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath publish/Bosun.exe).Hash.ToLowerInvariant()
+          $line = "$hash  Bosun.exe`n"
+          [System.IO.File]::WriteAllText("$PWD/publish/Bosun.exe.sha256", $line, [System.Text.UTF8Encoding]::new($false))
+          "Bosun.exe SHA-256: $hash"
+
+      - name: Hand the release files to the publish job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          files: publish/Bosun.exe
+          name: release-files
+          path: |
+            publish/Bosun.exe
+            publish/Bosun.exe.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only job with a write token. It checks out nothing and runs no repository code: it
+  # re-checks the hash and uploads what `verify` built and tested.
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the release files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: dist
+
+      - name: Check the hash matches the exe
+        run: |
+          cd dist
+          sha256sum --check Bosun.exe.sha256
+
+      - name: Upload to release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          files: |
+            dist/Bosun.exe
+            dist/Bosun.exe.sha256
           generate_release_notes: true
+          fail_on_unmatched_files: true
