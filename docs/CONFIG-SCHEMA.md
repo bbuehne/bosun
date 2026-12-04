@@ -167,6 +167,41 @@ Reject the whole config, keep the previous one, and surface the error if any of:
   every mount; `null`/absent is not rejected — only an explicit `false`)
 - `idle_unmount_seconds` negative
 - `identity_file` path does not resolve to an existing file
+- a host value that reaches the `ssh` command line outside its allow-list (bs-6fj). These five
+  values are placed into `ssh [-t] -i "<identity_file>" -p <port> -- <user>@<hostname> [tmux new -A -s <session>]`,
+  which `cmd.exe` runs when `session.reconnect` is on. A value outside the allow-list is
+  **rejected at load — never escaped or rewritten**, because a value that needed escaping is not
+  one the author meant. Each rule has its own id, and all of them apply to every host, whatever
+  its `mount.mode`:
+  - `invalid-hostname` — `hostname` is not one of: an RFC 1123 DNS name (ASCII letters, digits
+    and `-` in dot-separated labels of 1–63 characters, no label starting or ending with `-`,
+    253 characters in total); an IPv4 literal (`192.0.2.10` is
+    a legal DNS-grammar string, so it passes by the same rule); or an **unbracketed** IPv6
+    literal (`2001:db8::1`). A single-label alias such as `nas` passes. A leading `-` fails,
+    because every label must start with a letter or digit. Also rejected: an empty value, a
+    trailing dot, `_`, non-ASCII letters, a bracketed IPv6 (`[2001:db8::1]`), an IPv6 zone id
+    (`fe80::1%eth0` — it contains `%`), and any of `& | " % ! ) ^ ;`, whitespace or a newline.
+    Unbracketed IPv6 is the form to write: ssh takes the host as everything after the last `@`,
+    and OpenSSH 9.7 on Windows resolved `ssh -G -- someuser@2001:db8::1` to hostname
+    `2001:db8::1` and user `someuser`. Brackets are not needed in `user@host`, and `scp` /
+    `ssh://` URI syntax is not what Bosun emits.
+  - `invalid-user` — `user` is empty, starts with `-`, or contains anything outside
+    `[A-Za-z0-9._-]`. `user@domain` and `DOMAIN\user` forms are therefore rejected.
+  - `invalid-port` — `port` outside `1`–`65535`.
+  - `invalid-tmux-session` — `session.tmux_session`, **when a value is given** (whatever
+    `session.tmux` says), starts with `-` or contains anything outside `[A-Za-z0-9._-]`. An empty
+    or absent value is not this rule's business: with `tmux = true` it is
+    `tmux-requires-session` (below), and with `tmux = false` it is fine.
+  - `invalid-identity-file-characters` — `identity_file` contains a double quote (`"`), `%`, `!`
+    or a control character (newline, tab, NUL, ...), or ends with a backslash (which would turn the
+    closing quote into a literal `\"`). The path is placed inside double quotes in a
+    `cmd.exe` command line, where these are the characters that break out of the quotes or are
+    expanded. Only a leading `~` is ever expanded (`ExpandHome`), so `%VAR%` was never supported.
+    This rule is separate from `identity-file-not-found`; a path can trip both.
+
+  `BuildSshInvocation` also writes `--` immediately before `<user>@<hostname>` (after every
+  option), so ssh can never read the destination as an option. That is a second layer; the
+  rules above are the guard.
 - `backoff_seconds` empty or containing non-positive values
 - `probe.interval_seconds` negative
 - `global.mounted_probe_interval_seconds` zero or negative — a mounted host must

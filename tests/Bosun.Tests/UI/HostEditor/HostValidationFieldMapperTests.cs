@@ -30,6 +30,11 @@ public sealed class HostValidationFieldMapperTests
     [InlineData("identity-file-not-found", HostFormFieldId.IdentityFile)]
     [InlineData("negative-probe-interval", HostFormFieldId.ProbeIntervalSeconds)]
     [InlineData("tmux-requires-session", HostFormFieldId.TmuxSession)]
+    [InlineData("invalid-hostname", HostFormFieldId.Hostname)]
+    [InlineData("invalid-user", HostFormFieldId.User)]
+    [InlineData("invalid-port", HostFormFieldId.Port)]
+    [InlineData("invalid-tmux-session", HostFormFieldId.TmuxSession)]
+    [InlineData("invalid-identity-file-characters", HostFormFieldId.IdentityFile)]
     public void Map_HostSpecificRule_MapsToExpectedField(string rule, HostFormFieldId expected)
     {
         var errors = new[] { new ConfigValidationError(rule, $"hosts.example: {rule} went wrong") };

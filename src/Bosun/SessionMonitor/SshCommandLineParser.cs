@@ -34,9 +34,11 @@ public sealed record SshTarget
 /// <para>
 /// Recognises the form E7 emits (ADR-013 as amended by bs-dkm):
 /// <code>
-/// ssh -i &lt;identity&gt; -p &lt;port&gt; &lt;user&gt;@&lt;hostname&gt;
-/// ssh -t -i &lt;identity&gt; -p &lt;port&gt; &lt;user&gt;@&lt;hostname&gt; tmux new -A -s &lt;session&gt;
+/// ssh -i &lt;identity&gt; -p &lt;port&gt; -- &lt;user&gt;@&lt;hostname&gt;
+/// ssh -t -i &lt;identity&gt; -p &lt;port&gt; -- &lt;user&gt;@&lt;hostname&gt; tmux new -A -s &lt;session&gt;
 /// </code>
+/// (<c>--</c> since bs-6fj; a command line without it, such as a hand-launched one, parses the
+/// same way).
 /// and, deliberately, a good deal more besides. Before bs-dkm this parser accepted exactly two
 /// rigid shapes and rejected anything carrying a flag it did not know, which was defensible only
 /// while E7 emitted one of those two shapes verbatim. Now that E7 emits flags of its own, that
@@ -103,6 +105,18 @@ public static class SshCommandLineParser
         for (var i = 1; i < tokens.Count; i++)
         {
             var token = tokens[i];
+
+            if (token == "--")
+            {
+                // End of options (bs-6fj: E7 emits it before the destination). The next token is
+                // the target even if it starts with '-'; with nothing after it there is no target.
+                if (i + 1 < tokens.Count)
+                {
+                    target = tokens[i + 1];
+                }
+
+                break;
+            }
 
             if (token.Length > 1 && token[0] == '-')
             {

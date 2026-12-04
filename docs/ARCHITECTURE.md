@@ -167,8 +167,8 @@ warned about does not apply to Bosun; ADR-006 explains why.
 Each host becomes a profile whose `commandline` is either:
 
 ```
-ssh -i "<identity_file>" -p <port> <user>@<hostname>                                 # tmux = false
-ssh -t -i "<identity_file>" -p <port> <user>@<hostname> tmux new -A -s <session>      # tmux = true
+ssh -i "<identity_file>" -p <port> -- <user>@<hostname>                              # tmux = false
+ssh -t -i "<identity_file>" -p <port> -- <user>@<hostname> tmux new -A -s <session>   # tmux = true
 ```
 
 The four connection fields come straight from the host's `hosts.toml` entry — the

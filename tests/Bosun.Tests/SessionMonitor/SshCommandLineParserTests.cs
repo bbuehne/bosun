@@ -57,6 +57,59 @@ public sealed class SshCommandLineParserTests
     }
 
     [Fact]
+    public void Parses_the_form_E7_emits_with_the_end_of_options_marker()
+    {
+        // bs-6fj: BuildSshInvocation puts "--" immediately before the destination.
+        var target = SshCommandLineParser.TryParse(
+            "ssh -i \"C:\\Users\\me\\.ssh\\id_ed25519\" -p 2222 -- ubuntu@www.example.com");
+
+        Assert.NotNull(target);
+        Assert.Equal("www.example.com", target.Host);
+        Assert.Equal("ubuntu", target.User);
+        Assert.Equal(2222, target.Port);
+    }
+
+    [Fact]
+    public void Parses_the_tmux_form_E7_emits_with_the_end_of_options_marker()
+    {
+        var target = SshCommandLineParser.TryParse(
+            "ssh -t -i \"~/.ssh/id_ed25519\" -p 22 -- someuser@nas.example.internal tmux new -A -s main");
+
+        Assert.NotNull(target);
+        Assert.Equal("nas.example.internal", target.Host);
+        Assert.Equal("someuser", target.User);
+        Assert.Equal(22, target.Port);
+    }
+
+    [Fact]
+    public void The_token_after_the_end_of_options_marker_is_the_target_even_if_it_starts_with_a_dash()
+    {
+        var target = SshCommandLineParser.TryParse("ssh -p 22 -- -odd@host");
+
+        Assert.NotNull(target);
+        Assert.Equal("host", target.Host);
+        Assert.Equal("-odd", target.User);
+    }
+
+    [Fact]
+    public void Flags_after_the_target_are_the_remote_commands_even_following_the_end_of_options_marker()
+    {
+        var target = SshCommandLineParser.TryParse("ssh -- myhost some-remote-tool -p 9999");
+
+        Assert.NotNull(target);
+        Assert.Equal("myhost", target.Host);
+        Assert.Null(target.Port);
+    }
+
+    [Theory]
+    [InlineData("ssh --")]
+    [InlineData("ssh -p 22 --")]
+    public void The_end_of_options_marker_with_no_target_after_it_is_not_a_match(string commandLine)
+    {
+        Assert.Null(SshCommandLineParser.TryParse(commandLine));
+    }
+
+    [Fact]
     public void A_key_path_containing_spaces_is_not_mistaken_for_the_target()
     {
         // The quoted path is one argv entry. A tokenizer that split on whitespace would take
