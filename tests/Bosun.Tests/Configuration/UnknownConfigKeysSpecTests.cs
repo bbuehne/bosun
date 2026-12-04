@@ -91,7 +91,10 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
 
     /// <summary>Joins TOML fragments with newlines. A line placed directly after a fragment lands in
     /// the table that fragment opened, which is how the tests below put a key into a chosen table.</summary>
-    private static string Toml(params string[] parts) => string.Join("\n", parts) + "\n";
+    // Always LF, whatever line endings this source file was checked out with: the fragments are
+    // multi-line literals, so on a CRLF checkout they carry "\r\n", and the CRLF test would double it.
+    private static string Toml(params string[] parts) =>
+        (string.Join("\n", parts) + "\n").Replace("\r\n", "\n", StringComparison.Ordinal);
 
     private static readonly string CleanNas = Toml(NasTop, NasMount, NasProbe);
 
