@@ -39,7 +39,7 @@ public sealed class ConfigUnknownKeysHealthTests : IDisposable
     private readonly FakeConfigFileReader _reader = new();
     private readonly FakeConfigFileWatcher _watcher = new();
     private readonly FakeTimeProvider _storeTime = new();
-    private readonly HostConfigStoreOptions _options = new();
+    private HostConfigStoreOptions _options = new();
     private readonly ListLogger _log = new();
     private readonly AppHealthService _health = new(new FakeTimeProvider());
     private HostConfigStore? _store;
@@ -167,6 +167,18 @@ public sealed class ConfigUnknownKeysHealthTests : IDisposable
         _store!.AdoptSelfWrite(ConfigParser.Parse(Clean), Clean);
 
         Assert.Null(UnknownKeysIssue);
+    }
+
+    [Fact]
+    public void WhenTheCheckItselfThrows_TheIssueStillShows_SayingItCouldNotRun()
+    {
+        _options = new HostConfigStoreOptions { UnknownKeyFinder = (_, _) => throw new InvalidOperationException("boom") };
+
+        Start(Clean);
+
+        var issue = Assert.IsType<HealthIssue>(UnknownKeysIssue);
+        Assert.Equal(HealthLevel.Degraded, issue.Severity);
+        Assert.Contains("could not check hosts.toml for unknown keys: InvalidOperationException", issue.Detail, StringComparison.Ordinal);
     }
 
     [Fact]

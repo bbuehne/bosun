@@ -1,4 +1,5 @@
 using System.IO;
+using Microsoft.Extensions.Logging;
 
 namespace Bosun.Configuration;
 
@@ -25,6 +26,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly Func<string, bool> _identityFileExists;
     private readonly HostConfigStoreOptions _options;
+    private readonly ILogger? _logger;
     private readonly object _gate = new();
 
     private BosunConfig _current;
@@ -97,6 +99,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         TimeProvider timeProvider,
         Func<string, bool> identityFileExists,
         HostConfigStoreOptions options,
+        ILogger? logger,
         BosunConfig initial,
         IReadOnlyList<UnknownConfigKey> initialUnknownKeys)
     {
@@ -107,6 +110,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         _timeProvider = timeProvider;
         _identityFileExists = identityFileExists;
         _options = options;
+        _logger = logger;
         _current = initial;
         _unknownKeys = initialUnknownKeys;
 
@@ -130,7 +134,8 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         TimeProvider timeProvider,
         Func<string, bool>? identityFileExists = null,
         HostConfigStoreOptions? options = null,
-        string? sourceName = null)
+        string? sourceName = null,
+        ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(reader);
@@ -151,9 +156,9 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
                 throw new InvalidConfigException(sourceName, validation.Errors.Select(e => e.Message).ToArray());
             }
 
-            var unknownKeys = UnknownConfigKeyFinder.Find(text, sourceName);
+            var unknownKeys = FindUnknownKeys(text, sourceName, options, logger);
 
-            return new HostConfigStore(path, sourceName, reader, watcher, timeProvider, identityFileExists, options, config, unknownKeys);
+            return new HostConfigStore(path, sourceName, reader, watcher, timeProvider, identityFileExists, options, logger, config, unknownKeys);
         }
         catch
         {
@@ -398,7 +403,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             return;
         }
 
-        var unknownKeys = UnknownConfigKeyFinder.Find(text, _sourceName);
+        var unknownKeys = FindUnknownKeys(text, _sourceName, _options, _logger);
 
         lock (_gate)
         {
@@ -460,6 +465,29 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         }
 
         ConfigReloadFailed?.Invoke(this, failure);
+    }
+
+    /// <summary>
+    /// Runs the unknown-key check so that it can never throw out of a load (bs-0vp). The reload path runs on a
+    /// timer thread, where an unhandled exception ends the process (bs-qgz4). It <b>fails closed</b>: if the
+    /// check itself throws, the error is logged and a single entry saying the check could not run is returned,
+    /// so the health issue shows and host-editor saves stay refused, rather than risking a save that deletes
+    /// keys the check never got to see.
+    /// </summary>
+    private static IReadOnlyList<UnknownConfigKey> FindUnknownKeys(
+        string text, string sourceName, HostConfigStoreOptions options, ILogger? logger)
+    {
+        try
+        {
+            return options.UnknownKeyFinder(text, sourceName);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogError(
+                ex, "The check of {Source} for settings Bosun does not recognise failed; treating the file as having some, " +
+                "so the host editor will not save over it", sourceName);
+            return [new UnknownConfigKey($"(could not check hosts.toml for unknown keys: {ex.GetType().Name})", 0)];
+        }
     }
 
     private static bool DefaultIdentityFileExists(string path) => File.Exists(path);
