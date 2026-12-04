@@ -17,7 +17,7 @@ public sealed class FragmentProfileGeneratorTests
         var profile = FragmentProfileGenerator.CreateProfile(host);
 
         Assert.Equal(
-            "ssh -i \"~/.ssh/id_ed25519\" -p 22 someuser@example-nas.example.internal",
+            "ssh -i \"~/.ssh/id_ed25519\" -p 22 -- someuser@example-nas.example.internal",
             profile.CommandLine);
     }
 
@@ -29,7 +29,7 @@ public sealed class FragmentProfileGeneratorTests
         var profile = FragmentProfileGenerator.CreateProfile(host);
 
         Assert.Equal(
-            "ssh -t -i \"~/.ssh/id_ed25519\" -p 22 someuser@example-nas.example.internal tmux new -A -s main",
+            "ssh -t -i \"~/.ssh/id_ed25519\" -p 22 -- someuser@example-nas.example.internal tmux new -A -s main",
             profile.CommandLine);
     }
 
@@ -77,7 +77,7 @@ public sealed class FragmentProfileGeneratorTests
         var invocation = FragmentProfileGenerator.BuildSshInvocation(host);
 
         Assert.DoesNotContain("-i", invocation, StringComparison.Ordinal);
-        Assert.Equal("ssh -p 22 someuser@example-nas.example.internal", invocation);
+        Assert.Equal("ssh -p 22 -- someuser@example-nas.example.internal", invocation);
     }
 
     [Fact]
@@ -211,7 +211,7 @@ public sealed class FragmentProfileGeneratorTests
 
         var profile = FragmentProfileGenerator.CreateProfile(host);
 
-        Assert.Equal("ssh -i \"~/.ssh/id_ed25519\" -p 22 someuser@example-remote.example.internal", profile.CommandLine);
+        Assert.Equal("ssh -i \"~/.ssh/id_ed25519\" -p 22 -- someuser@example-remote.example.internal", profile.CommandLine);
     }
 
     [Fact]
@@ -236,7 +236,141 @@ public sealed class FragmentProfileGeneratorTests
         var invocation = FragmentProfileGenerator.BuildSshInvocation(host);
 
         Assert.Equal(
-            "ssh -t -i \"~/.ssh/id_ed25519\" -p 22 someuser@example-nas.example.internal tmux new -A -s main",
+            "ssh -t -i \"~/.ssh/id_ed25519\" -p 22 -- someuser@example-nas.example.internal tmux new -A -s main",
             invocation);
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // bs-6fj: hostile host values must not reach the command line
+    // ------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BuildSshInvocation_puts_the_end_of_options_marker_after_every_option_and_right_before_the_destination(bool tmux)
+    {
+        var host = TerminalHostFixtures.Host("example-nas", tmux: tmux, tmuxSession: "main");
+
+        var invocation = FragmentProfileGenerator.BuildSshInvocation(host);
+
+        var marker = invocation.IndexOf(" -- ", StringComparison.Ordinal);
+        Assert.True(marker >= 0, invocation);
+        Assert.Equal(marker, invocation.LastIndexOf(" -- ", StringComparison.Ordinal)); // exactly one
+        Assert.True(marker > invocation.IndexOf("-p 22", StringComparison.Ordinal), invocation);
+        Assert.True(marker > invocation.IndexOf("-i \"", StringComparison.Ordinal), invocation);
+        Assert.StartsWith(
+            $"{host.User}@{host.Hostname}",
+            invocation[(marker + " -- ".Length)..],
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BuildSshInvocation_keeps_the_end_of_options_marker_even_with_no_identity_file()
+    {
+        var host = TerminalHostFixtures.Host("example-nas") with { IdentityFile = "" };
+
+        Assert.Equal(
+            "ssh -p 22 -- someuser@example-nas.example.internal",
+            FragmentProfileGenerator.BuildSshInvocation(host));
+    }
+
+    [Fact]
+    public void A_user_that_looks_like_an_option_is_read_by_the_parser_as_the_destination_not_as_an_option()
+    {
+        // Defence in depth only: ConfigValidator rejects this user (invalid-user). If it ever got
+        // past validation, "--" still makes the token the destination rather than an ssh option.
+        var host = TerminalHostFixtures.Host("example-nas") with { User = "-oProxyCommand=calc" };
+
+        var target = Bosun.SessionMonitor.SshCommandLineParser.TryParse(FragmentProfileGenerator.BuildSshInvocation(host));
+
+        Assert.NotNull(target);
+        Assert.Equal(host.Hostname, target.Host);
+        Assert.Equal("-oProxyCommand=calc", target.User);
+    }
+
+    // Each row: which field carries the hostile value, and the value. Every one must be stopped by
+    // validation, so the generator -- which interpolates verbatim -- is never handed it.
+    public static TheoryData<string, string> HostileValues => new()
+    {
+        { "hostname", "-oProxyCommand=calc" },
+        { "hostname", "a&calc" },
+        { "hostname", "x|y" },
+        { "hostname", "a\"b" },
+        { "hostname", "%PATH%" },
+        { "hostname", "a!b" },
+        { "hostname", "a b" },
+        { "hostname", "a)b" },
+        { "hostname", "a\nb" },
+        { "user", "-oProxyCommand=calc" },
+        { "user", "a&calc" },
+        { "user", "x|y" },
+        { "user", "a\"b" },
+        { "user", "%USERNAME%" },
+        { "user", "a!b" },
+        { "user", "a b" },
+        { "user", "a)b" },
+        { "user", "a\nb" },
+        { "tmux_session", "-x" },
+        { "tmux_session", "main&calc" },
+        { "tmux_session", "main|y" },
+        { "tmux_session", "a\"b" },
+        { "tmux_session", "%PATH%" },
+        { "tmux_session", "a!b" },
+        { "tmux_session", "two words" },
+        { "tmux_session", "a)b" },
+        { "tmux_session", "a\nb" },
+        { "identity_file", "~/.ssh/a\"b" },
+        { "identity_file", "~/.ssh/%PATH%" },
+        { "identity_file", "~/.ssh/a!b" },
+        { "identity_file", "~/.ssh/a\nb" },
+        { "identity_file", "~/.ssh/a\tb" },
+    };
+
+    [Theory]
+    [MemberData(nameof(HostileValues))]
+    public void A_host_carrying_a_hostile_value_never_passes_validation_so_it_never_reaches_the_generator(string field, string value)
+    {
+        var host = TerminalHostFixtures.Host("example-nas", tmux: true, tmuxSession: "main", reconnect: true);
+        host = field switch
+        {
+            "hostname" => host with { Hostname = value },
+            "user" => host with { User = value },
+            "tmux_session" => host with { Session = host.Session with { TmuxSession = value } },
+            "identity_file" => host with { IdentityFile = value },
+            _ => throw new ArgumentOutOfRangeException(nameof(field)),
+        };
+
+        // An always-true existence check: the rejection must come from the character rule, not
+        // from the file happening not to exist.
+        var result = ConfigValidator.Validate(TerminalHostFixtures.Build(host), _ => true);
+
+        Assert.False(result.IsValid);
+        var error = Assert.Single(result.Errors);
+        Assert.Equal(
+            field switch
+            {
+                "hostname" => "invalid-hostname",
+                "user" => "invalid-user",
+                "tmux_session" => "invalid-tmux-session",
+                _ => "invalid-identity-file-characters",
+            },
+            error.Rule);
+    }
+
+    [Fact]
+    public void A_host_with_legitimate_values_passes_validation_and_yields_a_command_line_without_shell_metacharacters_from_values()
+    {
+        var host = TerminalHostFixtures.Host("example-nas", tmux: true, tmuxSession: "work.1_a-b", reconnect: false) with
+        {
+            Hostname = "nas",
+            User = "svc_backup.1",
+            Port = 2222,
+        };
+
+        Assert.True(ConfigValidator.Validate(TerminalHostFixtures.Build(host), _ => true).IsValid);
+
+        Assert.Equal(
+            "ssh -t -i \"~/.ssh/id_ed25519\" -p 2222 -- svc_backup.1@nas tmux new -A -s work.1_a-b",
+            FragmentProfileGenerator.CreateProfile(host).CommandLine);
     }
 }

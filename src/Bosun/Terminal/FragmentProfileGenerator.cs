@@ -114,8 +114,8 @@ public static class FragmentProfileGenerator
     /// The exact command that ends up as <c>ssh.exe</c>'s own argv, whether or not
     /// <see cref="SessionConfig.Reconnect"/> wraps it:
     /// <code>
-    /// ssh -i "&lt;identity_file&gt;" -p &lt;port&gt; &lt;user&gt;@&lt;hostname&gt;
-    /// ssh -t -i "&lt;identity_file&gt;" -p &lt;port&gt; &lt;user&gt;@&lt;hostname&gt; tmux new -A -s &lt;session&gt;
+    /// ssh -i "&lt;identity_file&gt;" -p &lt;port&gt; -- &lt;user&gt;@&lt;hostname&gt;
+    /// ssh -t -i "&lt;identity_file&gt;" -p &lt;port&gt; -- &lt;user&gt;@&lt;hostname&gt; tmux new -A -s &lt;session&gt;
     /// </code>
     /// Exposed separately from <see cref="CreateProfile"/> so callers -- including the E7/E8
     /// contract test -- can verify what <c>ssh.exe</c> itself will be launched with, independent of
@@ -149,6 +149,17 @@ public static class FragmentProfileGenerator
     /// through unexpanded on purpose: Windows OpenSSH expands it itself (also verified), so
     /// expanding it here would buy nothing and would cost this method its purity.
     /// </para>
+    /// <para>
+    /// <b>Untrusted-looking values (bs-6fj).</b> Every host value here is interpolated verbatim --
+    /// nothing is escaped, because <c>ConfigValidator</c> rejects any value outside an allow-list
+    /// at load (rules <c>invalid-hostname</c>, <c>invalid-user</c>, <c>invalid-port</c>,
+    /// <c>invalid-tmux-session</c>, <c>invalid-identity-file-characters</c>). That is what keeps
+    /// <c>&amp; | " % ! )</c>, whitespace and newlines out of the <c>cmd.exe</c> loop. The
+    /// <c>--</c> before the destination is the second layer: even a value that somehow bypassed
+    /// validation and started with <c>-</c> would be read by ssh as the destination, not as an
+    /// option such as <c>-oProxyCommand=...</c>. The first layer is the real guard; this method
+    /// does not defend against other characters.
+    /// </para>
     /// </remarks>
     public static string BuildSshInvocation(HostConfig host)
     {
@@ -166,7 +177,10 @@ public static class FragmentProfileGenerator
             command += $" -i \"{host.IdentityFile}\"";
         }
 
-        command += $" -p {host.Port.ToString(CultureInfo.InvariantCulture)} {host.User}@{host.Hostname}";
+        // "--" ends option parsing, so the destination can never be read as an option (bs-6fj).
+        // It comes after every option and immediately before user@hostname; the remote command
+        // that follows the destination is unaffected.
+        command += $" -p {host.Port.ToString(CultureInfo.InvariantCulture)} -- {host.User}@{host.Hostname}";
 
         if (!host.Session.Tmux)
         {

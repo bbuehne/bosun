@@ -62,7 +62,12 @@ public sealed class E7E8ContractTests
     {
         var host = TerminalHostFixtures.Host("example-nas", tmux: tmux, tmuxSession: "main");
 
-        var target = SshCommandLineParser.TryParse(FragmentProfileGenerator.BuildSshInvocation(host));
+        var invocation = FragmentProfileGenerator.BuildSshInvocation(host);
+
+        // bs-6fj: the destination follows "--"; the parser must still find it.
+        Assert.Contains($" -- {host.User}@{host.Hostname}", invocation, StringComparison.Ordinal);
+
+        var target = SshCommandLineParser.TryParse(invocation);
 
         Assert.NotNull(target);
         Assert.Equal(host.Hostname, target.Host);
