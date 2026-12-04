@@ -3083,6 +3083,38 @@ What this costs, accepted by the maintainer:
 Not verified: whether Remote Control on the phone accepts attachments directly (a check for the
 `bs-4xw.3` spike).
 
+### Addendum (2026-12-04): the MCP layer uses the official SDK on ASP.NET Core, maintainer decision A
+
+`bs-4xw.10` needs a library to serve MCP over streamable HTTP to `cloudflared`. Three options were
+put to the maintainer: (A) the official C# SDK, `ModelContextProtocol.AspNetCore`, on ASP.NET Core
+and Kestrel; (B) MCP written by hand over `HttpListener`, with no new dependency; (C) ASP.NET Core
+without the SDK. **A was chosen.**
+
+Why: the parts most likely to break against claude.ai are the streamable HTTP transport, sessions
+and protocol version negotiation. With A they are maintained upstream as the MCP specification
+changes. With B or C Bosun would own them, and a mistake would show up as the phone connector
+failing to connect, which is hard to diagnose remotely. Bosun's own code is the loopback-only
+binding, the origin checks and the mapping from `ToolRegistry` to MCP.
+
+The dependencies, all in `Bosun.Remote`:
+
+- `ModelContextProtocol.AspNetCore` 2.4.1, the stable 2.x line. Pulls in `ModelContextProtocol`,
+  `ModelContextProtocol.Core` and `Microsoft.Extensions.AI.Abstractions`.
+- The ASP.NET Core shared framework (`Microsoft.AspNetCore.App` framework reference).
+- `Microsoft.IdentityModel.JsonWebTokens`, to verify the Cloudflare Access token's signature and
+  claims. Signature checking for a request that comes from the internet is not written by hand.
+- Tests only: `Microsoft.AspNetCore.TestHost`, so the server is exercised in process without a
+  network.
+
+What it costs: measured on 2026-12-04 with a scratch app published self-contained, single-file, for
+win-x64. A plain console app was 70.1 MB; the same with ASP.NET Core and the SDK serving one tool
+was 100.6 MB. About **30 MB** is added to `Bosun.exe` once `Bosun` references `Bosun.Remote`. The
+token library is not in that figure. Accepted.
+
+Scope of `bs-4xw.10`: the server, its origin checks and its tests, inside `Bosun.Remote`. The
+settings it needs (listening port, tunnel hostname, Access team domain, audience tag, the allowed
+identity) and starting it from Bosun are a separate issue, because they add configuration keys.
+
 ---
 
 ## ADR-025 — Mounts verify the SSH host key against the user's `known_hosts`
