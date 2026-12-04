@@ -37,11 +37,16 @@ A single-process WPF tray application (.NET 10, C# 14) that:
   Terminal exit killed, by reopening each one in a Windows Terminal tab with
   `claude --resume <id>`. It learns about sessions from a hook helper it ships as
   a Claude Code plugin (ADR-021). Off unless `[claude_sessions] enabled = true`.
+  **Planned, not built (bs-vqh).** On `main` only the `wt.exe` argument builder
+  exists; the setting is read and written but nothing acts on it.
 - **Starts and resumes Claude Code sessions remotely**, from a Claude
   conversation on the maintainer's phone, through a connector behind a
   Cloudflare Tunnel (ADR-024). Bosun runs each session in a pseudo console it
   owns, with Remote Control on, and acts only inside the configured development
   area. Off unless `[remote_sessions] enabled = true`.
+  **Being built (bs-4xw).** On `main` so far: the config section, the tool
+  framework and the development-area path guard; no tunnel, connector or
+  pseudo console yet.
 
 It is a personal tool, shared publicly. It is **not** a product.
 
@@ -141,17 +146,17 @@ Then `/graphify .` in-session to build the graph.
 | Tray icon | `H.NotifyIcon` | |
 | Hosting | `Microsoft.Extensions.Hosting` `BackgroundService` | In-process, not a service |
 | HTTP | `HttpClient` + `System.Text.Json` | For `rclone rc` |
-| Retry/backoff | `Polly` | |
+| Retry/backoff | Hand-written, no library | `BackoffState` and the supervisor's own timers. Sleep, resume and network changes reset the backoff (I8, ADR-017), so the supervisor owns it |
 | Config | TOML — `Tomlyn` | |
 | Logging | Serilog, rolling file | |
 | Tests | xUnit | |
 | Publish | single-file, self-contained, win-x64 | |
-| Claude Code hook helper | `src/Bosun.ClaudeHook/`, console, `PublishAot` | ADR-021 Decision 10: embedded in `Bosun.exe`, written into the generated plugin. Needs the MSVC build tools |
+| Claude Code hook helper | `src/Bosun.ClaudeHook/`, console, `PublishAot` | **Planned (bs-vqh); the project does not exist yet.** ADR-021 Decision 10: embedded in `Bosun.exe`, written into the generated plugin. Needs the MSVC build tools |
 
 **Do not set `PublishTrimmed` on any WPF project.** Trimming is not supported for
 WPF and will produce an application that fails at runtime in non-obvious ways.
-The one exception is `Bosun.ClaudeHook`, a console app with no WPF reference,
-published NativeAOT (which trims) so it starts fast enough for Claude Code's
+The one exception will be `Bosun.ClaudeHook` (planned, bs-vqh), a console app
+with no WPF reference, published NativeAOT (which trims) so it starts fast enough for Claude Code's
 1.5 second `SessionEnd` budget. It must never reference WPF or the `Bosun`
 project. See ADR-021.
 
@@ -159,9 +164,9 @@ The one genuinely awkward area is enumerating live `ssh.exe` sessions and their
 socket state. `Process.GetProcessesByName` gets you the processes; command lines
 need CIM/WMI; TCP state needs a `GetExtendedTcpTable` P/Invoke. Isolate all of
 this behind one interface (`ISessionMonitor`) so the ugliness is contained and
-testable. The Claude Code process snapshot (ADR-021) goes behind the same
-interop layer. The one exception is `Bosun.ClaudeHook`, a separate executable,
-which keeps its own P/Invoke in a single file of its own.
+testable. The Claude Code process snapshot (ADR-021, planned) will go behind the
+same interop layer. The one exception will be `Bosun.ClaudeHook`, a separate
+executable, which keeps its own P/Invoke in a single file of its own.
 
 ---
 

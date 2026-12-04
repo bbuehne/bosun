@@ -32,6 +32,11 @@ in Windows Terminal tabs. Bosun learns about them from a hook helper
 reopens them through `wt.exe` after a reboot or a Terminal exit. Nothing in that
 path touches a mount, `rclone rcd`, or the supervisor.
 
+**Status: planned, not built (bs-vqh).** On `main` only the `wt.exe` argument
+builder (`src/Bosun/ClaudeSessions/`) exists. The hook helper, the plugin writer,
+the classifier and `ClaudeSessionService` described here and in §2, §3 and §6
+are the design, not code.
+
 ```
    Claude Code process ──hooks──► bosun-claude-hook.exe ──writes──► %LOCALAPPDATA%\Bosun\claude-sessions\*.json
                                                                                   │
@@ -84,7 +89,7 @@ Bosun.exe                      (single instance, named mutex — bs-2wa)
     ├── SessionMonitorService  : BackgroundService (ssh.exe enumeration)
     ├── SystemEventService     : IHostedService    (power/network/session hooks)
     ├── FragmentWriterService  : IHostedService    (writes WT fragment on change)
-    └── ClaudeSessionService   (Claude Code session records, ADR-021; started and
+    └── ClaudeSessionService   (Claude Code session records, ADR-021; planned; started and
                                 stopped by StartupOrchestrator, not AddHostedService)
 ```
 
@@ -205,7 +210,7 @@ the interface and fake it in tests.
 
 ### Claude Code session restore (ADR-021)
 
-Five parts, each behind its own seam:
+Planned, not built (bs-vqh); only the `wt.exe` argument builder is on `main`. Five parts, each behind its own seam:
 
 | Part | Responsibility | Tested with |
 |---|---|---|
