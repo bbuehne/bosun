@@ -188,7 +188,8 @@ Two rules for using this section:
    you commit (Invariant I9); the commands below read them from variables.
 3. **Which settings.** T1 to T4, T7, T8, T10 and T11 need the test host configured
    `mode = "persistent"`. T5 and T9 need it (or a second host) configured
-   `mode = "on-demand"`. To change a setting: quit Bosun from the tray (**Exit**),
+   `mode = "on-demand"`. T16 leaves your hosts as they are and adds one throwaway
+   on-demand host for its Part C. To change a setting: quit Bosun from the tray (**Exit**),
    edit `%LOCALAPPDATA%\Bosun\hosts.toml`, start Bosun. Put every value back when
    the test is done.
 4. **Write down your effective numbers.** The expected timings below are
@@ -405,7 +406,7 @@ carry millisecond timestamps with your local offset; compare against your own no
 ### Suggested order
 
 Quick tests first, the overnight one last, so a mistake in the setup does not cost a
-night: T11, T14, T4, T5, T9, T8, T15, T10, T3, T2, T7, T6, then T1. T12, T13 and T9 part E
+night: T11, T16, T14, T4, T5, T9, T8, T15, T10, T3, T2, T7, T6, then T1. T12, T13 and T9 part E
 need the Debug build with an injected fault (*Shared steps > Debug build with an injected
 fault*), so do them together in one sitting, after the tests above that use your normal
 Bosun. The whole set takes a few hours of attended time plus the overnight sleep.
@@ -692,12 +693,29 @@ survived, which the Job Object is meant to prevent.
 the restart mounted the host exactly once. **FAIL** otherwise. (If an adoption line
 *does* appear, record it: it means rcd survived, which is itself worth reporting.)
 
-### T7 — Dead mount on a live host: the deep probe catches it  *(ADR-016; bs-510)*
+### T7 — Dead mount on a live host: the deep probe catches it  *(ADR-016; bs-510; bs-8cm)*
 
 The TCP port stays reachable, so the shallow probe keeps passing, while the SSH
 channel underneath the mount is dead. The recurring deep probe is the only thing that
 can see this. Its worst case is `2D + 2P` (610 s with defaults): two consecutive deep
 failures, one per `D`, each failing probe taking up to `P`.
+
+**This is also the acceptance check for `bs-8cm`.** Since merge `a296ab9` the recurring
+deep probe is `vfs/refresh` on the mount's own fs string, so it reads through the
+mount's own SFTP connections. Before that it listed `bosun-<key>:`, a different fs string
+with its own connections, and could pass on a fresh login while the mount's connection
+was dead. Only **Method A0** in step 3 separates the two: it silences the connections the
+mount holds now and leaves new logins working. Methods A, B and C still test detection,
+but a probe that opens its own login would fail under A too, and B and C let rclone
+reconnect, so none of them shows which connections the probe used. For `bs-8cm`, run A0
+and record the result in its own row of the results table.
+
+Two things about rclone that decide what A0 can show. Both come from rclone's
+documentation and source, not from a run here. rclone's SFTP backend closes connections
+that have been idle for `idle_timeout`, which defaults to 1 minute, and Bosun does not
+change it. And when an operation fails on one connection, rclone retries it on another.
+So the mount holds a connection only while it is in use, and a blocked connection may
+simply be replaced. Step 5 says how to read each outcome.
 
 1. **Shorten the clock for the test.** Quit Bosun, set
    `mounted_deep_probe_interval_seconds = 60` in `[global]`, start Bosun. Now
@@ -706,6 +724,27 @@ failures, one per `D`, each failing probe taking up to `P`.
 2. Test host `Mounted`; the drive check prints `ANSWERED`. Wait one full `D` so a deep probe has run.
 3. **Kill the channel while port 22 stays reachable.** Which method works depends on
    what the test host is, which this document cannot know. In order of preference:
+
+   **Method A0: block only the connections the mount holds now (needs an elevated
+   PowerShell; the `bs-8cm` check).** Paste the helper block and `$H` into the elevated
+   window too. Substitute the host's port for `22` if it is not 22. First make sure the
+   mount is holding a connection, then block exactly those local ports:
+
+   ```powershell
+   Test-BosunDrive $Scratch          # use the mount, so rclone holds a connection
+   $rc    = Get-Process rclone
+   $ports = Get-NetTCPConnection -RemoteAddress $H -RemotePort 22 -State Established |
+            Where-Object OwningProcess -eq $rc.Id | Select-Object -ExpandProperty LocalPort
+   $ports
+   New-NetFirewallRule -DisplayName 'Bosun protocol T7 (remove after the test)' -Direction Outbound -Action Block -Program $rc.Path -Protocol TCP -RemoteAddress $H -RemotePort 22 -LocalPort $ports
+   ```
+
+   **Expected:** `$ports` prints at least one port number, and the rule is created. If it
+   prints nothing, rclone has already closed its idle connection: run the four lines again
+   with no pause between them. A new connection from rclone uses a new local port, so the
+   rule does not touch it, and Bosun's shallow probe comes from `Bosun.exe`, so the rule
+   does not touch that either. Same caveat as Method A: whether Windows applies a new rule
+   to a connection that is already open is not verified here.
 
    **Method A: block rclone only, on the desktop (needs an elevated PowerShell).**
    Bosun's shallow probe is a TCP connect from `Bosun.exe`; the mount's traffic comes
@@ -744,6 +783,19 @@ failures, one per `D`, each failing probe taking up to `P`.
    run, `VOID` for T7). Within `D` of `t0`:
    `Deep probe failed for mounted host <key> (<outcome>: <detail>): 1/2 consecutive deep-probe failures -- shallow TCP probes may still be succeeding ...`.
    No such line within `D` + a few seconds means the channel is not dead: `VOID`.
+
+   **With Method A0, also run `Test-BosunDrive $Scratch 30` once a minute** until step 6
+   or `t0 + 2D + 2P`, and note each result with its time. Read the outcome this way:
+   - Deep probe failures appear and step 6 follows: the probe saw the mount's dead
+     connection. This is the `bs-8cm` PASS.
+   - Every drive check prints `ANSWERED` and no deep probe fails: rclone dropped the
+     blocked connection and used a new one, so nothing was dead from the mount's side.
+     `VOID` for detection. Write it down anyway: it is evidence about rclone's connection
+     handling that ADR-016 rests on.
+   - A drive check prints `NO ANSWER` while the deep probe keeps passing (no
+     `Deep probe failed` line): the mount is stuck on the dead connection and the probe
+     cannot see it. This is the `bs-8cm` FAIL, the exact case the change was for. Undo the
+     cause straight away (step 8); the hung check's PowerShell window can then be closed.
 6. Wait for the second deep tick.
    **Expected:** `... 2/2 consecutive deep-probe failures ...`, then
    `transitioned Mounted -> Draining (trigger: 2 consecutive deep-probe failures while mounted (threshold 2): SSH channel confirmed dead (ADR-016))`,
@@ -755,7 +807,7 @@ failures, one per `D`, each failing probe taking up to `P`.
    text would then say `immediately after`). The documented bound is `2D + 2P` (ADR-016's
    2026-11-02 amendment): each failing deep probe itself takes up to `P` seconds. A line
    between `2D` and `2D + 2P` is inside the bound; note that you needed the allowance.
-8. Undo the cause (Method A: `Remove-NetFirewallRule -DisplayName 'Bosun protocol T7*'`,
+8. Undo the cause (Methods A0 and A: `Remove-NetFirewallRule -DisplayName 'Bosun protocol T7*'`,
    then check `Get-NetFirewallRule -DisplayName 'Bosun protocol T7*'` finds nothing; B and
    C need nothing). **Expected:** the host re-probes, `Mounting -> Mounted` returns, the drive check
    prints `ANSWERED`.
@@ -764,8 +816,17 @@ failures, one per `D`, each failing probe taking up to `P`.
 **PASS** when the drive was taken down by the deep probe (trigger text of step 6), at
 `t0 + D` to `t0 + 2D` (with the step 7 allowance), Explorer stayed responsive wherever
 you tested it, and step 8 brought the drive back. **FAIL** when the drive was still
-present at `t0 + 2D + 2P` with the signature of step 5 in place. **VOID** when step 5's
-signature never appeared.
+present at `t0 + 2D + 2P` with the signature of step 5 in place, and, with Method A0,
+when a drive check printed `NO ANSWER` while the deep probe kept passing. **VOID** when
+step 5's signature never appeared and the drive kept answering.
+
+Optional, for the `bs-8cm` notes, with no pass or fail: count SSH logins from the desktop
+on the host while the drive sits `Mounted` and unused for three deep-probe intervals. On a
+systemd host with OpenSSH, `sudo journalctl -u ssh --since '-5min' | grep Accepted` (the
+unit is `sshd` on some distributions; a NAS may log elsewhere or not at all). Bosun's own
+deep probe should no longer open a login of its own, but rclone closes idle connections
+after a minute, so with `D = 60` a fresh login per probe is still possible and is not a
+failure. Record the count and `D`.
 
 ### T8 — Short sleep: suspend budget, and nothing mounts while suspended  *(bs-bv0; Invariant I8)*
 
@@ -1108,6 +1169,158 @@ test would then show no automatic resume line, which is a `FAIL` with a differen
 input from you, and step 5 shows the duplicate ignored with no second resume. **FAIL** if the host
 stays `Disabled` until you touch the machine, or if step 5 shows a second `ResumeAsync`.
 
+### T16 — Host keys are checked, and your hosts still mount  *(ADR-025; bs-k9x)*
+
+Since merge `f88dcf2`, every remote Bosun provisions carries
+`known_hosts_file = %USERPROFILE%\.ssh\known_hosts`, so rclone refuses a host whose key
+is not in that file or does not match it. This test settles three things the unit tests
+cannot:
+
+- that your hosts' entries are in a form rclone can match (hashed lines, or a host
+  stored only under a different key type);
+- that rclone's real error text is what Bosun looks for (the wording was read from
+  rclone's and Go's source, not observed);
+- that the window shows the right sentence and no drive letter appears.
+
+**It never edits your `known_hosts`.** Part B uses files in a temporary folder and
+Part C uses a throwaway host entry. Only optional step C4 adds a line, through `ssh.exe`.
+Nothing here needs sleep, and it takes about 20 minutes.
+
+Before you start:
+
+- Run a Bosun built from `main` at or after `f88dcf2`. If you are unsure, rebuild it
+  from current `main`.
+- Paste the helper block (*Before you start*, step 5). For this test `$H` must be the
+  test host's `hostname` exactly as written in `hosts.toml`, because that is the name
+  rclone looks up. Then paste:
+
+  ```powershell
+  $KH   = "$env:USERPROFILE\.ssh\known_hosts"
+  $Port = 22                                   # the test host's port from hosts.toml
+  $Pat  = if ($Port -eq 22) { $H } else { "[$H]:$Port" }
+  $T16  = Join-Path $env:TEMP "bosun-t16-$(Get-Random)"
+  New-Item -ItemType Directory $T16 | Out-Null
+  # The three patterns Bosun recognises (src/Bosun/Rclone/HostKeyFailure.cs), joined.
+  $BosunRegex = 'ssh: handshake failed: knownhosts: key is unknown\b|ssh: handshake failed: knownhosts: key mismatch\b|couldn''t parse known_hosts_file: open [^\r\n]*: (?:The system cannot find the (?:file|path) specified\.|no such file or directory)'
+  function Test-T16 { param([string]$File)
+      $out = rclone lsd "bosun-${Key}:" --sftp-known-hosts-file $File --retries 1 --low-level-retries 1 2>&1 | Out-String
+      $out
+      'Bosun recognises it: {0}' -f [regex]::IsMatch($out, $BosunRegex)
+  }
+  ```
+
+  If `hosts.toml` sets `rclone_config_path` to something other than the default, add
+  `--config '<that path>'` to the `rclone lsd` line.
+
+**Part A: your existing hosts still mount.** A1 and A3 only read.
+
+1. **A1.** For each host in `hosts.toml`, run `ssh-keygen -F <name> -f $KH`. Use the
+   host's `hostname`, written as `[<hostname>]:<port>` when the port is not 22.
+   **Expected:** a `# Host ... found: line N` line and at least one key line for every
+   host. Hashed lines print hashed, which is fine. Write down the key types shown
+   (`ssh-ed25519`, `ecdsa-sha2-nistp256`, `ssh-rsa`). A host with nothing found will not
+   mount. Fix that first by connecting once through its Terminal profile.
+2. **A2.** Quit Bosun from the tray and start it again, so every remote is provisioned
+   afresh. **Expected:** each persistent host reaches `Mounted`
+   (`Get-BosunLog 'transitioned'`) and its row reads `<drive> is mounted`. Mount each
+   on-demand host from the tray: each reaches `Mounted` too. Run the drive check on the
+   test host: `ANSWERED`.
+
+   If a host whose key you know has not changed shows
+   `Host key does not match known_hosts...`, that is the key-type case and it is a
+   finding. Do not delete the line. Record the A1 key types for that host and what the
+   server offers, from `ssh-keyscan -p <port> <hostname>`. That command only reads the
+   server's public keys.
+3. **A3.** Confirm the setting reached rclone:
+   `Select-String -Path "$env:APPDATA\rclone\rclone.conf" -Pattern 'known_hosts_file'`
+   (or your `rclone_config_path`). **Expected:** one line per Bosun remote, each ending
+   `\.ssh\known_hosts`. This file also holds your key-file paths, so do not paste its
+   contents anywhere.
+
+**Part B: rclone refuses, in words Bosun recognises.** This part calls rclone directly
+and points it at temporary files. It only lists the host's top folder.
+
+4. **B0, the control.** `Test-T16 $KH`. **Expected:** the host's top-level folders, as in
+   *rclone remotes*, then `Bosun recognises it: False`. This shows the command works
+   with your real file.
+5. **B1, unknown key.** Run these two lines:
+
+   ```powershell
+   New-Item "$T16\empty" -ItemType File | Out-Null
+   Test-T16 "$T16\empty"
+   ```
+
+   **Expected:** rclone fails with text containing `knownhosts: key is unknown`, then
+   `Bosun recognises it: True`.
+
+   If rclone lists the folders instead, the flag did not override the remote's own
+   setting, and Part B is `VOID`. Record `rclone version`. If rclone fails with
+   different wording and the line says `False`, that is a `FAIL`. Copy rclone's error
+   line into the notes. It means Bosun would show the generic
+   `mount failed ...; last error:` text instead of the instruction.
+6. **B2, changed key.** Make a throwaway key, and write a file that lists it as this
+   host's key:
+
+   ```powershell
+   ssh-keygen -t ed25519 -q -N 'bosun-t16-throwaway' -C t16 -f "$T16\fake"
+   "$Pat " + ((Get-Content "$T16\fake.pub").Split(' ')[0..1] -join ' ') | Set-Content "$T16\wrong" -Encoding ascii
+   Test-T16 "$T16\wrong"
+   ```
+
+   **Expected:** text containing `knownhosts: key mismatch`, then
+   `Bosun recognises it: True`.
+7. **B3, no file.** Run `Test-T16 "$T16\does-not-exist"`, then
+   `Test-T16 "$T16\no-such-folder\known_hosts"`.
+   **Expected:** both print `couldn't parse known_hosts_file: open ...`. The first ends
+   `The system cannot find the file specified.` and the second
+   `...find the path specified.` Both print `Bosun recognises it: True`. The Windows
+   wording is the part that was inferred rather than read from source, so copy both
+   lines into the notes whatever the result.
+8. Clean up: `Remove-Item -Recurse $T16`. The folder holds only the throwaway key and the
+   test files.
+
+**Part C: the window says what to do, and nothing mounts.**
+
+9. **C1.** Find a second name for the test host that is not in `known_hosts`, usually
+   its IP address when `hostname` is a name. `ssh-keygen -F <second name> -f $KH` must
+   print nothing. If you cannot find one, Part C is `NOT RUN`; note why.
+10. **C2.** Quit Bosun. In `%LOCALAPPDATA%\Bosun\hosts.toml`, copy the test host's whole
+    table (with its `.mount`, `.session` and `.probe` sub-tables) under a new key,
+    `t16-hostkey`. In the copy, set:
+    - `hostname` to the second name;
+    - `display_name = "T16 host key"`;
+    - `mode = "on-demand"`;
+    - a `drive` no other host uses.
+
+    Start Bosun. A `T16 host key` profile appears in Terminal. **Do not open it yet.**
+11. **C3.** From the tray, mount `T16 host key`.
+    **Expected:**
+    - Within a few seconds its row reads `<drive> is not mounted -- Host key not verified: connect once through this host's Terminal profile, then Bosun will mount it.`
+    - `Get-BosunLog 't16-hostkey'` shows `Deep probe failed for t16-hostkey while entering Mounting (... knownhosts: key is unknown ...); draining rather than mounting`, with no `-> Mounted` transition for it.
+    - The drive-type listing (*Drive check*) does not show its letter.
+12. **C4, optional.** This adds one line to `known_hosts`, through `ssh.exe`, the way the
+    sentence tells you to. Open the `T16 host key` profile in Terminal, accept the key,
+    and exit. Mount `T16 host key` from the tray again. **Expected:** it reaches
+    `Mounted`, and the drive check on its letter prints `ANSWERED`. To remove the line
+    later, run `ssh-keygen -R <second name>`. That edits `known_hosts`, so it is your
+    call.
+13. **C5.** Unmount `T16 host key` if it is mounted. Quit Bosun, delete the
+    `[hosts.t16-hostkey]` tables, and start Bosun. **Expected:** the row and the Terminal
+    profile are gone.
+
+**PASS** when:
+- Part A: every host mounts as before.
+- Part B: B1, B2 and both B3 commands print `True`.
+- Part C: C3 shows the sentence, and no drive letter appears.
+
+**FAIL** in any of these cases:
+- A host whose key has not changed fails to mount.
+- A B step refuses the key but prints `False`.
+- C3 shows the generic `mount failed` text.
+- A drive letter for `t16-hostkey` appears before C4.
+
+**VOID** when B1 lists folders.
+
 ### Results
 
 Leave a cell empty until the run has happened. "Performed on" is the date you ran it;
@@ -1127,6 +1340,7 @@ the notes beside it.
 | T5c Cached reads do not keep it up (known limit) | | | | | |
 | T6 Crash recovery | | | | | |
 | T7 Dead mount, deep probe | | | | | |
+| T7 Method A0, probe uses the mount's connections (bs-8cm) | | | | | |
 | T8 Short sleep: budget, no mount while suspended | | | | | |
 | T9 On-demand drive after wake (parts A to D) | | | | | |
 | T9 part E, 10-minute expiry | | | | | |
@@ -1136,6 +1350,9 @@ the notes beside it.
 | T13 UI-thread exception survived | | | | | |
 | T14 Copy diagnostics | | | | | |
 | T15 Automatic wake (no input) is a resume | | | | | |
+| T16 Part A, existing hosts still mount (bs-k9x) | | | | | |
+| T16 Part B, rclone's refusal texts (bs-k9x) | | | | | |
+| T16 Part C, window sentence, no mount (bs-k9x) | | | | | |
 
 `CLAUDE.md` §7 items 4 and 5 are T1 and T2. The ADR-020 recovery paths in `bs-e90`
 that are not repeated here (an orphaned rcd, the health banner and Repair buttons,
