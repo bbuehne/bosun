@@ -488,6 +488,25 @@ right before building any UI.
 4. `Draining` calls `mount/unmount`. If unmount does not confirm within the
    timeout, escalate to a forced unmount, then verify against `mount/listmounts`.
    Never leave the state machine believing a drive is gone when it is not.
+
+   **A drain that stays stuck gets one rclone restart** (`bs-7nc`; the maintainer's
+   decision of 2026-12-04, recorded in ADR-020's amendment). The forced unmount is the
+   last thing the supervisor itself can do, and an `rclone rcd` stuck holding its mount
+   lock passes both of Bosun's liveness checks (`rc/noopauth` is answered without that
+   lock, and the watchdog sees a busy loop, not a stalled one). So a drain that has
+   escalated and is still listed by `mount/listmounts` **2 minutes** later (counted from
+   the escalation, and not across a sleep) makes the supervisor ask for **one** restart
+   of rcd through the same path as *Repair > Restart rclone*, and raise the
+   `mount.drain-stuck` health issue naming the drive. The request is fired off the
+   supervisor channel and never awaited there (the restart ends in
+   `OnRcloneRestartedAsync`, which waits for the channel). One restart serves every
+   drain under way; a drain still unconfirmed afterwards is not restarted again (it
+   keeps its 5-second retries and the issue); and no second automatic restart is
+   requested within 10 minutes of the last. None is requested while a suspend is
+   pending or in force (rule 5, Invariant I8). **No state or transition is added:** the
+   host stays `Draining`, and leaves it for `Disabled` **only** when `mount/listmounts`
+   confirms the drive gone, which after a restart is the next retry. The issue clears
+   at that point.
 5. On suspend, every host in `Mounted` or `Mounting` goes to `Draining`, then
    `Disabled`.
 

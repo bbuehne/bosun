@@ -33,7 +33,7 @@ public enum RepairActionKind
 /// issue changes is the ORDER: the action most likely to fix it leads.
 /// </para>
 /// <list type="bullet">
-/// <item><b>rclone issues</b> (<c>rclone.*</c>): Restart rclone first.</item>
+/// <item><b>rclone issues</b> (<c>rclone.*</c>) and <c>mount.drain-stuck</c> (bs-7nc): Restart rclone first.</item>
 /// <item><b>Everything else</b> (supervisor loop, watchdog, startup, the restart notice, an unknown
 /// code): Restart Bosun first. A stalled or dead supervisor cannot be fixed from inside, and a
 /// startup problem (config, WinFsp) is fixed by fixing it and starting again.</item>
@@ -70,6 +70,12 @@ public static class RepairActionPlan
         if (topIssueCode is HealthIssueCodes.ConfigReloadFailed or HealthIssueCodes.ConfigUnknownKeys)
         {
             return [];
+        }
+
+        // bs-7nc: a drive rclone cannot confirm unmounted is an rcd that is stuck, so the restart leads.
+        if (topIssueCode == HealthIssueCodes.MountDrainStuck)
+        {
+            return [RepairActionKind.RestartRclone, RepairActionKind.UnmountAllAndReprobe, RepairActionKind.RestartBosun];
         }
 
         if (IsDismissible(topIssueCode))

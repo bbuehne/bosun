@@ -293,7 +293,13 @@ public static class BosunHostFactory
                 sp.GetRequiredService<IProbe>(),
                 new DriveInfoDriveTypeReader(),
                 TimeProvider.System,
-                sp.GetRequiredService<ILogger<MountSupervisor>>());
+                sp.GetRequiredService<ILogger<MountSupervisor>>(),
+
+                // bs-7nc: a drain rcd cannot finish gets one automatic rclone restart. Resolved on use, not
+                // here: RcloneProcessService is created on first resolve, and resolving it while this
+                // singleton is being built would start it early.
+                () => sp.GetService<RcloneProcessService>(),
+                sp.GetRequiredService<IAppHealthReporter>());
         });
         builder.Services.AddSingleton<IMountSupervisor>(sp => sp.GetRequiredService<MountSupervisor>());
 
