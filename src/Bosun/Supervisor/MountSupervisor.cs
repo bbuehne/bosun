@@ -2148,7 +2148,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         return hosts.Values.FirstOrDefault(other =>
             !ReferenceEquals(other, host)
             && other.State == MountState.Draining
-            && string.Equals(other.Config.Mount.Drive, drive, StringComparison.OrdinalIgnoreCase));
+            && MountPointComparer.Same(other.Config.Mount.Drive, drive));
     }
 
     /// <summary>bs-7nc: a drain at <paramref name="freedDrive"/> has completed. Every host that was refused a
@@ -2165,7 +2165,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         foreach (var held in hosts.Values
             .Where(h => h.MountHeldForDrainingLetter
-                && string.Equals(h.Config.Mount.Drive, freedDrive, StringComparison.OrdinalIgnoreCase))
+                && MountPointComparer.Same(h.Config.Mount.Drive, freedDrive))
             .ToList())
         {
             held.MountHeldForDrainingLetter = false;
@@ -3432,7 +3432,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
     private static bool IsListed(IReadOnlyList<RcloneMountInfo>? snapshot, string mountPoint) =>
         snapshot is null ||
-        snapshot.Any(m => string.Equals(m.MountPoint, mountPoint, StringComparison.OrdinalIgnoreCase));
+        snapshot.Any(m => MountPointComparer.Same(m.MountPoint, mountPoint));
 
     /// <summary>
     /// Sends <c>mount/unmount</c> for <paramref name="mountPoint"/> and returns the failure instead of
@@ -3787,7 +3787,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         {
             var host = hosts.Values.FirstOrDefault(
                 h => h.Config.Mount.Drive is not null &&
-                     string.Equals(h.Config.Mount.Drive, mount.MountPoint, StringComparison.OrdinalIgnoreCase));
+                     MountPointComparer.Same(h.Config.Mount.Drive, mount.MountPoint));
 
             // bs-fix-e5 defect 2: adoption must be authorised by the REMOTE the mount actually
             // serves, not merely by the drive letter it happens to occupy. RemotePath is expected
@@ -3943,7 +3943,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         logger.LogFaultRecovered(repeatingFaults, ReconcileFaultSource, "Reconciliation: mount/listmounts", "ticks");
 
-        var actual = new HashSet<string>(mounts.Select(m => m.MountPoint), StringComparer.OrdinalIgnoreCase);
+        var actual = new HashSet<string>(mounts.Select(m => m.MountPoint), MountPointComparer.Instance);
 
         foreach (var host in hosts.Values.ToList())
         {
@@ -3994,7 +3994,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // PendingConfig (the letter it is about to take). Unmounting it is the same orphan branch as
         // above, aimed at a letter instead of a host: no state changes, only this supervisor calls
         // mount/unmount, and a failure is simply retried by the next tick.
-        var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var claimed = new HashSet<string>(MountPointComparer.Instance);
         foreach (var host in hosts.Values)
         {
             if (host.Config.Mount.Drive is { } configured)
