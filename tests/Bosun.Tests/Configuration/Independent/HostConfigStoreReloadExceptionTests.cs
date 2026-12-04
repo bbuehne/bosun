@@ -21,7 +21,7 @@ namespace Bosun.Tests.Configuration.Independent;
 /// through <see cref="Harness.AdvanceAndAssertNothingEscaped"/>.
 /// </para>
 /// <para>
-/// <b>How "the in-flight flag settles" is detected.</b> <c>WaitForSettledReloadFailureAsync</c> is
+/// <b>How "the in-flight flag settles" is detected.</b> <c>WaitForSettledStateAsync</c> (its <c>Failure</c>) is
 /// what the host editor awaits before it writes. If the flag never settles it never returns, so
 /// every await of it here is bounded (<see cref="SettleBound"/>): a regression fails with a
 /// <see cref="TimeoutException"/> rather than hanging the suite. The bound is a hang guard only;
@@ -37,6 +37,10 @@ public sealed class HostConfigStoreReloadExceptionTests
 {
     private static readonly TimeSpan SettleBound = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan Tick = TimeSpan.FromTicks(1);
+
+    // The settled answer's reload failure (bs-0vp renamed the wait and added unknown keys to it).
+    private static async Task<ConfigReloadFailedEventArgs?> SettledFailureAsync(HostConfigStore store, CancellationToken cancellationToken) =>
+        (await store.WaitForSettledStateAsync(cancellationToken).ConfigureAwait(false)).Failure;
 
     private const string DistinctMessage = "access to the config file was denied (bs-qgz4 test)";
 
@@ -211,7 +215,7 @@ public sealed class HostConfigStoreReloadExceptionTests
         h.Watcher.RaiseChanged();
         h.AdvanceAndAssertNothingEscaped(h.Options.DebounceDelay);
 
-        var wait = h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None);
+        var wait = SettledFailureAsync(h.Store, CancellationToken.None);
         Assert.False(wait.IsCompleted, "the reload is mid-retry; the waiter must not answer from the pre-edit state");
 
         h.AdvanceAndAssertNothingEscaped(h.WholeRetryWindow);
@@ -223,7 +227,7 @@ public sealed class HostConfigStoreReloadExceptionTests
         Assert.Equal(ConfigReloadFailureReason.ReadFailed, settled!.Reason);
         Assert.Contains(settled.Errors, e => e.Contains(DistinctMessage, StringComparison.Ordinal));
 
-        var askedAgain = await h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None).WaitAsync(SettleBound);
+        var askedAgain = await SettledFailureAsync(h.Store, CancellationToken.None).WaitAsync(SettleBound);
         Assert.Same(announced, askedAgain);
     }
 
@@ -243,7 +247,7 @@ public sealed class HostConfigStoreReloadExceptionTests
 
         h.Watcher.RaiseChanged();
         h.AdvanceAndAssertNothingEscaped(h.WholeRetryWindow);
-        Assert.NotNull(await h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None).WaitAsync(SettleBound));
+        Assert.NotNull(await SettledFailureAsync(h.Store, CancellationToken.None).WaitAsync(SettleBound));
 
         h.Reader.Content = ValidV2;
         h.Watcher.RaiseChanged();
@@ -251,7 +255,7 @@ public sealed class HostConfigStoreReloadExceptionTests
 
         Assert.Equal("jump-v2.example.com", h.Store.Current.Hosts["jump"].Hostname);
         Assert.Same(h.Store.Current, Assert.Single(h.Changes));
-        Assert.Null(await h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None).WaitAsync(SettleBound));
+        Assert.Null(await SettledFailureAsync(h.Store, CancellationToken.None).WaitAsync(SettleBound));
     }
 
     // ---------------------------------------------------------------- 3. transient non-IO read, then success
@@ -285,7 +289,7 @@ public sealed class HostConfigStoreReloadExceptionTests
         Assert.Equal("jump-v2.example.com", h.Store.Current.Hosts["jump"].Hostname);
         Assert.Single(h.Changes);
         Assert.Empty(h.Failures);
-        Assert.Null(await h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None).WaitAsync(SettleBound));
+        Assert.Null(await SettledFailureAsync(h.Store, CancellationToken.None).WaitAsync(SettleBound));
     }
 
     // ---------------------------------------------------------------- 4. nothing else escapes either
@@ -312,7 +316,7 @@ public sealed class HostConfigStoreReloadExceptionTests
         Assert.Equal(ConfigReloadFailureReason.ReadFailed, failure.Reason);
         Assert.Contains(failure.Errors, e => e.Contains(lastMessage, StringComparison.Ordinal));
         Assert.Same(before, h.Store.Current);
-        Assert.Same(failure, await h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None).WaitAsync(SettleBound));
+        Assert.Same(failure, await SettledFailureAsync(h.Store, CancellationToken.None).WaitAsync(SettleBound));
     }
 
     /// <summary>
@@ -341,7 +345,7 @@ public sealed class HostConfigStoreReloadExceptionTests
         Assert.Equal(1, calls);
         Assert.Equal("jump-v2.example.com", h.Store.Current.Hosts["jump"].Hostname);
         Assert.Empty(h.Failures);
-        Assert.Null(await h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None).WaitAsync(SettleBound));
+        Assert.Null(await SettledFailureAsync(h.Store, CancellationToken.None).WaitAsync(SettleBound));
 
         h.Reader.Content = ValidV1;
         h.Watcher.RaiseChanged();
@@ -379,7 +383,7 @@ public sealed class HostConfigStoreReloadExceptionTests
         Assert.Equal(1, calls);
         Assert.Equal(ConfigReloadFailureReason.ParseFailed, seen[0].Reason);
         Assert.Same(before, h.Store.Current);
-        var settled = await h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None).WaitAsync(SettleBound);
+        var settled = await SettledFailureAsync(h.Store, CancellationToken.None).WaitAsync(SettleBound);
         Assert.Same(seen[0], settled);
     }
 
@@ -408,7 +412,7 @@ public sealed class HostConfigStoreReloadExceptionTests
         h.AdvanceAndAssertNothingEscaped(h.WholeRetryWindow);
 
         Assert.Equal(1, calls);
-        var settled = await h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None).WaitAsync(SettleBound);
+        var settled = await SettledFailureAsync(h.Store, CancellationToken.None).WaitAsync(SettleBound);
         Assert.NotNull(settled);
         Assert.Equal(ConfigReloadFailureReason.ReadFailed, settled!.Reason);
         Assert.Contains(settled.Errors, e => e.Contains(DistinctMessage, StringComparison.Ordinal));
@@ -418,7 +422,7 @@ public sealed class HostConfigStoreReloadExceptionTests
         h.AdvanceAndAssertNothingEscaped(h.Options.DebounceDelay);
 
         Assert.Equal("jump-v2.example.com", h.Store.Current.Hosts["jump"].Hostname);
-        Assert.Null(await h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None).WaitAsync(SettleBound));
+        Assert.Null(await SettledFailureAsync(h.Store, CancellationToken.None).WaitAsync(SettleBound));
     }
 
     /// <summary>
@@ -447,7 +451,7 @@ public sealed class HostConfigStoreReloadExceptionTests
         var failure = Assert.Single(h.Failures);
         Assert.Equal(ConfigReloadFailureReason.Unexpected, failure.Reason); // the file was read; not ReadFailed
         Assert.Contains(failure.Errors, e => e.Contains(thrown.Message, StringComparison.Ordinal));
-        var settled = await h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None).WaitAsync(SettleBound);
+        var settled = await SettledFailureAsync(h.Store, CancellationToken.None).WaitAsync(SettleBound);
         Assert.Same(failure, settled);
 
         checkThrows = false;
@@ -455,7 +459,7 @@ public sealed class HostConfigStoreReloadExceptionTests
         h.AdvanceAndAssertNothingEscaped(h.Options.DebounceDelay);
 
         Assert.Equal("jump-v2.example.com", h.Store.Current.Hosts["jump"].Hostname);
-        Assert.Null(await h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None).WaitAsync(SettleBound));
+        Assert.Null(await SettledFailureAsync(h.Store, CancellationToken.None).WaitAsync(SettleBound));
     }
 
     // ---------------------------------------------------------------- 5. the optional logger
