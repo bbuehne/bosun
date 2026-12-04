@@ -134,6 +134,8 @@ internal sealed class FaultInjectingRcloneDouble(TimeProvider time) : IRcloneCli
         OnCall?.Invoke(entry);
     }
 
+    public Task NoopAuthAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     public Task<RcloneVersionInfo> GetVersionAsync(CancellationToken cancellationToken)
     {
         if (TryTakeFault(Version, out var fault))

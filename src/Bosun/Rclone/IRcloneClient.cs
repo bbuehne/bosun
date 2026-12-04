@@ -39,6 +39,16 @@ public interface IRcloneClient
     Task<RcloneVersionInfo> GetVersionAsync(CancellationToken cancellationToken);
 
     /// <summary>
+    /// <c>rc/noopauth</c> -- the liveness check <see cref="Process.RcloneProcessService"/> runs against a
+    /// healthy rcd (bs-u68d, ADR-020's amendment). Returns normally when rcd answered; the echoed
+    /// parameters are ignored. Source: https://rclone.org/rc/#rc-noopauth ("Echo the input to the output
+    /// parameters ... Authentication is required for this call"), so a 2xx also proves the process
+    /// answering holds Bosun's own credential. Like <c>core/version</c> it is served without rcd's mount
+    /// lock (ADR-020's bs-6lu amendment), so a busy rcd in a long <c>mount/mount</c> still answers.
+    /// </summary>
+    Task NoopAuthAsync(CancellationToken cancellationToken);
+
+    /// <summary>
     /// <c>config/create</c> -- creates (or, per rclone's <c>CreateRemote</c> implementation,
     /// authoritatively OVERWRITES) the named remote's section in <c>rclone.conf</c>. Only the
     /// named section is touched; every other remote in the file, including ones Bosun did not

@@ -92,6 +92,7 @@ public static class HealthIssueCodes
     public const string RcloneExitedBeforeHealthy = "rclone.exited-before-healthy";
     public const string RclonePortHeld = "rclone.port-held";
     public const string RcloneExitedUnexpectedly = "rclone.exited-unexpectedly";
+    public const string RcloneStoppedAnswering = "rclone.stopped-answering";
 
     /// <summary>rclone never reported healthy and the startup grace period has run out, but no
     /// specific fault was ever reported.</summary>

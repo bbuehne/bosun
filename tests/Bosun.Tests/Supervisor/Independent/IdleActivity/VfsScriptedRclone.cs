@@ -134,6 +134,8 @@ internal sealed class VfsScriptedRclone(TimeProvider time, SupervisorCallLog log
         }
     }
 
+    public Task NoopAuthAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     public Task<RcloneVersionInfo> GetVersionAsync(CancellationToken cancellationToken) =>
         Task.FromResult(new RcloneVersionInfo { Version = "v1.75.0-bs-obf-double" });
 

@@ -72,6 +72,8 @@ internal sealed class RcloneDouble(SupervisorCallLog log) : IRcloneClient
     public void FailMount(string mountPoint, Exception exception, int times) =>
         mountFailures[mountPoint] = new PendingFailure(exception, times);
 
+    public Task NoopAuthAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     public Task<RcloneVersionInfo> GetVersionAsync(CancellationToken cancellationToken) =>
         Task.FromResult(new RcloneVersionInfo { Version = "v1.71.2-double" });
 

@@ -209,6 +209,8 @@ internal sealed class HoldingRcloneClient(FakeRcloneMountClient inner) : IRclone
     /// <summary>Holds the next <c>mount/listmounts</c> (bs-5ga.1: the second call of a re-derivation).</summary>
     public HeldCall HoldNextListMounts(HoldMode mode = HoldMode.IgnoreToken) => listMountsHold = new HeldCall(mode);
 
+    public Task NoopAuthAsync(CancellationToken cancellationToken) => inner.NoopAuthAsync(cancellationToken);
+
     public async Task<RcloneVersionInfo> GetVersionAsync(CancellationToken cancellationToken)
     {
         if (Interlocked.Exchange(ref getVersionHold, null) is { } held)

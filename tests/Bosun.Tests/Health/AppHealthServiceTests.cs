@@ -223,6 +223,7 @@ public sealed class AppHealthServiceTests
     [InlineData(RcloneProcessFaultKind.ProcessExitedBeforeHealthy, HealthIssueCodes.RcloneExitedBeforeHealthy)]
     [InlineData(RcloneProcessFaultKind.PortHeldByOtherProcess, HealthIssueCodes.RclonePortHeld)]
     [InlineData(RcloneProcessFaultKind.ProcessExitedUnexpectedly, HealthIssueCodes.RcloneExitedUnexpectedly)]
+    [InlineData(RcloneProcessFaultKind.StoppedAnswering, HealthIssueCodes.RcloneStoppedAnswering)]
     public void Each_rclone_fault_kind_maps_to_its_own_Faulted_issue_carrying_the_real_message(
         RcloneProcessFaultKind kind, string expectedCode)
     {
@@ -237,6 +238,23 @@ public sealed class AppHealthServiceTests
         Assert.Equal(message, issue.Detail);
         Assert.False(string.IsNullOrWhiteSpace(issue.Title));
         Assert.DoesNotContain(message, issue.Title, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_stopped_answering_banner_says_plainly_that_rclone_stopped_answering_and_Bosun_restarted_it()
+    {
+        // bs-u68d: rclone was alive but unresponsive for three checks in a row; Bosun killed it and is restarting it.
+        using var h = new Harness();
+        const string message = "rclone rcd stopped answering (3 checks in a row, 30 s apart; last: no response within 10 s); restarting";
+
+        h.Health.ObserveRclone(RcloneProcessStatus.Faulted, RcloneProcessFaultKind.StoppedAnswering, message);
+
+        var issue = Assert.Single(h.Now.Issues);
+        Assert.Equal("rclone.stopped-answering", issue.Code);
+        Assert.Equal(HealthLevel.Faulted, issue.Severity);
+        Assert.Contains("stopped answering", issue.Title, StringComparison.Ordinal);
+        Assert.Contains("restarted", issue.Title, StringComparison.Ordinal);
+        Assert.Equal(message, issue.Detail);
     }
 
     [Fact]

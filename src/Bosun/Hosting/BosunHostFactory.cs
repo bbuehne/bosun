@@ -264,7 +264,12 @@ public static class BosunHostFactory
                 sp.GetRequiredService<RcloneRcCredential>(),
                 RcPortGuardFactory.CreateForCurrentUser(
                     rcloneProcessOptions, TimeProvider.System, sp.GetRequiredService<ILoggerFactory>()),
-                sp.GetRequiredService<IRcloneExecutableResolver>());
+                sp.GetRequiredService<IRcloneExecutableResolver>(),
+
+                // bs-u68d: the liveness check pauses over a sleep. This service must subscribe BEFORE
+                // SystemEventSupervisorAdapter does (it does: StartAsync, versus the end of the startup
+                // sequence), so that on a suspend it has stopped checking before the supervisor's drain starts.
+                sp.GetRequiredService<ISystemEventSource>());
         });
 
         // MountSupervisor (bs-psq; docs/ARCHITECTURE.md §4) -- registered as both its concrete

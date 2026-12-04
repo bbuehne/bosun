@@ -164,6 +164,8 @@ internal sealed class TimedRcloneClient(RcloneDouble inner, TimeProvider time) :
 
     public IReadOnlyList<TimedRcloneCall> Calls => calls;
 
+    public Task NoopAuthAsync(CancellationToken cancellationToken) => inner.NoopAuthAsync(cancellationToken);
+
     public Task<RcloneVersionInfo> GetVersionAsync(CancellationToken cancellationToken) =>
         inner.GetVersionAsync(cancellationToken);
 

@@ -1,6 +1,7 @@
 using System.Net.Http;
 using Bosun.Logging;
 using Bosun.Rclone;
+using Bosun.SystemEventIntegration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -9,7 +10,8 @@ namespace Bosun.Rclone.Process;
 /// <summary>
 /// Owns the one long-lived <c>rclone rcd</c> child process (bs-5mt; docs/ARCHITECTURE.md §2,
 /// §6). Starts it at launch, health-checks via <c>core/version</c>, restarts it if it dies, and
-/// stops it cleanly at exit -- never orphaning it.
+/// stops it cleanly at exit -- never orphaning it. Restarts it when it dies AND when it stays alive
+/// but stops answering (bs-u68d).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -41,6 +43,24 @@ namespace Bosun.Rclone.Process;
 /// momentary port conflict, a slow machine on resume from sleep).
 /// </para>
 /// <para>
+/// <b>An rcd that stops answering is restarted (bs-u68d; ADR-020, "an rcd that stops answering is
+/// restarted").</b> While the status is <see cref="RcloneProcessStatus.Healthy"/>, the supervise loop
+/// also asks rcd <c>rc/noopauth</c> every <see cref="RcloneProcessServiceOptions.LivenessCheckInterval"/>
+/// (30 s), each check bounded by <see cref="RcloneProcessServiceOptions.LivenessCheckTimeout"/> (10 s). Any
+/// failure counts (timeout, refused, HTTP error, 401); one success resets the count; after
+/// <see cref="RcloneProcessServiceOptions.LivenessFailuresBeforeRestart"/> (3) in a row the status goes
+/// to <see cref="RcloneProcessStatus.Faulted"/> with <see cref="RcloneProcessFaultKind.StoppedAnswering"/>,
+/// the process is killed and its exit confirmed, and the loop falls through to the SAME restart path a
+/// crash takes (<see cref="RcloneProcessServiceOptions.RestartDelay"/>, then <c>AttemptStartAsync</c>),
+/// so the port guard, the Job Object and the <see cref="RcloneProcessStatus.Healthy"/> transition that
+/// triggers the reconcile all apply. A restart drops every mount rcd held; I1 still holds, because
+/// nothing remounts without a fresh probe. Sleep never counts: with an <see cref="ISystemEventSource"/>
+/// the checks stop on a suspend, the count is reset on a suspend and on a resume, and the first check
+/// after a resume is one full interval later; a check in flight when either arrives is cancelled and
+/// not counted. The check is never made from <see cref="RestartAsync"/> or <see cref="StopAsync"/>:
+/// both cancel the loop, which cancels any check in flight without counting it.
+/// </para>
+/// <para>
 /// <b>Lifetime and the rc port (ADR-020 §1-2, bs-772, bs-o5x).</b> The OS ties the child to
 /// Bosun's lifetime through a Job Object assigned in <see cref="Win32RcloneProcessLauncher"/>.
 /// Before every launch, <see cref="IRcPortGuard"/> checks the rc port: a stale rcd of Bosun's own
@@ -58,7 +78,8 @@ public sealed class RcloneProcessService(
     ILogger<RcloneProcessService> logger,
     RcloneRcCredential credential,
     IRcPortGuard? portGuard = null,
-    IRcloneExecutableResolver? executableResolver = null) : IHostedService, IAsyncDisposable, IRcloneProcessRestarter
+    IRcloneExecutableResolver? executableResolver = null,
+    ISystemEventSource? systemEvents = null) : IHostedService, IAsyncDisposable, IRcloneProcessRestarter
 {
     private readonly object _gate = new();
 
@@ -72,6 +93,15 @@ public sealed class RcloneProcessService(
     // racing the restart it is performing) without ending the service's lifetime.
     private CancellationTokenSource? _loopCts;
     private Task? _superviseLoopTask;
+
+    // bs-u68d: sleep must never count against rcd. Suspend and Resume both replace _livenessReset with a
+    // fresh source and cancel the old one, which ends the liveness wait or check in flight (not as a
+    // failure); _asleep says whether the next wait may start. Both change together under the lock, so the
+    // decision to restart rcd (which reads them under the same lock) can never straddle a suspend.
+    private readonly object _livenessGate = new();
+    private CancellationTokenSource _livenessReset = new();
+    private bool _asleep;
+    private bool _subscribedToSystemEvents;
 
     // bs-qcs: the supervise loop retries every RestartDelay forever, so one persistent fault would
     // otherwise write the same Error every few seconds. Faults are logged once, then as a reminder.
@@ -89,6 +119,12 @@ public sealed class RcloneProcessService(
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _lifetimeCts = new CancellationTokenSource();
+
+        // Before the first start, so that this handler runs ahead of SystemEventSupervisorAdapter's (a
+        // multicast event runs its handlers in subscription order on one thread, and the adapter subscribes
+        // at the end of StartupOrchestrator's sequence). On a suspend the liveness check has then already
+        // stopped when the supervisor's drain begins.
+        SubscribeToSystemEvents();
 
         var firstAttemptSucceeded = await AttemptStartAsync(cancellationToken).ConfigureAwait(false);
 
@@ -224,6 +260,8 @@ public sealed class RcloneProcessService(
         await _restartGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         _restartGate.Release();
 
+        UnsubscribeFromSystemEvents();
+
         // Deliberately a plain await, not Task.WaitAsync(cancellationToken): empirically,
         // Task.WaitAsync's continuation is not guaranteed to run inline on the thread that
         // completes the antecedent (observed as a genuine, load-dependent race against
@@ -245,6 +283,7 @@ public sealed class RcloneProcessService(
 
     public async ValueTask DisposeAsync()
     {
+        UnsubscribeFromSystemEvents();
         _lifetimeCts?.Cancel();
         _lifetimeCts?.Dispose();
         _loopCts?.Dispose();
@@ -281,19 +320,35 @@ public sealed class RcloneProcessService(
                         continue;
                     }
 
-                    await WaitForUnexpectedExitAsync(handle, cancellationToken).ConfigureAwait(false);
+                    var unresponsive = await WaitWhileHealthyAsync(handle, cancellationToken).ConfigureAwait(false);
 
                     if (cancellationToken.IsCancellationRequested)
                     {
                         break;
                     }
 
-                    logger.LogWarning(
-                        "rclone rcd exited unexpectedly (exit code {ExitCode}); restarting", handle.ExitCode);
-                    SetStatus(
-                        RcloneProcessStatus.Faulted,
-                        RcloneProcessFaultKind.ProcessExitedUnexpectedly,
-                        $"rclone rcd exited unexpectedly (exit code {handle.ExitCode}).");
+                    if (unresponsive is not null)
+                    {
+                        // bs-u68d: alive but not answering. Same path as a crash from here: mark it
+                        // Faulted (which closes the mounting gate), make sure the process is gone, and
+                        // let the code below wait RestartDelay and call AttemptStartAsync. Never
+                        // RestartAsync: it awaits this very task.
+                        var message =
+                            $"rclone rcd stopped answering ({options.LivenessFailuresBeforeRestart} checks in a row, " +
+                            $"{options.LivenessCheckInterval.TotalSeconds:0.##} s apart; last: {DescribeLivenessFailure(unresponsive)}); restarting";
+                        logger.LogWarning("{Message}", message);
+                        SetStatus(RcloneProcessStatus.Faulted, RcloneProcessFaultKind.StoppedAnswering, message);
+                        await KillAndConfirmExitAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        logger.LogWarning(
+                            "rclone rcd exited unexpectedly (exit code {ExitCode}); restarting", handle.ExitCode);
+                        SetStatus(
+                            RcloneProcessStatus.Faulted,
+                            RcloneProcessFaultKind.ProcessExitedUnexpectedly,
+                            $"rclone rcd exited unexpectedly (exit code {handle.ExitCode}).");
+                    }
                 }
 
                 await Task.Delay(options.RestartDelay, timeProvider, cancellationToken).ConfigureAwait(false);
@@ -314,6 +369,266 @@ public sealed class RcloneProcessService(
         {
             // Normal shutdown path.
         }
+    }
+
+    /// <summary>
+    /// While rcd is healthy: waits for it to exit, and meanwhile checks that it still answers
+    /// (bs-u68d). Returns <see langword="null"/> when the process exited or <paramref name="cancellationToken"/>
+    /// fired (the caller tells them apart by the token and <paramref name="handle"/>), or the last failure
+    /// when <see cref="RcloneProcessServiceOptions.LivenessFailuresBeforeRestart"/> checks in a row failed.
+    /// </summary>
+    /// <remarks>
+    /// The exit is signalled the way <see cref="WaitForUnexpectedExitAsync"/> signals it: a
+    /// <see cref="TaskCompletionSource"/> completed from <see cref="IRcloneProcessHandle.Exited"/> and
+    /// deliberately NOT <c>RunContinuationsAsynchronously</c>, so the loop's resumption stays on the call
+    /// stack of whatever raised <c>Exited</c> and a test that calls <c>SimulateExit()</c> sees the loop
+    /// already at its restart delay when that call returns. (<c>Task.Delay</c>'s own cancellation does not
+    /// give that: its task completes asynchronously, which is why the wait races the delay against this
+    /// signal instead of relying on cancelling it.) Only after that does the handler cancel the token that
+    /// ends a check in flight. A process that exits while a check is in flight therefore cancels the check,
+    /// which is not a failure; the caller then handles the exit, once.
+    /// </remarks>
+    private async Task<Exception?> WaitWhileHealthyAsync(IRcloneProcessHandle handle, CancellationToken cancellationToken)
+    {
+        if (handle.HasExited)
+        {
+            return null;
+        }
+
+        var stopped = new TaskCompletionSource();
+        using var exitSignal = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        void OnExited(object? sender, EventArgs e)
+        {
+            stopped.TrySetResult();
+            try
+            {
+                exitSignal.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Wait already over.
+            }
+        }
+
+        handle.Exited += OnExited;
+        try
+        {
+            if (handle.HasExited)
+            {
+                return null;
+            }
+
+            // Shutdown or a restart: the same signal, so the wait ends without an exception.
+            await using var registration = cancellationToken.Register(
+                static state => ((TaskCompletionSource)state!).TrySetResult(), stopped);
+
+            if (options.LivenessCheckInterval <= TimeSpan.Zero)
+            {
+                // Liveness checking switched off: only the process's exit (or shutdown) ends the wait.
+                await stopped.Task.ConfigureAwait(false);
+                return null;
+            }
+
+            var lastFailure = await RunLivenessChecksAsync(stopped.Task, exitSignal.Token).ConfigureAwait(false);
+
+            // A failure that arrives while the process is exiting is the exit, not an unresponsive rcd.
+            return lastFailure is not null && !handle.HasExited && !cancellationToken.IsCancellationRequested
+                ? lastFailure
+                : null;
+        }
+        finally
+        {
+            handle.Exited -= OnExited;
+        }
+    }
+
+    /// <summary>
+    /// The liveness loop. Returns the last failure once
+    /// <see cref="RcloneProcessServiceOptions.LivenessFailuresBeforeRestart"/> checks in a row have failed
+    /// and nothing (a suspend, a resume) interrupted them, or <see langword="null"/> when
+    /// <paramref name="stopped"/> completed (the process exited, a restart or the shutdown).
+    /// <paramref name="stopToken"/> is cancelled just after that, and ends a check in flight.
+    /// </summary>
+    private async Task<Exception?> RunLivenessChecksAsync(Task stopped, CancellationToken stopToken)
+    {
+        var failures = 0;
+        Exception? lastFailure = null;
+        var threshold = Math.Max(1, options.LivenessFailuresBeforeRestart);
+
+        while (!stopped.IsCompleted)
+        {
+            CancellationTokenSource reset;
+            bool asleep;
+            lock (_livenessGate)
+            {
+                reset = _livenessReset;
+                asleep = _asleep;
+            }
+
+            // Ends when Suspend or Resume replaces `reset`, or when the caller stops the loop.
+            using var epoch = CancellationTokenSource.CreateLinkedTokenSource(stopToken, reset.Token);
+
+            // Asleep: no timer, nothing is checked until the resume cancels this epoch.
+            var wait = asleep
+                ? Task.Delay(Timeout.Infinite, epoch.Token)
+                : Task.Delay(options.LivenessCheckInterval, timeProvider, epoch.Token);
+            await Task.WhenAny(wait, stopped).ConfigureAwait(false);
+
+            if (stopped.IsCompleted)
+            {
+                // Takes the pending delay (and its timer) with it.
+                CancelQuietly(epoch);
+                return null;
+            }
+
+            if (epoch.IsCancellationRequested)
+            {
+                // A suspend or a resume replaced this epoch: sleep never counts, and the count starts
+                // again from zero with a full interval before the next check.
+                failures = 0;
+                lastFailure = null;
+                continue;
+            }
+
+            try
+            {
+                var failure = await CheckLivenessOnceAsync(epoch.Token).ConfigureAwait(false);
+                if (failure is null)
+                {
+                    failures = 0;
+                    lastFailure = null;
+                    continue;
+                }
+
+                failures++;
+                lastFailure = failure;
+                logger.LogDebug(
+                    "rc/noopauth liveness check failed ({Failures} of {Threshold} in a row): {Cause}",
+                    failures, threshold, DescribeLivenessFailure(failure));
+
+                if (failures < threshold)
+                {
+                    continue;
+                }
+
+                // The decision to restart rcd: made only if no suspend or resume has arrived since this
+                // epoch began (both change these fields under this lock), so a restart can never begin
+                // after the machine started to suspend.
+                lock (_livenessGate)
+                {
+                    if (!_asleep && ReferenceEquals(reset, _livenessReset))
+                    {
+                        return lastFailure;
+                    }
+                }
+
+                failures = 0;
+                lastFailure = null;
+            }
+            catch (OperationCanceledException)
+            {
+                if (stopped.IsCompleted || stopToken.IsCancellationRequested)
+                {
+                    // The process exited, or a restart or the shutdown stopped the loop: not a failure.
+                    return null;
+                }
+
+                // A suspend or a resume cancelled the check in flight: not a failure either.
+                failures = 0;
+                lastFailure = null;
+            }
+        }
+
+        return null;
+    }
+
+    private static void CancelQuietly(CancellationTokenSource source)
+    {
+        try
+        {
+            source.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already gone.
+        }
+    }
+
+    /// <summary>One <c>rc/noopauth</c> call, bounded by <see cref="RcloneProcessServiceOptions.LivenessCheckTimeout"/>.
+    /// Returns <see langword="null"/> when rcd answered, otherwise the failure. Throws
+    /// <see cref="OperationCanceledException"/> only when <paramref name="epochToken"/> was cancelled (a suspend,
+    /// a resume, the process exiting, a restart or the shutdown): whatever the call threw by then, it is not a
+    /// failure of rcd.</summary>
+    private async Task<Exception?> CheckLivenessOnceAsync(CancellationToken epochToken)
+    {
+        // Same TimeProvider-driven-timer-cancels-a-linked-token shape as KillAndConfirmExitAsync and
+        // RcloneClient.PostAsync, so the timeout runs on the injected clock.
+        using var timeoutSource = new CancellationTokenSource();
+        using var timer = timeProvider.CreateTimer(
+            static state => ((CancellationTokenSource)state!).Cancel(), timeoutSource, options.LivenessCheckTimeout, Timeout.InfiniteTimeSpan);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(epochToken, timeoutSource.Token);
+
+        try
+        {
+            await client.NoopAuthAsync(linked.Token).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            epochToken.ThrowIfCancellationRequested();
+
+            return ex is OperationCanceledException && timeoutSource.IsCancellationRequested
+                ? new RcloneRcTimeoutException("rc/noopauth", options.LivenessCheckTimeout, ex)
+                : ex;
+        }
+    }
+
+    private void SubscribeToSystemEvents()
+    {
+        if (systemEvents is null || _subscribedToSystemEvents)
+        {
+            return;
+        }
+
+        _subscribedToSystemEvents = true;
+        systemEvents.Suspend += OnSystemSuspend;
+        systemEvents.Resume += OnSystemResume;
+    }
+
+    private void UnsubscribeFromSystemEvents()
+    {
+        if (systemEvents is null || !_subscribedToSystemEvents)
+        {
+            return;
+        }
+
+        _subscribedToSystemEvents = false;
+        systemEvents.Suspend -= OnSystemSuspend;
+        systemEvents.Resume -= OnSystemResume;
+    }
+
+    private void OnSystemSuspend(object? sender, EventArgs e) => InterruptLiveness(asleep: true);
+
+    private void OnSystemResume(object? sender, EventArgs e) => InterruptLiveness(asleep: false);
+
+    /// <summary>Ends the liveness wait or check in flight and sets whether the next one may start. Runs on
+    /// the system-event thread, so it only flips the state and cancels (the cancelled wait unwinds without
+    /// blocking); it must not wait for anything.</summary>
+    private void InterruptLiveness(bool asleep)
+    {
+        CancellationTokenSource previous;
+        lock (_livenessGate)
+        {
+            _asleep = asleep;
+            previous = _livenessReset;
+            _livenessReset = new CancellationTokenSource();
+        }
+
+        logger.LogDebug(
+            asleep
+                ? "System suspend: rclone rcd liveness checks stop and the failure count is reset"
+                : "System resume: rclone rcd liveness checks restart after a full interval, with the count at zero");
+        previous.Cancel();
     }
 
     /// <summary>Completes when <paramref name="handle"/> exits for any reason. The caller
@@ -564,9 +879,9 @@ public sealed class RcloneProcessService(
     /// <summary>Names what a failed <c>core/version</c> actually was. The distinction matters: on
     /// 2026-10-01 a 401 from an orphaned rcd was reported as "did not respond", which sent the
     /// diagnosis the wrong way.</summary>
-    private string DescribeProbeFailure(Exception failure) => failure switch
+    private string DescribeProbeFailure(Exception failure, string call = "core/version") => failure switch
     {
-        RcloneRcTimeoutException => "no response (the core/version call timed out)",
+        RcloneRcTimeoutException => $"no response (the {call} call timed out)",
         RcloneRcException { HttpStatusCode: 401 } =>
             $"HTTP 401 Unauthorized from the process on 127.0.0.1:{options.RcloneRcPort} " +
             "(another rclone with a different credential?)",
@@ -576,6 +891,12 @@ public sealed class RcloneProcessService(
         HttpRequestException => $"no response (connection refused or reset: {failure.Message})",
         _ => $"{failure.GetType().Name}: {failure.Message}",
     };
+
+    /// <summary>Names what a failed liveness check actually was (bs-u68d), in the words of
+    /// <see cref="DescribeProbeFailure"/> except for a timeout, which says how long was allowed.</summary>
+    private string DescribeLivenessFailure(Exception failure) => failure is RcloneRcTimeoutException timeout
+        ? $"no response within {timeout.Timeout.TotalSeconds:0.##} s"
+        : DescribeProbeFailure(failure, "rc/noopauth");
 
     private sealed record HealthWaitResult(bool Healthy, RcloneProcessFaultKind FaultKind, string? Message)
     {

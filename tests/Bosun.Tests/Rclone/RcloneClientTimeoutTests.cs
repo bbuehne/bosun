@@ -15,11 +15,12 @@ public sealed class RcloneClientTimeoutTests
     private static readonly TimeSpan Guard = TimeSpan.FromSeconds(10);
 
     public static TheoryData<string> Endpoints =>
-        new() { "core/version", "config/get", "config/create", "mount/mount", "mount/unmount", "mount/listmounts", "operations/list" };
+        new() { "core/version", "rc/noopauth", "config/get", "config/create", "mount/mount", "mount/unmount", "mount/listmounts", "operations/list" };
 
     private static TimeSpan ExpectedTimeout(string endpoint) => endpoint switch
     {
         "core/version" => RcloneClient.VersionTimeout,
+        "rc/noopauth" => RcloneClient.NoopAuthTimeout,
         "config/get" or "config/create" => RcloneClient.ConfigTimeout,
         "mount/listmounts" => RcloneClient.ListMountsTimeout,
         "mount/unmount" => RcloneClient.UnmountTimeout,
@@ -31,6 +32,7 @@ public sealed class RcloneClientTimeoutTests
     private static Task Call(RcloneClient client, string endpoint, CancellationToken ct) => endpoint switch
     {
         "core/version" => client.GetVersionAsync(ct),
+        "rc/noopauth" => client.NoopAuthAsync(ct),
         "config/get" => client.GetConfigAsync("bosun-example-nas", ct),
         "config/create" => client.CreateConfigAsync("bosun-example-nas", "sftp", new Dictionary<string, string>(), ct),
         "mount/mount" => client.MountAsync(new RcloneMountRequest { Fs = "bosun-example-nas:/srv", MountPoint = "Q:" }, ct),

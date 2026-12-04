@@ -36,6 +36,18 @@ internal sealed class ActivityStampingRcloneClient(IRcloneClient inner, Action s
         }
     }
 
+    public async Task NoopAuthAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await inner.NoopAuthAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            stamp();
+        }
+    }
+
     public async Task CreateConfigAsync(
         string remoteName, string type, IReadOnlyDictionary<string, string> parameters, CancellationToken cancellationToken)
     {

@@ -73,6 +73,12 @@ public enum RcloneProcessFaultKind
     /// own (not because <see cref="RcloneProcessService"/> killed it). Retried automatically --
     /// this is "restart on death" (docs/ARCHITECTURE.md §6).</summary>
     ProcessExitedUnexpectedly,
+
+    /// <summary>The process was <see cref="RcloneProcessStatus.Healthy"/>, still running, and stopped
+    /// answering <c>rc/noopauth</c>: <see cref="RcloneProcessServiceOptions.LivenessFailuresBeforeRestart"/>
+    /// checks in a row failed (bs-u68d, ADR-020's amendment). <see cref="RcloneProcessService"/> killed it
+    /// itself and restarts it by the same path a crash takes. Retried automatically.</summary>
+    StoppedAnswering,
 }
 
 public sealed class RcloneProcessStatusChangedEventArgs(

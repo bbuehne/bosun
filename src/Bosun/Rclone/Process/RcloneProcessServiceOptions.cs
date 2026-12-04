@@ -49,4 +49,18 @@ public sealed record RcloneProcessServiceOptions
     /// after the first full report (bs-qcs). The supervise loop retries every
     /// <see cref="RestartDelay"/> forever; without this the same Error is written every attempt.</summary>
     public TimeSpan FaultReminderInterval { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>How often a <see cref="RcloneProcessStatus.Healthy"/> rcd is asked whether it still
+    /// answers (<c>rc/noopauth</c>; bs-u68d, ADR-020's amendment). The first check comes one full interval
+    /// after rcd became healthy, and one full interval after every system resume. Not a config-file key:
+    /// it is a default, like the other values here.</summary>
+    public TimeSpan LivenessCheckInterval { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long one liveness check may take before it counts as a failure (a timeout is a
+    /// failure, not a cancellation). A check that answers inside this time counts as a success however slow.</summary>
+    public TimeSpan LivenessCheckTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>How many liveness checks in a row must fail before rcd is killed and restarted. One
+    /// success resets the count to zero, and so does a system suspend or resume (sleep never counts).</summary>
+    public int LivenessFailuresBeforeRestart { get; init; } = 3;
 }
