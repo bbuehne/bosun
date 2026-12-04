@@ -25,7 +25,10 @@ public interface IHostConfigStore
 
     /// <summary>Raised when a reload attempt did not produce a usable config — a transient read
     /// failure that exhausted its retries, malformed TOML, or a validation failure.
-    /// <see cref="Current"/> is unchanged when this fires.</summary>
+    /// <see cref="Current"/> is unchanged when this fires. The failure stands until a later reload
+    /// succeeds, which raises <see cref="ConfigChanged"/>; <c>ConfigReloadHealthReporter</c> logs it and
+    /// shows it as the <c>config.reload-failed</c> health issue, and <c>HostConfigWriter</c> refuses to
+    /// write over the file meanwhile (bs-kj5).</summary>
     event EventHandler<ConfigReloadFailedEventArgs>? ConfigReloadFailed;
 }
 

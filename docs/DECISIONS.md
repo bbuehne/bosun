@@ -1441,6 +1441,38 @@ port forwarding and SFTP settings too. Rejected for now: undocumented, version
 tagged, and the marginal fields are ones Bosun has no model for anyway.
 
 
+**Amendment (`bs-kj5`): the editor will not write over a file that failed to reload.**
+Every write is built from `IHostConfigStore.Current`, which after a failed reload of a
+hand-edited `hosts.toml` is the previous *good* config. Saving then rewrote the whole file
+from that older model and the hand edit was gone, with no backup and no sign that Bosun
+had ever refused it (`ConfigReloadFailed` had no subscriber). Decided by the maintainer
+(option A): while the file on disk failed its last reload, `SaveHostAsync` and
+`DeleteHostAsync` refuse, write nothing and create no `.bak`, and return a failure that
+names the errors and says to fix the file and save again. The host editor already shows a
+write failure's `Error`. Bosun also logs the errors and reports the Degraded
+`config.reload-failed` health issue, which stays until a later reload succeeds.
+
+- The store records the last reload failure (set before `ConfigReloadFailed` is raised,
+  cleared by any successful reload or by Bosun's own write). It is exposed to the writer
+  through the concrete `HostConfigStore`, not `IHostConfigStore`, for the same reason
+  `AdoptSelfWrite` is: the interface has many fakes.
+- **Stale state.** A hand edit saved a moment before a host-editor save has not been
+  reloaded yet (debounce, read retries), so `Current` and the recorded failure both still
+  describe the file before the edit. The store therefore tracks "a change notification was
+  seen whose reload has no outcome yet", and the writer waits for that outcome before it
+  reads `Current`. The wait is bounded by the store's own timers and released on dispose;
+  it costs a second save made within the debounce window of Bosun's own previous write a
+  short wait for the watcher's echo to be recognised.
+- **Not covered.** An edit that another program saves in the instants between that check
+  and the writer's atomic rename is still overwritten. That is the window of any
+  read-modify-write on a shared file; closing it would need a lock the user's editor would
+  have to honour.
+- Every `ConfigReloadFailureReason` blocks writes, including `ReadFailed` (a file that
+  stayed empty or locked): the store cannot say the file is safe to replace.
+- The banner offers no repair buttons for this issue: restarting Bosun onto a `hosts.toml`
+  that does not load only turns it into `startup.config-invalid`.
+
+
 ---
 
 ## ADR-020 — Bosun detects and repairs its own failures
