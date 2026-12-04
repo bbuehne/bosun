@@ -405,7 +405,7 @@ carry millisecond timestamps with your local offset; compare against your own no
 ### Suggested order
 
 Quick tests first, the overnight one last, so a mistake in the setup does not cost a
-night: T11, T14, T4, T5, T9, T8, T10, T3, T2, T7, T6, then T1. T12, T13 and T9 part E
+night: T11, T14, T4, T5, T9, T8, T15, T10, T3, T2, T7, T6, then T1. T12, T13 and T9 part E
 need the Debug build with an injected fault (*Shared steps > Debug build with an injected
 fault*), so do them together in one sitting, after the tests above that use your normal
 Bosun. The whole set takes a few hours of attended time plus the overnight sleep.
@@ -1054,6 +1054,60 @@ Do **F4** at the end.
 The failure path (a write failure shown through the window-owned prompt, `bs-6bc`) is
 not provoked here. **PASS** when steps 1 to 5 match. **FAIL** otherwise.
 
+### T15 — A wake with nobody at the machine is still a resume  *(ADR-026; bs-4gv; Invariant I8)*
+
+Until `bs-4gv`, a wake that sent no keyboard or mouse input (Wake-on-LAN, a wake timer) left Bosun
+in its suspended state: nothing remounted until someone touched the machine, because
+`SystemEvents` raises `Resume` only for the notification Windows sends once a user is present.
+Bosun now also listens for `PBT_APMRESUMEAUTOMATIC`. This test needs a persistent host `Mounted`
+and a wake that does not involve you.
+
+1. Check wake timers can fire: in Power Options > Change plan settings > Change advanced power
+   settings > Sleep > *Allow wake timers*, the setting for the plan in use is **Enable**. (*Important
+   wake timers only* does not cover a user's task.) Persistent host `Mounted`; run the drive check
+   (expect `ANSWERED`).
+2. Create a one-off task that wakes the machine in about five minutes, and put the machine to sleep:
+   ```powershell
+   $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -Command Start-Sleep -Seconds 300'
+   $t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5)
+   $s = New-ScheduledTaskSettingsSet -WakeToRun
+   Register-ScheduledTask -TaskName BosunT15Wake -Action $a -Trigger $t -Settings $s
+   (Get-Date -Format 'HH:mm:ss.fff')
+   ```
+   Then Start > Power > Sleep. (A Wake-on-LAN magic packet sent from another machine is an equally good
+   way to wake it, and needs no task.) **Do not touch the keyboard or mouse** from here until step 5.
+3. Wait for the wake. The screen may stay off. Leave the machine alone for at least two minutes after
+   the fan or lights show it woke.
+4. Read the log without touching the machine (from another machine, if you can reach the log file;
+   otherwise do this step after step 5 and note that you touched it first, which makes the
+   no-input claim unprovable and the run `VOID`):
+   `Get-BosunLog 'System event: (automatic )?power|system (suspend|resume) event|transitioned'`.
+   **Expected:**
+   - a `System event: power suspend` line before the sleep (as in T8);
+   - after the wake, `System event: automatic power resume (PBT_APMRESUMEAUTOMATIC)` with **no**
+     `System event: power resume` line before it;
+   - `Trigger: system resume event -- issuing ResumeAsync` within about 5 s of the wake (the
+     Kernel-Power 107 time from `Get-WinEvent`, as in T1 step 4);
+   - then the T1 step 6 chain (`Disabled -> Probing -> Ready -> Mounting -> Mounted`) for the test host,
+     the drive check `ANSWERED` within 2 minutes of the wake.
+5. Now touch the keyboard or mouse and sign in if the lock screen is showing. Wait ten seconds, then
+   repeat the log command.
+   **Expected:** `System event: power resume ignored (already handled from the automatic-resume
+   notification)` appears, and there is **no second** `Trigger: system resume event -- issuing
+   ResumeAsync` for this wake and no second `Disabled -> Probing` chain.
+6. Clean up: `Unregister-ScheduledTask -TaskName BosunT15Wake -Confirm:$false`.
+
+Limits of this test: Windows may put an unattended machine back to sleep before step 4's checks finish.
+If the log shows a `System event: power suspend` after the automatic resume line, the remount part of the
+run is `VOID` (the resume line itself still counts); repeat with the wake task's sleep lengthened. This
+test also cannot show that the callback is registered when Bosun starts, other than through its effect:
+a start where registration failed logs `Could not register for automatic-resume notifications` and this
+test would then show no automatic resume line, which is a `FAIL` with a different cause.
+
+**PASS** when step 4 shows the automatic resume line, the resume trigger and the remount without any
+input from you, and step 5 shows the duplicate ignored with no second resume. **FAIL** if the host
+stays `Disabled` until you touch the machine, or if step 5 shows a second `ResumeAsync`.
+
 ### Results
 
 Leave a cell empty until the run has happened. "Performed on" is the date you ran it;
@@ -1081,6 +1135,7 @@ the notes beside it.
 | T12 Supervisor start failure, red tray | | | | | |
 | T13 UI-thread exception survived | | | | | |
 | T14 Copy diagnostics | | | | | |
+| T15 Automatic wake (no input) is a resume | | | | | |
 
 `CLAUDE.md` §7 items 4 and 5 are T1 and T2. The ADR-020 recovery paths in `bs-e90`
 that are not repeated here (an orphaned rcd, the health banner and Repair buttons,

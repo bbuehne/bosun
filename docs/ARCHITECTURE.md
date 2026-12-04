@@ -216,8 +216,22 @@ Wraps three .NET event sources:
 |---|---|
 | `PowerModeChanged` → `Suspend` | Unmount all, enter `Suspended`; **no mount happens while suspended** (§4 rule 5) |
 | `PowerModeChanged` → `Resume` | **Re-derive** (below) |
+| `PBT_APMRESUMEAUTOMATIC` (0x12, raw broadcast) → `Resume` | The same `Resume`, for a wake with nobody at the machine (ADR-026) |
 | `NetworkAddressChanged` | **Re-derive** (below) |
 | `SessionSwitch` → `SessionLock` | No action (v1); reserved |
+
+**An automatic wake is a resume too** (ADR-026, `bs-4gv`). `SystemEvents` raises `Resume` for
+`PBT_APMRESUMESUSPEND`, which Windows sends only once a user is present; a wake from Wake-on-LAN
+or a wake timer sends only `PBT_APMRESUMEAUTOMATIC` and `SystemEvents` raises nothing for it.
+`Win32SystemEventSource` therefore also registers for the raw broadcasts
+(`PowerRegisterSuspendResumeNotification`, behind `ISystemEventRegistrar`) and turns 0x12, and
+only 0x12, into the same `Resume`. Suspend is still `SystemEvents`' alone. One wake yields exactly
+one `Resume` however the two reports interleave: the source remembers which report it forwarded,
+and drops the other source's duplicate of it; a `Suspend` clears that memory. A resume with
+nothing remembered is always forwarded, including one with no `Suspend` before it, because a
+spare re-derivation is cheap and a dropped one leaves drives unchecked. If the registration
+fails, Bosun logs it and runs on `SystemEvents` alone. This is a third file of raw interop
+(`SystemEventIntegration/Interop/PowerSuspendResumeRegistration.cs`), recorded in ADR-026.
 
 **Re-derive**, per ADR-017: after any power or network transition the supervisor
 does not trust its own mounted state. It reconciles against `mount/listmounts`
