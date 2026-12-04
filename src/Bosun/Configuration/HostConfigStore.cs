@@ -37,6 +37,21 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     // a text comparison, never a timing assumption.
     private string? _pendingSelfWriteText;
 
+    // bs-kj5. The most recent reload failure that no later reload has superseded; null when the
+    // file on disk is the one Current was built from. Set under _gate in Surface BEFORE
+    // ConfigReloadFailed is raised, cleared under _gate by a successful reload and by
+    // AdoptSelfWrite. HostConfigWriter reads it (via WaitForSettledReloadFailureAsync) to refuse to
+    // write over a hand edit Bosun could not load.
+    private ConfigReloadFailedEventArgs? _lastFailure;
+
+    // bs-kj5. A change notification has been seen and its reload has not reached an outcome yet
+    // (debounce pending, read in progress, or between read retries). _changeSequence numbers the
+    // notifications so an older, already-running attempt cannot declare "settled" while a newer
+    // notification's attempt is still to come. _settled is the waiters' signal; created lazily.
+    private bool _reloadInFlight;
+    private long _changeSequence;
+    private TaskCompletionSource? _settled;
+
     public event EventHandler<ConfigChangedEventArgs>? ConfigChanged;
     public event EventHandler<ConfigReloadFailedEventArgs>? ConfigReloadFailed;
 
@@ -138,6 +153,10 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             }
 
             _disposed = true;
+
+            // Release anyone waiting for a reload outcome that will now never come.
+            _reloadInFlight = false;
+            CompleteSettledLocked();
             _watcher.Changed -= OnFileChanged;
             _watcher.Dispose();
             _pendingTimer?.Dispose();
@@ -187,10 +206,76 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             }
 
             _current = config;
+            _lastFailure = null;
             _pendingSelfWriteText = writtenText;
         }
 
         ConfigChanged?.Invoke(this, new ConfigChangedEventArgs(config));
+    }
+
+    /// <summary>
+    /// What <see cref="HostConfigWriter"/> asks before building a write from <see cref="Current"/>
+    /// (bs-kj5): "is the file on disk one that <see cref="Current"/> was NOT built from?" Returns the
+    /// last reload failure when the file on disk failed its most recent reload, or
+    /// <see langword="null"/> when it did not (so <see cref="Current"/> is what the file says).
+    /// </summary>
+    /// <remarks>
+    /// <b>No stale answer.</b> If a change notification has arrived whose reload has not reached an
+    /// outcome yet (it is still inside the debounce window, being read, or waiting out a read
+    /// retry), <see cref="Current"/> and <see cref="_lastFailure"/> both describe the file as it was
+    /// BEFORE that edit, and writing from them would overwrite the edit unseen. So this waits for the
+    /// outcome first, and only then answers. The wait is bounded by the store's own timers
+    /// (<see cref="HostConfigStoreOptions.DebounceDelay"/> plus at most
+    /// <see cref="HostConfigStoreOptions.MaxReadAttempts"/> x <see cref="HostConfigStoreOptions.ReadRetryDelay"/>);
+    /// it is released on <see cref="Dispose"/>. It also loops: if a further change arrives while a
+    /// previous one settled, it waits for that one too. A write that Bosun itself just made is not a
+    /// problem here -- its notification settles as soon as the watcher's read matches the text
+    /// <see cref="AdoptSelfWrite"/> armed -- but it does mean a second save inside the debounce
+    /// window waits for that.
+    /// <para>
+    /// What this cannot do: an edit saved by another program in the instants between this method
+    /// returning and the writer's atomic rename is not seen. That window is the same one any
+    /// read-modify-write of a shared file has; closing it would need a lock the editor would have to
+    /// honour. See ADR-019's bs-kj5 amendment.
+    /// </para>
+    /// </remarks>
+    internal async Task<ConfigReloadFailedEventArgs?> WaitForSettledReloadFailureAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task wait;
+            lock (_gate)
+            {
+                if (_disposed || !_reloadInFlight)
+                {
+                    return _lastFailure;
+                }
+
+                wait = (_settled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            }
+
+            await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Marks the reload started by notification <paramref name="sequence"/> as having
+    /// reached an outcome and wakes waiters -- unless a newer notification has arrived since, whose
+    /// own attempt will settle. Caller holds <see cref="_gate"/>.</summary>
+    private void SettleLocked(long sequence)
+    {
+        if (sequence != _changeSequence)
+        {
+            return;
+        }
+
+        _reloadInFlight = false;
+        CompleteSettledLocked();
+    }
+
+    private void CompleteSettledLocked()
+    {
+        _settled?.TrySetResult();
+        _settled = null;
     }
 
     private void OnFileChanged()
@@ -205,16 +290,19 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             // Debounce: a burst of raw Changed events from one save collapses into a single
             // reload attempt, DebounceDelay after the LAST event, by cancelling and replacing
             // any timer already pending.
+            var sequence = ++_changeSequence;
+            _reloadInFlight = true;
+
             _pendingTimer?.Dispose();
             _pendingTimer = _timeProvider.CreateTimer(
-                _ => AttemptReload(1),
+                _ => AttemptReload(1, sequence),
                 null,
                 _options.DebounceDelay,
                 Timeout.InfiniteTimeSpan);
         }
     }
 
-    private void AttemptReload(int attempt)
+    private void AttemptReload(int attempt, long sequence)
     {
         string text;
         try
@@ -223,7 +311,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         }
         catch (IOException)
         {
-            RetryOrSurface(attempt, ["file could not be read (locked or mid-write)"]);
+            RetryOrSurface(attempt, sequence, ["file could not be read (locked or mid-write)"]);
             return;
         }
 
@@ -243,6 +331,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             if (_pendingSelfWriteText is not null && string.Equals(text, _pendingSelfWriteText, StringComparison.Ordinal))
             {
                 _pendingSelfWriteText = null;
+                SettleLocked(sequence);
                 return;
             }
         }
@@ -252,7 +341,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         // a transient read failure: retry briefly, never evict the last valid config over it.
         if (string.IsNullOrWhiteSpace(text))
         {
-            RetryOrSurface(attempt, ["file was empty when read (likely mid-write)"]);
+            RetryOrSurface(attempt, sequence, ["file was empty when read (likely mid-write)"]);
             return;
         }
 
@@ -263,14 +352,14 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         }
         catch (ConfigParseException ex)
         {
-            Surface(ConfigReloadFailureReason.ParseFailed, ex.Diagnostics);
+            Surface(ConfigReloadFailureReason.ParseFailed, sequence, ex.Diagnostics);
             return;
         }
 
         var validation = ConfigValidator.Validate(parsed, _identityFileExists);
         if (!validation.IsValid)
         {
-            Surface(ConfigReloadFailureReason.ValidationFailed, validation.Errors.Select(e => e.Message).ToArray());
+            Surface(ConfigReloadFailureReason.ValidationFailed, sequence, validation.Errors.Select(e => e.Message).ToArray());
             return;
         }
 
@@ -282,18 +371,20 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             }
 
             _current = parsed;
+            _lastFailure = null;
+            SettleLocked(sequence);
         }
 
         ConfigChanged?.Invoke(this, new ConfigChangedEventArgs(parsed));
     }
 
-    private void RetryOrSurface(int attempt, IReadOnlyList<string> errors)
+    private void RetryOrSurface(int attempt, long sequence, IReadOnlyList<string> errors)
     {
         if (attempt >= _options.MaxReadAttempts)
         {
             // Retries exhausted. Still not a validation failure -- the last valid config
             // survives. Surface it so it is visible, then wait for the next real Changed event.
-            Surface(ConfigReloadFailureReason.ReadFailed, errors);
+            Surface(ConfigReloadFailureReason.ReadFailed, sequence, errors);
             return;
         }
 
@@ -306,15 +397,32 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
 
             _pendingTimer?.Dispose();
             _pendingTimer = _timeProvider.CreateTimer(
-                _ => AttemptReload(attempt + 1),
+                _ => AttemptReload(attempt + 1, sequence),
                 null,
                 _options.ReadRetryDelay,
                 Timeout.InfiniteTimeSpan);
         }
     }
 
-    private void Surface(ConfigReloadFailureReason reason, IReadOnlyList<string> errors) =>
-        ConfigReloadFailed?.Invoke(this, new ConfigReloadFailedEventArgs(reason, errors));
+    private void Surface(ConfigReloadFailureReason reason, long sequence, IReadOnlyList<string> errors)
+    {
+        var failure = new ConfigReloadFailedEventArgs(reason, errors);
+
+        // Recorded and settled BEFORE the event is raised, so a handler (or a writer woken by the
+        // settle) that asks "did the file fail?" already gets the answer.
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _lastFailure = failure;
+            SettleLocked(sequence);
+        }
+
+        ConfigReloadFailed?.Invoke(this, failure);
+    }
 
     private static bool DefaultIdentityFileExists(string path) => File.Exists(path);
 }
