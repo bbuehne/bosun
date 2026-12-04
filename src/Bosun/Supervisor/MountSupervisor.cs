@@ -3820,7 +3820,8 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// everywhere else -- <c>mount/unmount</c> on an already-gone mount is expected to be a
     /// harmless no-op/error, tolerated the same way <see cref="AttemptDrainStepAsync"/> tolerates
     /// any unmount-call failure). A host NOT believed <c>Mounted</c> (and not mid-transition) whose
-    /// drive rclone DOES report is an orphan and is force-unmounted directly.
+    /// drive rclone DOES report is an orphan and is force-unmounted directly. So is a reported mount at a
+    /// drive letter that no host claims at all (bs-7nc), whatever its state.
     /// </summary>
     private const string ReconcileFaultSource = "reconcile-listmounts";
 
@@ -3895,6 +3896,43 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 {
                     logger.LogError(ex, "Reconciliation: failed to clear orphaned mount for {HostKey}", host.Key);
                 }
+            }
+        }
+
+        // bs-7nc: a mount at a drive letter NO host claims. The loop above only looks at configured
+        // hosts, and only the startup pass cleared anything else (and did not retry a failed unmount),
+        // so a mount that survived there, or that appears later (an edit that moved a host to another
+        // letter while its old mount lingered, a mount made through rcd by other means), stayed up. A
+        // host claims the letter in its Config or, while a mount-affecting edit waits on a drain, its
+        // PendingConfig (the letter it is about to take). Unmounting it is the same orphan branch as
+        // above, aimed at a letter instead of a host: no state changes, only this supervisor calls
+        // mount/unmount, and a failure is simply retried by the next tick.
+        var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var host in hosts.Values)
+        {
+            if (host.Config.Mount.Drive is { } configured)
+            {
+                claimed.Add(configured);
+            }
+
+            if (host.PendingConfig?.Mount.Drive is { } pending)
+            {
+                claimed.Add(pending);
+            }
+        }
+
+        foreach (var mount in mounts.Where(m => !claimed.Contains(m.MountPoint)))
+        {
+            logger.LogWarning(
+                "Reconciliation: rclone reports a mount at {MountPoint} serving {Fs} that no configured host " +
+                "claims; clearing orphaned mount", mount.MountPoint, mount.Fs);
+            try
+            {
+                await rcloneClient.UnmountAsync(mount.MountPoint, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Reconciliation: failed to clear unclaimed mount at {MountPoint}; will retry next tick", mount.MountPoint);
             }
         }
 
