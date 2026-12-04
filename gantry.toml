@@ -1,0 +1,30 @@
+# gantry.toml: what the Code Gantry hooks build and run in this repo.
+# Hooks run the commands named here, so nothing runs until you approve this file with `gantry trust`.
+# Approve it again after any change.
+#
+# Trial setup (2026-12-03). What the hooks do:
+#   after a C# edit: build the project that owns the file
+#   when a session or agent stops: build the solution, then run the test classes the task changed
+# They use `dotnet build` and `dotnet test` only, never `dotnet run` (CLAUDE.md "Worktree safety").
+# They do not replace "Build must pass before you commit": the stop check runs the task's own test classes,
+# not the whole suite. Run `dotnet test` yourself before a commit, as before.
+
+mode = "raw"            # off | raw | json. raw: the tool's own lines. json: one line per finding. `gantry mode` overrides this.
+
+[csharp]
+solution = "Bosun.sln"
+configuration = "Release"   # as CI builds it (.github/workflows/build.yml)
+base_branch = "main"
+
+[stop]
+# test-author writes tests from the spec, not from the code. A test of its that fails is a finding to report,
+# not something for it to make pass. So its stop check builds but runs no tests; the session that receives
+# its work gets the full check.
+build_only_agents = ["test-author"]
+
+[budget]
+fast_ms = 30000         # build after an edit (measured: 16 s cold, 2 s warm)
+full_ms = 120000        # solution build plus the task's own tests at stop (the whole suite takes about 12 s)
+lock_timeout_s = 10
+max_output_chars = 4000
+max_branch_classes = 40
