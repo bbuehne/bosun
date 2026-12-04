@@ -3171,6 +3171,20 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// only.</summary>
     private string? reportedStuckDrainDetail;
 
+    /// <summary>How the one automatic restart ended, for the health issue's wording: it was only REQUESTED
+    /// until the off-channel task reports back, and a restart that threw or did not report rclone healthy
+    /// must not be described as done. Channel thread only.</summary>
+    private enum StuckRestartOutcome
+    {
+        Requested,
+        Healthy,
+        NotHealthy,
+        Failed,
+    }
+
+    private StuckRestartOutcome stuckRestartOutcome;
+    private string? stuckRestartFailure;
+
     /// <summary>The off-channel task of the most recent automatic restart request, so a test can wait for it
     /// to finish. Nothing in the product reads it: the task observes and logs its own failure.</summary>
     internal Task? LastStuckDrainRestartTask { get; private set; }
@@ -3304,27 +3318,67 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // happens, as the Repair menu does, so they are not reported as unexpected unmounts.
         Volatile.Write(ref userRestartMarkExpiresTicks, (now + UserRestartMarkLifetime).UtcTicks);
 
+        stuckRestartOutcome = StuckRestartOutcome.Requested;
+        stuckRestartFailure = null;
+
         LastStuckDrainRestartTask = Task.Run(async () =>
         {
+            StuckRestartOutcome outcome;
+            string? failure = null;
             try
             {
                 var healthy = await restarter.RestartAsync(CancellationToken.None).ConfigureAwait(false);
                 if (healthy)
                 {
+                    outcome = StuckRestartOutcome.Healthy;
                     logger.LogInformation("Automatic rclone restart for a stuck drain finished and rclone is healthy");
                 }
                 else
                 {
+                    outcome = StuckRestartOutcome.NotHealthy;
                     logger.LogWarning(
                         "Automatic rclone restart for a stuck drain finished but rclone did not become healthy; the health banner shows why");
                 }
             }
             catch (Exception ex)
             {
+                outcome = StuckRestartOutcome.Failed;
+                failure = ex.Message;
                 logger.LogError(ex, "Automatic rclone restart for a stuck drain failed");
             }
+
+            // The issue's wording is state of the channel, so the outcome is posted to it, not written here.
+            Enqueue(_ =>
+            {
+                stuckRestartOutcome = outcome;
+                stuckRestartFailure = failure;
+                RefreshStuckDrainIssue();
+                return Task.CompletedTask;
+            });
         });
         return true;
+    }
+
+    /// <summary>What the issue says about the automatic restart: only what is known. It was requested; it is
+    /// said to have finished healthy, not healthy, or failed only once the task has reported that.</summary>
+    private string DescribeStuckRestart()
+    {
+        var checking = $"it keeps checking every {(int)DrainRetryInterval.TotalSeconds} seconds";
+        return stuckRestartOutcome switch
+        {
+            StuckRestartOutcome.Healthy =>
+                $"Bosun asked rclone to restart once for this and rclone came back healthy. It will not ask again by itself; {checking}. " +
+                "If the drive is still there, use Restart rclone below.",
+            StuckRestartOutcome.NotHealthy =>
+                "Bosun asked rclone to restart once for this, but rclone did not report healthy afterwards. " +
+                $"It will not ask again by itself; {checking}. Use Restart rclone below.",
+            StuckRestartOutcome.Failed =>
+                $"Bosun asked rclone to restart once for this, but the restart failed ({stuckRestartFailure}). " +
+                $"It will not ask again by itself; {checking}. Use Restart rclone below.",
+            _ =>
+                $"Bosun has asked rclone to restart, once, and will not ask again by itself; {checking}. " +
+                "If the drive is still there, use Restart rclone below.",
+        };
     }
 
     /// <summary>Makes the <see cref="HealthIssueCodes.MountDrainStuck"/> issue say what is true now: the
@@ -3350,8 +3404,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         var drives = string.Join(", ", stuck.Select(h => $"{h.Config.Mount.Drive} ({h.Config.DisplayName})"));
         var restart = stuck.Any(h => h.DrainRestartServed)
-            ? "Bosun has restarted rclone once for this and will not do so again by itself; it keeps checking every " +
-              $"{(int)DrainRetryInterval.TotalSeconds} seconds. If the drive is still there, use Restart rclone below."
+            ? DescribeStuckRestart()
             : "Bosun could not restart rclone by itself for this (a restart was requested too recently, or rclone is " +
               "not managed by this process). Use Restart rclone below.";
         var detail =

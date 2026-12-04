@@ -196,6 +196,65 @@ public sealed class StuckDrainRestartTests
     }
 
     [Fact]
+    public async Task The_issue_says_a_restart_was_requested_until_it_has_finished_and_never_claims_one_that_did_not_complete()
+    {
+        // Pending: requested, outcome unknown.
+        var harness = Harness(HostFixtures.OnDemand("archive", drive: "Q:"));
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Restarter.Gate = gate;
+        await harness.StartAsync();
+        await StartStuckDrainAsync(harness, "archive", "Q:");
+        await AdvanceSecondsAsync(harness, StuckAtSeconds);
+        await harness.Restarter.Started;
+        await harness.Supervisor.DrainAsync();
+        var pending = harness.StuckDrainIssue!.Detail;
+        Assert.Contains("asked rclone to restart", pending);
+        Assert.DoesNotContain("restarted rclone", pending);
+        Assert.DoesNotContain("came back healthy", pending);
+
+        // Finished, not healthy: says so, and still does not say it restarted.
+        gate.SetResult(false);
+        await RestartTaskAsync(harness);
+        await harness.Supervisor.DrainAsync();
+        var notHealthy = harness.StuckDrainIssue!.Detail;
+        Assert.Contains("asked rclone to restart once", notHealthy);
+        Assert.Contains("did not report healthy", notHealthy);
+        Assert.DoesNotContain("came back healthy", notHealthy);
+        Assert.DoesNotContain("restarted rclone", notHealthy);
+    }
+
+    [Fact]
+    public async Task The_issue_says_so_when_the_restart_failed_and_gives_the_reason()
+    {
+        var harness = Harness(HostFixtures.OnDemand("archive", drive: "Q:"));
+        harness.Restarter.Throws = new InvalidOperationException("restart exploded");
+        await harness.StartAsync();
+        await StartStuckDrainAsync(harness, "archive", "Q:");
+        await AdvanceSecondsAsync(harness, StuckAtSeconds);
+        await RestartTaskAsync(harness);
+        await harness.Supervisor.DrainAsync();
+
+        var detail = harness.StuckDrainIssue!.Detail;
+        Assert.Contains("asked rclone to restart once", detail);
+        Assert.Contains("the restart failed (restart exploded)", detail);
+        Assert.DoesNotContain("restarted rclone", detail);
+        Assert.DoesNotContain("came back healthy", detail);
+    }
+
+    [Fact]
+    public async Task The_issue_says_rclone_came_back_healthy_only_when_the_restart_reported_it()
+    {
+        var harness = Harness(HostFixtures.OnDemand("archive", drive: "Q:"));
+        await harness.StartAsync();
+        await StartStuckDrainAsync(harness, "archive", "Q:");
+        await AdvanceSecondsAsync(harness, StuckAtSeconds);
+        await RestartTaskAsync(harness);
+        await harness.Supervisor.DrainAsync();
+
+        Assert.Contains("rclone came back healthy", harness.StuckDrainIssue!.Detail);
+    }
+
+    [Fact]
     public async Task Two_hosts_stuck_at_once_share_one_restart_and_both_are_named()
     {
         var harness = Harness(
