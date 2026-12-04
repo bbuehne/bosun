@@ -62,6 +62,11 @@ public enum ConfigReloadFailureReason
     /// <summary>The file parsed but violates one or more docs/CONFIG-SCHEMA.md rules (see
     /// <see cref="ConfigValidator"/>).</summary>
     ValidationFailed,
+
+    /// <summary>The reload threw something none of the above covers, after the read (bs-qgz4): a
+    /// bug, or a dependency such as the identity-file check failing. Logged with the exception;
+    /// <see cref="IHostConfigStore.Current"/> is kept, as for every other failure.</summary>
+    Unexpected,
 }
 
 public sealed class ConfigReloadFailedEventArgs(ConfigReloadFailureReason reason, IReadOnlyList<string> errors) : EventArgs
