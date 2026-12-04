@@ -19,6 +19,15 @@ internal sealed class FakeSystemEventRegistrar : ISystemEventRegistrar
     private SessionEndingEventHandler? sessionEndingHandler;
     private NetworkAddressChangedEventHandler? networkAddressHandler;
 
+    private Action<int>? powerBroadcastHandler;
+
+    /// <summary>When set, <see cref="TryRegisterPowerBroadcast"/> fails with this message, the way
+    /// Windows refusing the real registration would.</summary>
+    public string? PowerBroadcastRegistrationFailure { get; set; }
+
+    public int RegisterPowerBroadcastCalls { get; private set; }
+    public int UnregisterPowerBroadcastCalls { get; private set; }
+
     public int AddPowerModeChangedCalls { get; private set; }
     public int RemovePowerModeChangedCalls { get; private set; }
     public int AddSessionSwitchCalls { get; private set; }
@@ -88,6 +97,29 @@ internal sealed class FakeSystemEventRegistrar : ISystemEventRegistrar
         }
     }
 
+    public IDisposable? TryRegisterPowerBroadcast(Action<int> onPowerBroadcast, out string? failure)
+    {
+        RegisterPowerBroadcastCalls++;
+        if (PowerBroadcastRegistrationFailure is not null)
+        {
+            failure = PowerBroadcastRegistrationFailure;
+            return null;
+        }
+
+        powerBroadcastHandler = onPowerBroadcast;
+        failure = null;
+        return new Unregistration(this);
+    }
+
+    private sealed class Unregistration(FakeSystemEventRegistrar owner) : IDisposable
+    {
+        public void Dispose()
+        {
+            owner.UnregisterPowerBroadcastCalls++;
+            owner.powerBroadcastHandler = null;
+        }
+    }
+
     /// <summary>True once subscribed and not yet unsubscribed -- the direct, deterministic proxy
     /// this test suite uses in place of reflecting into the real static SystemEvents class's
     /// private handler bookkeeping (see the class remarks on <see cref="FakeSystemEventRegistrar"/>).</summary>
@@ -95,6 +127,7 @@ internal sealed class FakeSystemEventRegistrar : ISystemEventRegistrar
     public bool IsSessionSwitchSubscribed => sessionSwitchHandler is not null;
     public bool IsSessionEndingSubscribed => sessionEndingHandler is not null;
     public bool IsNetworkAddressSubscribed => networkAddressHandler is not null;
+    public bool IsPowerBroadcastRegistered => powerBroadcastHandler is not null;
 
     public void RaisePowerModeChanged(PowerModes mode) =>
         powerModeHandler?.Invoke(this, new PowerModeChangedEventArgs(mode));
@@ -104,6 +137,11 @@ internal sealed class FakeSystemEventRegistrar : ISystemEventRegistrar
 
     public void RaiseSessionEnding(SessionEndReasons reason) =>
         sessionEndingHandler?.Invoke(this, new SessionEndingEventArgs(reason));
+
+    /// <summary>Raises a raw <c>PBT_*</c> value as the <c>PowerRegisterSuspendResumeNotification</c>
+    /// callback would; a no-op when nothing is registered.</summary>
+    public void RaisePowerBroadcast(int powerBroadcastType) =>
+        powerBroadcastHandler?.Invoke(powerBroadcastType);
 
     public void RaiseNetworkAddressChanged() =>
         networkAddressHandler?.Invoke(this, EventArgs.Empty);

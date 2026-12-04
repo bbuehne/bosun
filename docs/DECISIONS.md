@@ -3060,3 +3060,82 @@ host's key and refuses a changed one.
   and that a wrong key is refused with the new reason. rclone uses Go's SSH library, which may treat
   a host with several key types in `known_hosts` differently from `ssh.exe`. If that check fails, this
   decision is reopened.
+
+---
+
+## ADR-026 — An automatic wake counts as a resume
+
+**Status:** Accepted (2026-12-03, maintainer decision, `bs-4gv`, option A). The hardware check
+(OPERATIONS T15) is still to be run.
+
+**Context.** Found by the 2026-11-09 whole-project review. `Win32SystemEventSource` acted on
+`Microsoft.Win32.SystemEvents.PowerModeChanged` alone. Windows sends `PBT_APMRESUMEAUTOMATIC` (0x12) on
+every resume and follows it with `PBT_APMRESUMESUSPEND` only if a user is present; a wake from
+Wake-on-LAN or a wake timer sends only 0x12 (Microsoft Learn, `PBT_APMRESUMEAUTOMATIC` and
+`PBT_APMRESUMESUSPEND`). The review's claim that .NET raises `PowerModes.Resume` only for the second
+was reasoned, not checked. It is now checked against the `dotnet/runtime` source
+(`SystemEvents.OnPowerModeChanged`, identical in `main` at 9ebed97, `release/10.0` at bc2f6ac and
+`release/8.0`): `PBT_APMSUSPEND` and `PBT_APMSTANDBY` map to `Suspend`, and `PBT_APMRESUMECRITICAL`,
+`PBT_APMRESUMESUSPEND` and `PBT_APMRESUMESTANDBY` map to `Resume`. 0x12 falls to the default case and
+raises nothing. So an unattended wake left Bosun in its suspended state, with nothing remounted and
+nothing mounting (I8 holds the gate closed), until someone used the keyboard or mouse. That fails safe,
+but ADR-024 wants the workstation useful while nobody is at it.
+
+This machine reports S3 sleep and Hibernate and no Modern Standby (`powercfg /a`, 2026-12-03), so
+`dotnet/runtime#123773` (Modern Standby) does not apply here.
+
+**Decision.**
+
+1. Keep `SystemEvents.PowerModeChanged` for `Suspend` and for its existing `Resume`. The suspend-unmount
+   path (I8, ADR-023) does not change.
+2. Add a second registration, behind the existing `ISystemEventRegistrar` seam, used for resume only:
+   `PowerRegisterSuspendResumeNotification` (`powrprof.dll`, Windows 8 and later) with
+   `DEVICE_NOTIFY_CALLBACK`. A `PBT_APMRESUMEAUTOMATIC` from its callback raises the same `Resume` the
+   pipeline already handles. Every other value, including the callback's own `PBT_APMSUSPEND`, is
+   ignored.
+3. One wake yields exactly one `Resume`. A wake normally produces both 0x12 and a `SystemEvents`
+   resume, on different threads, in either order, and the second can come minutes after the first
+   (an unattended wake, then someone sits down). So the de-duplication is on state, not time:
+   forwarding a resume from one source remembers that a duplicate from the other source may follow;
+   that other source's next resume consumes the memory and is dropped. A `Suspend` clears both
+   memories. It lives in `Win32SystemEventSource`, where the two sources already meet, so the
+   supervisor and the adapter stay as they were.
+4. A resume with nothing remembered is always forwarded, including one with no `Suspend` before it
+   (Bosun missed the suspend, or a critical-battery suspension sent none), and two resumes from the same
+   source with no `Suspend` between them. The resume path is a safe re-derivation (ADR-017), so a rare
+   spare pass is cheap; a dropped one would leave drives unchecked.
+5. A second `Suspend` while already suspended is forwarded unchanged. `MountSupervisor.SuspendAsync`
+   treats it as harmless (pinned by `DoubleSuspendTests`).
+6. If the registration fails (a non-zero return, or the entry point missing), Bosun logs a warning and
+   runs on `SystemEvents` alone, exactly as before this decision. Startup never fails over it.
+
+**Interop.** This is a third raw-interop file, `SystemEventIntegration/Interop/PowerSuspendResumeRegistration.cs`,
+beside `NativeTcpTable.cs`/`NativeProcessInfo.cs` (ADR-001's `ISessionMonitor` interop) and
+`Win32ProcessJob.cs` (ADR-020). There is no managed API for it. It is reached only through
+`ISystemEventRegistrar.TryRegisterPowerBroadcast`; nothing else may call it. Signatures, from Microsoft
+Learn (`powerbase.h`, `powrprof.h`) and the Windows SDK header for the constant's value:
+
+```
+DWORD PowerRegisterSuspendResumeNotification(DWORD Flags, HANDLE Recipient, PHPOWERNOTIFY RegistrationHandle);
+DWORD PowerUnregisterSuspendResumeNotification(HPOWERNOTIFY RegistrationHandle);
+ULONG DeviceNotifyCallbackRoutine(PVOID Context, ULONG Type, PVOID Setting);
+typedef struct { PDEVICE_NOTIFY_CALLBACK_ROUTINE Callback; PVOID Context; } DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS;
+#define DEVICE_NOTIFY_CALLBACK 2
+```
+
+`Flags` must be `DEVICE_NOTIFY_CALLBACK`, and `Recipient` is a pointer to the subscribe-parameters
+structure. The callback runs on a system thread, so the delegate is held for the registration's whole
+life, the callback returns at once and never lets an exception cross the native boundary, and
+unregistering is done outside any lock the callback takes (it can wait for a callback in flight). If
+unregistering fails, the delegate and the parameters block are left allocated on purpose.
+
+**Consequences.**
+
+- A wake with nobody at the machine is noticed within the time the supervisor needs to re-probe, not
+  when the user next touches the keyboard.
+- One extra log line per wake: `System event: automatic power resume (PBT_APMRESUMEAUTOMATIC)`, and
+  `System event: power resume ignored (...)` for whichever report came second.
+- Not verified on hardware: that 0x12 reaches the callback on this machine with nobody present, and
+  that two reports of one wake arrive in the orders the tests assume. OPERATIONS T15 is the check.
+- Not done: the callback's `PBT_APMSUSPEND` is not used. Routing suspend through it would change the
+  I8 path for no gain here.

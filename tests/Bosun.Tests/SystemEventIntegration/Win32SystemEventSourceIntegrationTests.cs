@@ -60,6 +60,19 @@ public sealed class Win32SystemEventSourceIntegrationTests
         source.Dispose(); // idempotent -- must not throw either
     }
 
+    /// <summary>bs-4gv / ADR-026: the real <c>PowerRegisterSuspendResumeNotification</c> accepts the
+    /// P/Invoke signatures and the registration can be released. It cannot show that 0x12 arrives;
+    /// that is OPERATIONS T15 (it needs a real wake). Marked Integration because it registers with the
+    /// real power subsystem, which the default suite never does.</summary>
+    [Fact]
+    public void The_real_power_notification_registers_and_unregisters()
+    {
+        using var registration = Bosun.SystemEventIntegration.Interop.PowerSuspendResumeRegistration.TryRegister(
+            _ => { }, out var failure);
+
+        Assert.True(registration is not null, failure);
+    }
+
     /// <summary>Counts entries in <c>SystemEvents.s_handlers[SystemEvents.&lt;eventKeyFieldName&gt;]</c>
     /// via reflection -- see the class remarks for why this is the only way to observe this from
     /// outside <c>SystemEvents</c> itself.</summary>

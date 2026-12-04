@@ -44,6 +44,30 @@ namespace Bosun.SystemEventIntegration;
 /// real static <c>SystemEvents</c>/<c>NetworkChange</c> classes at all.
 /// </para>
 /// <para>
+/// <b>Automatic resume (ADR-026, bs-4gv).</b> <c>SystemEvents.PowerModeChanged</c> raises
+/// <c>Resume</c> for <c>PBT_APMRESUMESUSPEND</c> (sent only once a user is present) but nothing for
+/// <c>PBT_APMRESUMEAUTOMATIC</c> (0x12, sent on every resume). A wake with nobody at the machine
+/// (Wake-on-LAN, a wake timer) therefore left Bosun suspended. <see cref="Start"/> also registers for
+/// the raw broadcasts through <see cref="ISystemEventRegistrar.TryRegisterPowerBroadcast"/> and turns
+/// 0x12, and only 0x12, into the same <see cref="Resume"/>. Suspend still comes only from
+/// <c>SystemEvents</c>; the broadcast's own suspend value is ignored, so the suspend-unmount path is
+/// exactly what it was. A failed registration is logged and Bosun carries on with <c>SystemEvents</c>
+/// alone.
+/// </para>
+/// <para>
+/// <b>One <see cref="Resume"/> per wake, decided on state, not time.</b> One wake normally produces
+/// both 0x12 and a <c>SystemEvents</c> resume, on two different threads, in either order, and the
+/// second can arrive minutes after the first (an unattended wake, then someone sits down). Forwarding
+/// a resume from one source remembers "expect a duplicate from the other source"; the next resume from
+/// that other source consumes the memory and is dropped instead of forwarded. A <see cref="Suspend"/>
+/// clears both memories, since it starts a new cycle. A resume with nothing remembered is always
+/// forwarded, including one with no <see cref="Suspend"/> before it (Bosun missed the suspend, or a
+/// critical-battery suspend sent none): the supervisor's resume is a safe re-derivation, so a possible
+/// duplicate costs one extra pass while a dropped resume would leave drives unchecked. A second
+/// <see cref="Suspend"/> while already suspended is forwarded unchanged and is harmless
+/// (<c>IMountSupervisor.SuspendAsync</c> sets an already-set state again).
+/// </para>
+/// <para>
 /// <b>Leak prevention.</b> <c>SystemEvents</c> holds every subscriber via a <i>static</i> event.
 /// Constructing (and discarding) a <see cref="Win32SystemEventSource"/> without calling
 /// <see cref="Dispose"/> would keep this instance -- and everything it transitively references --
@@ -74,17 +98,38 @@ public sealed class Win32SystemEventSource : ISystemEventSource
     private readonly ILogger<Win32SystemEventSource> logger;
     private readonly object gate = new();
 
+    /// <summary>Guards the two duplicate-resume memories below. Separate from <see cref="gate"/> on
+    /// purpose: the raw broadcast callback takes this one on a system thread, while
+    /// <see cref="Dispose"/> unregisters that callback, which can wait for one in flight; sharing
+    /// a lock would deadlock them.</summary>
+    private readonly object resumeGate = new();
+
     private readonly PowerModeChangedEventHandler powerModeHandler;
     private readonly SessionSwitchEventHandler sessionSwitchHandler;
     private readonly NetworkAddressChangedEventHandler networkAddressHandler;
 
     private ITimer? networkChangeDebounceTimer;
 
+    /// <summary>The raw broadcast registration, or null if none (not started, failed, or disposed).
+    /// Guarded by <see cref="gate"/>.</summary>
+    private IDisposable? powerBroadcastRegistration;
+
+    /// <summary>A resume was forwarded for the automatic-resume broadcast; the next
+    /// <c>SystemEvents</c> resume is its duplicate. Guarded by <see cref="resumeGate"/>.</summary>
+    private bool expectSystemEventsResumeDuplicate;
+
+    /// <summary>A resume was forwarded for a <c>SystemEvents</c> resume; the next automatic-resume
+    /// broadcast is its duplicate. Guarded by <see cref="resumeGate"/>.</summary>
+    private bool expectAutomaticResumeDuplicate;
+
     /// <summary>When the first raw event of the burst now being debounced arrived; null when no
     /// burst is pending. Guarded by <see cref="gate"/>.</summary>
     private DateTimeOffset? networkBurstStartedUtc;
     private bool started;
-    private bool disposed;
+    private volatile bool disposed;
+
+    /// <summary><c>PBT_APMRESUMEAUTOMATIC</c> (winuser.h): the system is resuming, sent on every resume.</summary>
+    internal const int PbtApmResumeAutomatic = 0x12;
 
     public event EventHandler? Suspend;
     public event EventHandler? Resume;
@@ -136,12 +181,23 @@ public sealed class Win32SystemEventSource : ISystemEventSource
             registrar.AddSessionSwitch(sessionSwitchHandler);
             registrar.AddNetworkAddressChanged(networkAddressHandler);
 
+            powerBroadcastRegistration = registrar.TryRegisterPowerBroadcast(OnPowerBroadcast, out var failure);
+            if (powerBroadcastRegistration is null)
+            {
+                logger.LogWarning(
+                    "Could not register for automatic-resume notifications ({Failure}); continuing with " +
+                    "SystemEvents only, so a wake with no user input will not be noticed until the next " +
+                    "keyboard or mouse input (bs-4gv)",
+                    failure);
+            }
+
             logger.LogInformation("Subscribed to system power/network/session events");
         }
     }
 
     public void Dispose()
     {
+        IDisposable? registrationToDispose;
         lock (gate)
         {
             if (disposed)
@@ -150,6 +206,8 @@ public sealed class Win32SystemEventSource : ISystemEventSource
             }
 
             disposed = true;
+            registrationToDispose = powerBroadcastRegistration;
+            powerBroadcastRegistration = null;
 
             if (started)
             {
@@ -163,6 +221,9 @@ public sealed class Win32SystemEventSource : ISystemEventSource
             networkChangeDebounceTimer?.Dispose();
             networkChangeDebounceTimer = null;
         }
+
+        // Outside the lock: unregistering can wait for a broadcast callback in flight.
+        registrationToDispose?.Dispose();
     }
 
     // ------------------------------------------------------------------------------------------
@@ -176,6 +237,14 @@ public sealed class Win32SystemEventSource : ISystemEventSource
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
+        // SystemEvents raises from a copy of its handler list, so a raise already in flight when
+        // Dispose unsubscribes can still arrive here. Nothing is raised after Dispose (bs-4gv),
+        // matching OnPowerBroadcast.
+        if (disposed)
+        {
+            return;
+        }
+
         // PowerModeChanged also raises PowerModes.StatusChange (e.g. battery percentage, AC/DC
         // transitions) far more often than genuine suspend/resume -- only those two are meaningful
         // to this seam's contract.
@@ -183,13 +252,64 @@ public sealed class Win32SystemEventSource : ISystemEventSource
         {
             case PowerModes.Suspend:
                 logger.LogInformation("System event: power suspend");
+                lock (resumeGate)
+                {
+                    // A new cycle starts: whatever the last wake remembered no longer applies.
+                    expectSystemEventsResumeDuplicate = false;
+                    expectAutomaticResumeDuplicate = false;
+                }
+
                 Suspend?.Invoke(this, EventArgs.Empty);
                 break;
             case PowerModes.Resume:
+                bool duplicate;
+                lock (resumeGate)
+                {
+                    duplicate = expectSystemEventsResumeDuplicate;
+                    expectSystemEventsResumeDuplicate = false;
+                    expectAutomaticResumeDuplicate = !duplicate;
+                }
+
+                if (duplicate)
+                {
+                    logger.LogInformation(
+                        "System event: power resume ignored (already handled from the automatic-resume notification)");
+                    break;
+                }
+
                 logger.LogInformation("System event: power resume");
                 Resume?.Invoke(this, EventArgs.Empty);
                 break;
         }
+    }
+
+    /// <summary>Raw <c>PowerRegisterSuspendResumeNotification</c> callback, on a system thread. Only
+    /// <c>PBT_APMRESUMEAUTOMATIC</c> is acted on; every other value, including the broadcast's own
+    /// suspend, is ignored so the suspend path stays exclusively <c>SystemEvents</c>'.</summary>
+    private void OnPowerBroadcast(int powerBroadcastType)
+    {
+        if (disposed || powerBroadcastType != PbtApmResumeAutomatic)
+        {
+            return;
+        }
+
+        bool duplicate;
+        lock (resumeGate)
+        {
+            duplicate = expectAutomaticResumeDuplicate;
+            expectAutomaticResumeDuplicate = false;
+            expectSystemEventsResumeDuplicate = !duplicate;
+        }
+
+        if (duplicate)
+        {
+            logger.LogInformation(
+                "System event: automatic power resume ignored (already handled from the SystemEvents resume)");
+            return;
+        }
+
+        logger.LogInformation("System event: automatic power resume (PBT_APMRESUMEAUTOMATIC)");
+        Resume?.Invoke(this, EventArgs.Empty);
     }
 
     private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
