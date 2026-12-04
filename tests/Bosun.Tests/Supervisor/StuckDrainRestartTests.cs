@@ -40,7 +40,8 @@ public sealed class StuckDrainRestartTests
     }
 
     private static Task RestartTaskAsync(SupervisorHarness harness) =>
-        harness.Supervisor.LastStuckDrainRestartTask ?? Task.CompletedTask;
+        (harness.Supervisor.LastStuckDrainRestartTask ?? Task.CompletedTask)
+            .WaitAsync(TimeSpan.FromSeconds(30)); // fails, not hangs, if the restart task never finishes
 
     [Fact]
     public async Task A_drain_still_unconfirmed_two_minutes_after_its_forced_unmount_requests_one_restart_and_raises_the_issue()

@@ -16,7 +16,7 @@ internal sealed class FakeRcloneRestarter : IRcloneProcessRestarter
     private readonly TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Completes once the first restart has begun (the supervisor starts it on the thread pool).</summary>
-    public Task Started => started.Task;
+    public Task Started => started.Task.WaitAsync(TimeSpan.FromSeconds(30)); // fails, not hangs, on a regression
 
     /// <summary>When set, the restart does not complete until this does.</summary>
     public TaskCompletionSource<bool>? Gate { get; set; }

@@ -264,8 +264,13 @@ internal sealed class FakeRcloneMountClient : IRcloneClient
         }
     }
 
+    /// <summary>How long <see cref="WaitForVfsCallAsync"/> waits before it fails. Generous: it only matters
+    /// when the supervisor has regressed and the call never comes, so the run fails instead of hanging.</summary>
+    private static readonly TimeSpan VfsCallWaitGuard = TimeSpan.FromSeconds(30);
+
     /// <summary>Completes once <paramref name="total"/> VFS calls have STARTED. Lets a test wait for
-    /// a call that is about to hang without racing the supervisor's continuation.</summary>
+    /// a call that is about to hang without racing the supervisor's continuation. Fails with a
+    /// <see cref="TimeoutException"/> after <see cref="VfsCallWaitGuard"/> rather than waiting forever.</summary>
     public Task WaitForVfsCallAsync(int total)
     {
         lock (vfsCallGate)
@@ -277,7 +282,7 @@ internal sealed class FakeRcloneMountClient : IRcloneClient
 
             var signal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             vfsCallWaiters.Add((total, signal));
-            return signal.Task;
+            return signal.Task.WaitAsync(VfsCallWaitGuard);
         }
     }
 
