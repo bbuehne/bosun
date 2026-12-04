@@ -1,4 +1,6 @@
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using Bosun.Rclone;
 
@@ -51,6 +53,31 @@ public static class ConfigValidator
 
     private const int MinValidRcloneRcPort = 1;
     private const int MaxValidRcloneRcPort = 65535;
+
+    private const int MinValidHostPort = 1;
+    private const int MaxValidHostPort = 65535;
+
+    // bs-6fj: hostname, user, tmux_session, port and identity_file reach an ssh command line that
+    // FragmentProfileGenerator builds by string interpolation and that, with session.reconnect on,
+    // runs inside a cmd.exe loop. They are therefore checked against allow-lists and REJECTED at
+    // load -- never escaped or rewritten, because a value that needed escaping is a value the
+    // author did not mean. \A and \z for the same reason as DriveLetterPattern: .NET's `$` matches
+    // before a trailing newline, and a newline is exactly what these rules exist to keep out.
+    //
+    // user and tmux_session: ASCII letters, digits, '.', '_', '-' only, non-empty. A leading '-'
+    // (read by ssh or tmux as an option, e.g. -oProxyCommand=...) is excluded separately.
+    private static readonly Regex SafeNameCharactersPattern = new(@"\A[A-Za-z0-9._-]+\z", RegexOptions.Compiled);
+
+    // One RFC 1123 DNS label: ASCII letters, digits and '-', 1-63 long, no leading or trailing '-'.
+    private static readonly Regex DnsLabelPattern =
+        new(@"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z", RegexOptions.Compiled);
+
+    // An IPv6 literal is hex digits, ':' and (for the embedded-IPv4 form ::ffff:192.0.2.1) '.'.
+    // Checked BEFORE IPAddress.TryParse, which would also accept '[...]' brackets and a '%zone'
+    // suffix -- neither is allowed here (see docs/CONFIG-SCHEMA.md, rule invalid-hostname).
+    private static readonly Regex Ipv6CharactersPattern = new(@"\A[0-9A-Fa-f:.]+\z", RegexOptions.Compiled);
+
+    private const int MaxHostnameLength = 253; // RFC 1123 / RFC 1035: 253 characters in text form.
 
     /// <summary>
     /// Validates <paramref name="config"/>, returning every rule violation found — never just
@@ -290,6 +317,8 @@ public static class ConfigValidator
                 $"hosts.{host.Key}: mount.idle_unmount_seconds must not be negative (got {host.Mount.IdleUnmountSeconds})"));
         }
 
+        ValidateSshCommandLineValues(host, errors);
+
         if (!identityFileExists(ExpandHome(host.IdentityFile)))
         {
             errors.Add(new ConfigValidationError(
@@ -315,6 +344,79 @@ public static class ConfigValidator
                 "tmux-requires-session",
                 $"hosts.{host.Key}: session.tmux = true requires a non-empty session.tmux_session"));
         }
+    }
+
+    // bs-6fj. See the comments above SafeNameCharactersPattern for why these are allow-lists that
+    // reject rather than escape.
+    private static void ValidateSshCommandLineValues(HostConfig host, List<ConfigValidationError> errors)
+    {
+        if (!IsValidHostname(host.Hostname))
+        {
+            errors.Add(new ConfigValidationError(
+                "invalid-hostname",
+                $"hosts.{host.Key}: hostname '{host.Hostname}' is not a DNS name (letters, digits and '-' in dot-separated labels, no leading or trailing '-' in a label), an IPv4 address or an unbracketed IPv6 address"));
+        }
+
+        if (!IsSafeName(host.User))
+        {
+            errors.Add(new ConfigValidationError(
+                "invalid-user",
+                $"hosts.{host.Key}: user '{host.User}' must be non-empty, use only letters, digits, '.', '_' and '-', and not start with '-'"));
+        }
+
+        if (host.Port is < MinValidHostPort or > MaxValidHostPort)
+        {
+            errors.Add(new ConfigValidationError(
+                "invalid-port",
+                $"hosts.{host.Key}: port must be between {MinValidHostPort} and {MaxValidHostPort} (got {host.Port})"));
+        }
+
+        // Only when a value is given: an empty tmux_session with tmux = true is the
+        // tmux-requires-session rule's business, not this one's.
+        if (!string.IsNullOrEmpty(host.Session.TmuxSession) && !IsSafeName(host.Session.TmuxSession))
+        {
+            errors.Add(new ConfigValidationError(
+                "invalid-tmux-session",
+                $"hosts.{host.Key}: session.tmux_session '{host.Session.TmuxSession}' must use only letters, digits, '.', '_' and '-', and not start with '-'"));
+        }
+
+        // The path is written inside double quotes into a cmd.exe command line. Only a leading '~'
+        // is ever expanded (ExpandHome), so '%VAR%' was never supported and loses nothing here.
+        if (host.IdentityFile is not null && host.IdentityFile.Any(c => c is '"' or '%' or '!' || char.IsControl(c)))
+        {
+            errors.Add(new ConfigValidationError(
+                "invalid-identity-file-characters",
+                $"hosts.{host.Key}: identity_file must not contain a double quote, '%', '!' or a control character (the path is placed inside a cmd.exe command line)"));
+        }
+    }
+
+    private static bool IsSafeName(string? value) =>
+        !string.IsNullOrEmpty(value) && value[0] != '-' && SafeNameCharactersPattern.IsMatch(value);
+
+    /// <summary>An RFC 1123 DNS name (a single-label alias such as <c>nas</c> included), an IPv4
+    /// literal (itself a legal string under the DNS grammar) or an unbracketed IPv6 literal. A
+    /// leading <c>-</c> needs no rule of its own: every label must start with a letter or digit, and
+    /// an IPv6 literal cannot contain one.</summary>
+    internal static bool IsValidHostname(string? hostname)
+    {
+        if (string.IsNullOrEmpty(hostname))
+        {
+            return false;
+        }
+
+        if (hostname.Contains(':'))
+        {
+            return Ipv6CharactersPattern.IsMatch(hostname)
+                && IPAddress.TryParse(hostname, out var address)
+                && address.AddressFamily == AddressFamily.InterNetworkV6;
+        }
+
+        if (hostname.Length > MaxHostnameLength)
+        {
+            return false;
+        }
+
+        return hostname.Split('.').All(label => DnsLabelPattern.IsMatch(label));
     }
 
     private static string ToTomlValue(MountMode mode) => mode switch
