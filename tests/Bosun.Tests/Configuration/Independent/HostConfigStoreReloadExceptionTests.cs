@@ -445,6 +445,7 @@ public sealed class HostConfigStoreReloadExceptionTests
         Assert.Same(before, h.Store.Current);
         Assert.Empty(h.Changes);
         var failure = Assert.Single(h.Failures);
+        Assert.Equal(ConfigReloadFailureReason.Unexpected, failure.Reason); // the file was read; not ReadFailed
         Assert.Contains(failure.Errors, e => e.Contains(thrown.Message, StringComparison.Ordinal));
         var settled = await h.Store.WaitForSettledReloadFailureAsync(CancellationToken.None).WaitAsync(SettleBound);
         Assert.Same(failure, settled);

@@ -347,7 +347,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     /// that escapes ends the process (bs-qgz4) -- and with it the supervision that keeps I1 and I2
     /// true for drives that are still mounted. So nothing may escape: an unexpected exception is
     /// logged and, if this attempt had not reached an outcome yet, surfaced as
-    /// <see cref="ConfigReloadFailureReason.ReadFailed"/>, which also settles the in-flight flag the
+    /// <see cref="ConfigReloadFailureReason.Unexpected"/>, which also settles the in-flight flag the
     /// host editor waits on. <see cref="Current"/> is left alone, as for any failed reload.
     /// </summary>
     private void AttemptReload(int attempt, long sequence)
@@ -381,7 +381,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
 
         try
         {
-            Surface(ConfigReloadFailureReason.ReadFailed, sequence,
+            Surface(ConfigReloadFailureReason.Unexpected, sequence,
                 [$"reload failed unexpectedly ({ex.GetType().Name}: {ex.Message})"]);
         }
         catch (Exception handlerEx)
