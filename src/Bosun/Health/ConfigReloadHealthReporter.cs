@@ -4,7 +4,8 @@ using Microsoft.Extensions.Logging;
 namespace Bosun.Health;
 
 /// <summary>
-/// Makes a failed reload of <c>hosts.toml</c> visible (bs-kj5). <see cref="HostConfigStore"/> keeps
+/// Makes two problems with <c>hosts.toml</c> visible: a failed reload (bs-kj5) and settings Bosun does
+/// not recognise (bs-0vp). <see cref="HostConfigStore"/> keeps
 /// serving the last good config when a hand edit does not load and raises
 /// <see cref="IHostConfigStore.ConfigReloadFailed"/>; until this existed nothing listened, so the user
 /// saw no sign that Bosun was ignoring their edit.
@@ -17,6 +18,16 @@ namespace Bosun.Health;
 /// <see cref="IHostConfigStore.ConfigChanged"/>, which the store raises for every successful reload and
 /// for Bosun's own writes -- a failed reload is only ever followed by a successful one when the file now
 /// loads, so no new store member is needed to know "it recovered".
+/// </para>
+/// <para>
+/// <b>Unknown keys (bs-0vp).</b> A file can load and still hold tables or keys the model does not map (a
+/// misspelt key, a table from a newer Bosun). The host editor would delete them on its next save, so the
+/// writer refuses while there are any. Every load -- the one at startup, which has no event, and every
+/// <see cref="IHostConfigStore.ConfigChanged"/> after it -- reads <see cref="IHostConfigStore.UnknownKeys"/>.
+/// A load with any logs one warning listing them all and reports
+/// <see cref="HealthIssueCodes.ConfigUnknownKeys"/> as <see cref="HealthLevel.Degraded"/>; a load with none
+/// clears it. A failed reload leaves it alone: the store is still serving the earlier file, whose unknown
+/// keys have not changed.
 /// </para>
 /// <para>
 /// <b>Lifetime.</b> Subscribes in the constructor, unsubscribes in <see cref="Dispose"/>. Owned by
@@ -44,6 +55,9 @@ public sealed class ConfigReloadHealthReporter : IDisposable
 
         _store.ConfigReloadFailed += OnReloadFailed;
         _store.ConfigChanged += OnConfigChanged;
+
+        // The load that built the store raised no event. Report what it found.
+        ReportUnknownKeys(_store.UnknownKeys);
     }
 
     public void Dispose()
@@ -79,5 +93,31 @@ public sealed class ConfigReloadHealthReporter : IDisposable
     {
         _logger.LogDebug("hosts.toml loaded cleanly; clearing the config reload failure, if one was showing");
         _health.ClearIssue(HealthIssueCodes.ConfigReloadFailed);
+
+        ReportUnknownKeys(_store.UnknownKeys);
+    }
+
+    private void ReportUnknownKeys(IReadOnlyList<UnknownConfigKey> unknownKeys)
+    {
+        if (unknownKeys.Count == 0)
+        {
+            _health.ClearIssue(HealthIssueCodes.ConfigUnknownKeys);
+            return;
+        }
+
+        var list = UnknownConfigKey.Describe(unknownKeys);
+
+        _logger.LogWarning(
+            "hosts.toml has {Count} setting(s) Bosun does not recognise: {Unknown}. Bosun loaded the file and " +
+            "ignores them, but the host editor will not save or delete until they are fixed or removed, " +
+            "because saving would delete them.",
+            unknownKeys.Count, list);
+
+        _health.ReportIssue(
+            HealthIssueCodes.ConfigUnknownKeys,
+            HealthLevel.Degraded,
+            "hosts.toml has settings Bosun does not recognise",
+            $"Bosun loaded hosts.toml and ignores these: {list}. They may be misspelt. The host editor will not " +
+            "save or delete until they are fixed or removed in the file, because saving would delete them.");
     }
 }

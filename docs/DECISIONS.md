@@ -1486,6 +1486,31 @@ write failure's `Error`. Bosun also logs the errors and reports the Degraded
 - The banner offers no repair buttons for this issue: restarting Bosun onto a `hosts.toml`
   that does not load only turns it into `startup.config-invalid`.
 
+**Amendment (`bs-0vp`): the editor will not write over settings Bosun does not recognise.**
+Tomlyn binds a file into the raw model and ignores any table or key the model does not map,
+so a misspelt key or a table from a newer Bosun loaded without a word, and the next
+host-editor save regenerated the whole file from the model and deleted it. Decided by the
+maintainer (option B, 2026-12-04): an unknown table or key is **accepted with a warning, not
+rejected**, and saves are refused while the loaded file has any.
+
+- On every load (startup and reload) `UnknownConfigKeyFinder` walks Tomlyn's syntax tree
+  against a schema it builds by reflection from the `TomlPropertyName` attributes of the raw
+  model, so there is no second list of keys to keep in step. Each unknown table or key is
+  reported with its dotted path and 1-based line (`hosts.nas.mount.drve (line 14)`); an
+  unknown table is reported once, as the table. The segment under `[hosts]` is the user's
+  host key and is never unknown.
+- The store exposes them as `HostConfigStore.UnknownKeys` (and as a default member of
+  `IHostConfigStore`, so the interface's many fakes are untouched). They are replaced
+  together with `Current`, kept through a failed reload (the store still serves the earlier
+  file), and emptied by Bosun's own write.
+- The writer reads them in the same settled step as the reload-failure check
+  (`WaitForSettledStateAsync`), so a save racing a hand edit that adds a key waits for the
+  outcome and then refuses. A failed reload is reported in preference: the file is then not
+  what `Current` was built from. The refusal writes nothing and makes no `.bak`.
+- Each load with unknown keys logs one warning listing them all, and shows the Degraded
+  `config.unknown-keys` health issue (`ConfigReloadHealthReporter`) until a load with none.
+  No repair buttons: the fix is editing the file.
+
 
 ---
 

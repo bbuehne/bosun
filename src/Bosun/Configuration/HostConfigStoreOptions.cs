@@ -18,4 +18,9 @@ public sealed record HostConfigStoreOptions
     /// surfaced via <see cref="IHostConfigStore.ConfigReloadFailed"/> without evicting the last
     /// valid config.</summary>
     public int MaxReadAttempts { get; init; } = 3;
+
+    /// <summary>The unknown-key check run on every load (bs-0vp). A seam for tests only, so a check that throws can
+    /// be simulated; production always uses <see cref="UnknownConfigKeyFinder.Find"/>.</summary>
+    internal Func<string, string, IReadOnlyList<UnknownConfigKey>> UnknownKeyFinder { get; init; } =
+        (text, sourceName) => UnknownConfigKeyFinder.Find(text, sourceName);
 }

@@ -104,6 +104,12 @@ and records the failure until a later reload succeeds. Bosun logs the errors and
 as the `config.reload-failed` health issue (bs-kj5); `IHostConfigWriter` refuses to save or
 delete while the file on disk has failed its last reload (ADR-019, bs-kj5 amendment).
 
+A file that loads can still hold tables or keys the model does not map (a misspelt key). Those are
+accepted, not errors: the store lists them as `UnknownKeys` (path and line), Bosun logs one warning
+per load and shows the Degraded `config.unknown-keys` health issue, and `IHostConfigWriter` refuses
+to save or delete while there are any, because a save rewrites the file from the model and would drop
+them (ADR-019, bs-0vp amendment).
+
 ### `IRcloneClient`
 Thin typed wrapper over the rclone rc HTTP API. The endpoints in use:
 

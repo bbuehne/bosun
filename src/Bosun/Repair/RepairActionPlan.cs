@@ -66,7 +66,8 @@ public static class RepairActionPlan
 
         // bs-kj5: a hosts.toml with errors is fixed by editing the file. Restarting Bosun onto it would
         // make things worse (startup.config-invalid), and rclone and the mounts are not involved.
-        if (topIssueCode == HealthIssueCodes.ConfigReloadFailed)
+        // bs-0vp: the same for a file with settings Bosun does not recognise -- nothing a button can fix.
+        if (topIssueCode is HealthIssueCodes.ConfigReloadFailed or HealthIssueCodes.ConfigUnknownKeys)
         {
             return [];
         }

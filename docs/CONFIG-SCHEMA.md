@@ -113,6 +113,28 @@ on the machine, these tools open a way in from outside. The table is bound, vali
 by `HostConfigTomlWriter` (bs-4xw.6); nothing uses it yet. Expansion happens in one place,
 `RemoteSessionsConfig.ResolveDevelopmentArea`.
 
+## Unknown tables and keys
+
+A table or key that this document does not list is **accepted, warned about, and it blocks
+host-editor saves** (bs-0vp). Typical causes are a misspelt key (`drve` for `drive`) and a table
+written for a newer Bosun.
+
+- **Accepted.** An unknown table or key is not a config error. The file loads and Bosun runs on it;
+  the unknown settings have no effect.
+- **Warned.** Every load (at startup and on each reload) that finds any writes one log warning
+  listing all of them, and shows the Degraded `config.unknown-keys` health issue until a load finds
+  none. Each is named by its dotted path and 1-based line, for example
+  `hosts.nas.mount.drve (line 14)`. An unknown table is named once, as the table, not once per key
+  inside it. The name you chose for a host (`[hosts.<key>]`) is not a key and is never reported.
+- **Blocks saves.** The host editor rewrites the whole file from what Bosun understood, so a save
+  would delete the unknown settings. While the loaded file has any, **Save** and **Delete** refuse,
+  write nothing and make no backup, and the message names each one. Fix the spelling, or remove the
+  setting, in the file; the next reload clears the warning and saves work again.
+- Keys are case-sensitive: `Display_Name` is unknown.
+
+Every table and key this document describes is covered by a test that loads a file using all of them
+with no unknown keys, writes it back through the host editor's writer, and loads the result again.
+
 ## Field semantics
 
 | Field | Notes |

@@ -120,5 +120,30 @@ public sealed class FirstRunConfigBootstrapperTests : IDisposable
     /// <see cref="FirstRunConfigBootstrapper"/>, not part of the public seam, but worth testing
     /// directly rather than only indirectly through a written file.
     /// </summary>
+    [Fact]
+    public void FirstRunTemplate_HasNoUnknownKeys()
+    {
+        // bs-0vp: a fresh install must not start out with a warning, nor with a host editor that refuses to save.
+        Assert.Empty(UnknownConfigKeyFinder.Find(FirstRunConfigTemplateContentForTests(), "first-run-template"));
+    }
+
+    [Fact]
+    public void FirstRunTemplate_WithItsCommentedOutBlocksUncommented_HasNoUnknownKeys()
+    {
+        // The template tells the user to uncomment these blocks. What they get must be keys Bosun knows, or the
+        // first edit they make would start with an unknown-key warning (bs-0vp).
+        var uncommented = string.Join(
+            Environment.NewLine,
+            FirstRunConfigTemplateContentForTests()
+                .Split('\n')
+                .Select(line => System.Text.RegularExpressions.Regex.Replace(
+                    line.TrimEnd('\r'), @"^#\s*(\[[A-Za-z0-9_.\-]+\]|[a-z_]+\s*=.*)$", "$1")));
+
+        var parsed = ConfigParser.Parse(uncommented, "first-run-template-uncommented");
+
+        Assert.Single(parsed.Hosts);
+        Assert.Empty(UnknownConfigKeyFinder.Find(uncommented, "first-run-template-uncommented"));
+    }
+
     private static string FirstRunConfigTemplateContentForTests() => FirstRunConfigTemplate.Content;
 }

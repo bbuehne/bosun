@@ -1,4 +1,5 @@
 using System.IO;
+using Microsoft.Extensions.Logging;
 
 namespace Bosun.Configuration;
 
@@ -25,9 +26,16 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly Func<string, bool> _identityFileExists;
     private readonly HostConfigStoreOptions _options;
+    private readonly ILogger? _logger;
     private readonly object _gate = new();
 
     private BosunConfig _current;
+
+    // bs-0vp. The tables and keys in the file Current was built from that the config model does not
+    // map. Replaced together with _current, always under _gate, so the two never describe different
+    // loads. Empty after AdoptSelfWrite: HostConfigWriter refuses to write while it is not, so what
+    // Bosun writes has none.
+    private IReadOnlyList<UnknownConfigKey> _unknownKeys;
     private ITimer? _pendingTimer;
     private bool _disposed;
 
@@ -66,6 +74,23 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         }
     }
 
+    /// <summary>
+    /// Tables and keys in the loaded <c>hosts.toml</c> that Bosun's model does not know (bs-0vp), in file
+    /// order; empty when there are none. They describe the file <see cref="Current"/> was built from and
+    /// change together with it. Not on <see cref="IHostConfigStore"/>'s required members, for the same
+    /// reason <see cref="AdoptSelfWrite"/> is not: that interface has many fakes.
+    /// </summary>
+    public IReadOnlyList<UnknownConfigKey> UnknownKeys
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _unknownKeys;
+            }
+        }
+    }
+
     private HostConfigStore(
         string path,
         string sourceName,
@@ -74,7 +99,9 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         TimeProvider timeProvider,
         Func<string, bool> identityFileExists,
         HostConfigStoreOptions options,
-        BosunConfig initial)
+        ILogger? logger,
+        BosunConfig initial,
+        IReadOnlyList<UnknownConfigKey> initialUnknownKeys)
     {
         _path = path;
         _sourceName = sourceName;
@@ -83,7 +110,9 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         _timeProvider = timeProvider;
         _identityFileExists = identityFileExists;
         _options = options;
+        _logger = logger;
         _current = initial;
+        _unknownKeys = initialUnknownKeys;
 
         _watcher.Changed += OnFileChanged;
     }
@@ -105,7 +134,8 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         TimeProvider timeProvider,
         Func<string, bool>? identityFileExists = null,
         HostConfigStoreOptions? options = null,
-        string? sourceName = null)
+        string? sourceName = null,
+        ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(reader);
@@ -126,7 +156,9 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
                 throw new InvalidConfigException(sourceName, validation.Errors.Select(e => e.Message).ToArray());
             }
 
-            return new HostConfigStore(path, sourceName, reader, watcher, timeProvider, identityFileExists, options, config);
+            var unknownKeys = FindUnknownKeys(text, sourceName, options, logger);
+
+            return new HostConfigStore(path, sourceName, reader, watcher, timeProvider, identityFileExists, options, logger, config, unknownKeys);
         }
         catch
         {
@@ -206,6 +238,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             }
 
             _current = config;
+            _unknownKeys = [];
             _lastFailure = null;
             _pendingSelfWriteText = writtenText;
         }
@@ -215,9 +248,12 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
 
     /// <summary>
     /// What <see cref="HostConfigWriter"/> asks before building a write from <see cref="Current"/>
-    /// (bs-kj5): "is the file on disk one that <see cref="Current"/> was NOT built from?" Returns the
-    /// last reload failure when the file on disk failed its most recent reload, or
-    /// <see langword="null"/> when it did not (so <see cref="Current"/> is what the file says).
+    /// (bs-kj5, bs-0vp): "can a write built from <see cref="Current"/> lose something the file says?"
+    /// Answers with the last reload failure when the file on disk failed its most recent reload (so
+    /// <see cref="Current"/> is NOT what the file says), and with the unknown tables and keys of the
+    /// file <see cref="Current"/> was built from (which the model cannot write back). Both are empty
+    /// or <see langword="null"/> when a write is safe. They are read in one step, after the wait, so
+    /// the pair describes a single settled state.
     /// </summary>
     /// <remarks>
     /// <b>No stale answer.</b> If a change notification has arrived whose reload has not reached an
@@ -239,7 +275,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     /// honour. See ADR-019's bs-kj5 amendment.
     /// </para>
     /// </remarks>
-    internal async Task<ConfigReloadFailedEventArgs?> WaitForSettledReloadFailureAsync(CancellationToken cancellationToken)
+    internal async Task<SettledConfigFile> WaitForSettledStateAsync(CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -248,7 +284,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             {
                 if (_disposed || !_reloadInFlight)
                 {
-                    return _lastFailure;
+                    return new SettledConfigFile(_lastFailure, _unknownKeys);
                 }
 
                 wait = (_settled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
@@ -257,6 +293,10 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
     }
+
+    /// <summary>What <see cref="WaitForSettledStateAsync"/> reports: the failure of the file's last reload,
+    /// if it failed, and the unknown tables and keys of the file <see cref="Current"/> was built from.</summary>
+    internal sealed record SettledConfigFile(ConfigReloadFailedEventArgs? Failure, IReadOnlyList<UnknownConfigKey> UnknownKeys);
 
     /// <summary>Marks the reload started by notification <paramref name="sequence"/> as having
     /// reached an outcome and wakes waiters -- unless a newer notification has arrived since, whose
@@ -363,6 +403,8 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             return;
         }
 
+        var unknownKeys = FindUnknownKeys(text, _sourceName, _options, _logger);
+
         lock (_gate)
         {
             if (_disposed)
@@ -371,6 +413,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             }
 
             _current = parsed;
+            _unknownKeys = unknownKeys;
             _lastFailure = null;
             SettleLocked(sequence);
         }
@@ -422,6 +465,29 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         }
 
         ConfigReloadFailed?.Invoke(this, failure);
+    }
+
+    /// <summary>
+    /// Runs the unknown-key check so that it can never throw out of a load (bs-0vp). The reload path runs on a
+    /// timer thread, where an unhandled exception ends the process (bs-qgz4). It <b>fails closed</b>: if the
+    /// check itself throws, the error is logged and a single entry saying the check could not run is returned,
+    /// so the health issue shows and host-editor saves stay refused, rather than risking a save that deletes
+    /// keys the check never got to see.
+    /// </summary>
+    private static IReadOnlyList<UnknownConfigKey> FindUnknownKeys(
+        string text, string sourceName, HostConfigStoreOptions options, ILogger? logger)
+    {
+        try
+        {
+            return options.UnknownKeyFinder(text, sourceName);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogError(
+                ex, "The check of {Source} for settings Bosun does not recognise failed; treating the file as having some, " +
+                "so the host editor will not save over it", sourceName);
+            return [new UnknownConfigKey($"(could not check hosts.toml for unknown keys: {ex.GetType().Name})", 0)];
+        }
     }
 
     private static bool DefaultIdentityFileExists(string path) => File.Exists(path);

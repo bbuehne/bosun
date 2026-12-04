@@ -121,7 +121,8 @@ public static class BosunHostFactory
             path: options.ConfigPath,
             reader: new FileConfigReader(),
             watcher: new FileSystemConfigWatcher(options.ConfigPath),
-            timeProvider: TimeProvider.System));
+            timeProvider: TimeProvider.System,
+            logger: sp.GetService<ILoggerFactory>()?.CreateLogger<HostConfigStore>()));
         builder.Services.AddSingleton<IHostConfigStore>(sp => sp.GetRequiredService<HostConfigStore>());
         builder.Services.AddSingleton<IHostConfigWriter>(sp => new HostConfigWriter(
             options.ConfigPath,
