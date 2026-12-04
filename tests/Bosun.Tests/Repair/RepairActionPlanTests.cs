@@ -30,6 +30,7 @@ public sealed class RepairActionPlanTests
     [InlineData(HealthIssueCodes.RcloneExitedUnexpectedly)]
     [InlineData(HealthIssueCodes.RcloneStoppedAnswering)]
     [InlineData(HealthIssueCodes.RcloneNotRunning)]
+    [InlineData(HealthIssueCodes.MountDrainStuck)] // bs-7nc: a drive rcd will not release is an rcd to restart
     public void Rclone_issues_lead_with_Restart_rclone(string code)
     {
         Assert.Equal(RcloneFirst, RepairActionPlan.ForIssue(code));

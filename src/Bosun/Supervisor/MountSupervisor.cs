@@ -2,9 +2,11 @@ using System.IO;
 using System.Collections.Concurrent;
 using System.Threading.Channels;
 using Bosun.Configuration;
+using Bosun.Health;
 using Bosun.Logging;
 using Bosun.Probe;
 using Bosun.Rclone;
+using Bosun.Rclone.Process;
 using Bosun.Watchdog;
 using Microsoft.Extensions.Logging;
 
@@ -69,6 +71,19 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     private static readonly TimeSpan DrainConfirmTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ReconciliationInterval = TimeSpan.FromSeconds(30);
 
+    /// <summary>bs-7nc (maintainer decision A, ADR-020 amendment): how long a drain that has escalated to its
+    /// forced unmount may stay unconfirmed before Bosun asks for ONE rclone restart. Counted from the
+    /// escalation, not from the start of the drain, and not across a sleep. A constant, not a config key:
+    /// it is a safety backstop, not a tuning knob.</summary>
+    internal static readonly TimeSpan StuckDrainRestartAfter = TimeSpan.FromMinutes(2);
+
+    /// <summary>bs-7nc: the least time between two automatic stuck-drain restarts, for the whole
+    /// supervisor. A restart drops every mount, so an rcd that wedges again straight after one must not be
+    /// restarted in a loop; ten minutes is the same order as <see cref="RemountRecordWaitLimit"/> and far
+    /// longer than a restart takes. A drain held back by it keeps its health issue and its 5-second
+    /// retries, and gets its restart when the limit lapses if it is still stuck.</summary>
+    internal static readonly TimeSpan StuckDrainRestartMinInterval = TimeSpan.FromMinutes(10);
+
     /// <summary>ADR-022's second amendment (2026-11-01, bs-ane): how long after a resume a remount
     /// record may keep waiting on a local obstacle (mounting unavailable, rcd failing the core/version
     /// gate) before it is dropped. A named constant, not a config option: it is the maintainer's
@@ -112,6 +127,15 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     private readonly IDriveTypeReader driveTypeReader;
     private readonly TimeProvider timeProvider;
     private readonly ILogger<MountSupervisor> logger;
+
+    /// <summary>bs-7nc: the way to ask for an rclone restart (the same <see cref="IRcloneProcessRestarter"/>
+    /// the Repair menu uses). A function because <c>RcloneProcessService</c> is created lazily and may not
+    /// exist (startup never reached it); null, or a null answer, means the restart cannot be requested and
+    /// the health issue is raised alone.</summary>
+    private readonly Func<IRcloneProcessRestarter?>? rcloneRestarter;
+
+    /// <summary>bs-7nc: where the stuck-drain health issue goes. Null in tests that do not look at it.</summary>
+    private readonly IAppHealthReporter? health;
 
     private readonly Channel<Func<CancellationToken, Task>> channel =
         Channel.CreateUnbounded<Func<CancellationToken, Task>>();
@@ -255,9 +279,13 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         IProbe probe,
         IDriveTypeReader driveTypeReader,
         TimeProvider timeProvider,
-        ILogger<MountSupervisor> logger)
+        ILogger<MountSupervisor> logger,
+        Func<IRcloneProcessRestarter?>? rcloneRestarter = null,
+        IAppHealthReporter? health = null)
     {
         this.configStore = configStore;
+        this.rcloneRestarter = rcloneRestarter;
+        this.health = health;
 
         // bs-6to: every rc call stamps loop activity when it returns, so a legitimately long
         // composite action (StartAsync or ResumeAsync walking many hosts, one rc call after
@@ -314,6 +342,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         /// <see cref="LastMountFailureReason"/> holds the user-facing sentence, not rclone's text.</summary>
         public HostKeyFailureKind? LastMountFailureHostKey;
 
+        /// <summary>Set alongside <see cref="LastMountFailureReason"/> when that failure was the drive letter
+        /// being in use by something else (bs-7nc); cleared at the same points as
+        /// <see cref="LastMountFailureHostKey"/>. <see cref="LastMountFailureReason"/> then holds the
+        /// user-facing sentence.</summary>
+        public bool LastMountFailureDriveInUse;
+
         /// <summary>True once an explicit user unmount (<see cref="RequestUnmountAsync"/>) has
         /// completed its drain. Suppresses the persistent tier's auto-mount-on-Ready
         /// (<see cref="OnEnteredReadyAsync"/>) until an explicit user act clears it: a mount request
@@ -362,6 +396,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         /// no clearing of its own: its runtime is evicted (<see cref="RemoveFromSupervision"/>),
         /// record and all, and a host later added under the same key gets a fresh one.</para></summary>
         public bool RemountAfterResume;
+
+        /// <summary>bs-7nc: <see cref="TryBeginMountAsync"/> refused to mount this host because another host
+        /// was still <see cref="MountState.Draining"/> at its drive letter. The host stays
+        /// <see cref="MountState.Ready"/>; the drain's completion (<see cref="ReleaseMountsHeldForLetter"/>)
+        /// retries a persistent one. Cleared when a mount attempt gets past the guard.</summary>
+        public bool MountHeldForDrainingLetter;
 
         /// <summary>ADR-022's second amendment (2026-11-01, bs-ane): the instant at which a WAITING
         /// <see cref="RemountAfterResume"/> record expires and is dropped
@@ -428,6 +468,28 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         /// cleared by <see cref="BeginDrainAsync"/> so it cannot leak into a later drain.</summary>
         public DateTimeOffset? SuspendEscalationDeadlineUtc;
         public bool DrainEscalated;
+
+        /// <summary>When this drain escalated to its forced unmount (bs-7nc), or the moment of the last
+        /// resume if that is later (the machine's sleep is not time an unmount was stuck). The stuck-drain
+        /// restart counts <see cref="MountSupervisor.StuckDrainRestartAfter"/> from here. Reset by
+        /// <see cref="EnterDraining"/>.</summary>
+        public DateTimeOffset? DrainEscalatedUtc;
+
+        /// <summary>bs-7nc: this drain has passed the stuck limit and the health issue names it. Cleared by
+        /// <see cref="EnterDraining"/>; a drain that leaves <see cref="MountState.Draining"/> drops out of the
+        /// issue without it.</summary>
+        public bool DrainStuckReported;
+
+        /// <summary>bs-7nc: the one automatic rclone restart this drain episode gets has been spent (by this
+        /// host or by another that was draining at the time: one restart serves every drain under way).
+        /// Cleared by <see cref="EnterDraining"/>.</summary>
+        public bool DrainRestartServed;
+
+        /// <summary>bs-7nc: this drain's restart was held back (the rate limit, or no restarter to ask) and
+        /// that has been logged, so the 5-second retry does not repeat the line. Cleared by
+        /// <see cref="EnterDraining"/>.</summary>
+        public bool DrainRestartHeldBackLogged;
+
         public DrainCause DrainCause;
         public string? DrainReason;
         public DateTimeOffset? LastTransitionUtc;
@@ -529,6 +591,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 ConsecutiveMountFailures = h.ConsecutiveMountFailures,
                 LastMountFailureReason = h.LastMountFailureReason,
                 LastMountFailureHostKey = h.LastMountFailureHostKey,
+                LastMountFailureDriveInUse = h.LastMountFailureDriveInUse,
                 UploadFailureCount = h.State == MountState.Mounted ? (int)Math.Min(h.UploadFailureCount, int.MaxValue) : 0,
             })
             .ToList();
@@ -570,6 +633,15 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             if (!mountingAvailability.IsAvailable)
             {
                 throw new MountingUnavailableException(hostKey, mountingAvailability.Cause!.Value, mountingAvailability.Reason!);
+            }
+
+            // bs-7nc: another host is still unmounting this host's drive letter. Refused loudly, as ADR-014
+            // rule 8 requires of a click, and before UserParked is touched (the user did not get the mount).
+            // TryBeginMountAsync holds the same line for every route that does not come through here.
+            if (DrainingAtSameLetter(host) is { } letterHolder)
+            {
+                throw new MountRequestRefusedException(
+                    hostKey, $"{host.Config.Mount.Drive} is still being unmounted for '{letterHolder.Key}'; try again in a moment");
             }
 
             // An explicit mount request is exactly the "explicit user remount" that un-parks a host
@@ -876,6 +948,14 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         foreach (var waiting in hosts.Values.Where(h => h.RemountAfterResume))
         {
             waiting.RemountDeadlineUtc = remountDeadline;
+        }
+
+        // bs-7nc: the hours the machine slept are not time an unmount was stuck. A drain still unconfirmed at
+        // the resume counts its stuck limit from now.
+        var resumedUtc = timeProvider.GetUtcNow();
+        foreach (var draining in hosts.Values.Where(h => h.State == MountState.Draining && h.DrainEscalated))
+        {
+            draining.DrainEscalatedUtc = resumedUtc;
         }
 
         // ADR-017: resume does not trust its own Mounted state -- it is at least as strong as a
@@ -2061,6 +2141,48 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     // Ready -> Mounting -> Mounted | Draining (Invariant I1)
     // ------------------------------------------------------------------------------------------
 
+    /// <summary>bs-7nc: another host that is <see cref="MountState.Draining"/> at <paramref name="host"/>'s
+    /// drive letter, or null. The letter a drain holds is its live mount's, which is its
+    /// <c>Config</c>: a <c>PendingConfig</c> is the letter it is about to take, not one it holds.</summary>
+    private HostRuntime? DrainingAtSameLetter(HostRuntime host)
+    {
+        var drive = host.Config.Mount.Drive;
+        if (drive is null)
+        {
+            return null;
+        }
+
+        return hosts.Values.FirstOrDefault(other =>
+            !ReferenceEquals(other, host)
+            && other.State == MountState.Draining
+            && MountPointComparer.Same(other.Config.Mount.Drive, drive));
+    }
+
+    /// <summary>bs-7nc: a drain at <paramref name="freedDrive"/> has completed. Every host that was refused a
+    /// mount at that letter (<see cref="HostRuntime.MountHeldForDrainingLetter"/>) gets its attempt back, as
+    /// a persistent, un-parked host would on becoming Ready; an on-demand one waits for the user's next
+    /// click. The attempt is queued, not run here, and goes through <see cref="TryBeginMountAsync"/> again
+    /// (state, suspend and availability gates, then the deep probe), so nothing is mounted unprobed (I1).</summary>
+    private void ReleaseMountsHeldForLetter(string? freedDrive)
+    {
+        if (freedDrive is null)
+        {
+            return;
+        }
+
+        foreach (var held in hosts.Values
+            .Where(h => h.MountHeldForDrainingLetter
+                && MountPointComparer.Same(h.Config.Mount.Drive, freedDrive))
+            .ToList())
+        {
+            held.MountHeldForDrainingLetter = false;
+            if (held.AdministrativelyEnabled && held.Config.Mount.Mode == MountMode.Persistent && !held.UserParked)
+            {
+                Enqueue(ct2 => TryBeginMountAsync(held, $"drive {freedDrive} is free: drain of its previous mount completed", ct2));
+            }
+        }
+    }
+
     private async Task TryBeginMountAsync(HostRuntime host, string trigger, CancellationToken ct)
     {
         if (host.State != MountState.Ready)
@@ -2111,6 +2233,23 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             return;
         }
 
+        // bs-7nc: the drive letter is still held by another host's drain. A drain retries its unmount by
+        // letter alone and verification (IsListed) ignores the fs, so a mount made now at that letter could
+        // be unmounted by the other host's next retry -- or be mistaken for the old mount and confirm its
+        // drain. The host stays Ready, which is a guard and not a transition: nothing here reaches Mounting
+        // except from Ready, and this only refuses. The drain's completion retries it.
+        if (DrainingAtSameLetter(host) is { } holder)
+        {
+            host.MountHeldForDrainingLetter = true;
+            logger.LogInformation(
+                "Not mounting {HostKey} ({Trigger}): {Drive} is still being unmounted for {Holder}; staying {State} -- " +
+                "a persistent host is mounted once that drain completes",
+                host.Key, trigger, host.Config.Mount.Drive, holder.Key, host.State);
+            return;
+        }
+
+        host.MountHeldForDrainingLetter = false;
+
         // ADR-022: the remount record is spent by the mount attempt itself, however it ends. A
         // remount whose own deep probe or mount/mount fails while mounting IS available is not
         // retried, and a click that mounts the host while a record waits supersedes the record.
@@ -2160,6 +2299,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             host.ConsecutiveMountFailures++;
             host.LastMountFailureReason = deepProbeFailureReason;
             host.LastMountFailureHostKey = deepHostKeyFailure;
+            host.LastMountFailureDriveInUse = false;
             await BeginDrainAsync(host, deepProbeFailureReason, DrainCause.MountFailure, ct)
                 .ConfigureAwait(false);
             return;
@@ -2215,6 +2355,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             logger.LogError(ex, "mount/mount failed for {HostKey} at {Drive}", host.Key, drive);
             host.MountRetryBackoff = host.MountRetryBackoff.RecordFailure();
             var mountFailureReason = $"mount/mount failed: {ex.Message}";
+            var mountDriveInUse = false;
 
             // ADR-025 / bs-k9x: as at the deep-probe failure site above. The deep probe passed a
             // moment ago, so this is rare (the key file changed in between), but mount/mount makes
@@ -2224,10 +2365,19 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             {
                 mountFailureReason = HostKeyFailure.Describe(mountHostKeyKind);
             }
+            else if (DriveLetterInUseFailure.IsInUse(ex.Message, drive))
+            {
+                mountDriveInUse = true;
+                // bs-7nc: the letter is taken by a USB disk, a subst or a net use drive. Say so, instead of
+                // showing rclone's text. Same edge, same counter, same ladder as any failed mount: only the
+                // reason differs, and the raw text stays in the log line above.
+                mountFailureReason = DriveLetterInUseFailure.Describe(drive);
+            }
 
             host.ConsecutiveMountFailures++;
             host.LastMountFailureReason = mountFailureReason;
             host.LastMountFailureHostKey = mountHostKeyFailure;
+            host.LastMountFailureDriveInUse = mountDriveInUse;
             await BeginDrainAsync(host, mountFailureReason, DrainCause.MountFailure, ct).ConfigureAwait(false);
             return;
         }
@@ -2247,6 +2397,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             host.ConsecutiveMountFailures++;
             host.LastMountFailureReason = driveTypeProblem;
             host.LastMountFailureHostKey = null;
+            host.LastMountFailureDriveInUse = false;
             await BeginDrainAsync(host, driveTypeProblem, DrainCause.MountFailure, ct).ConfigureAwait(false);
             return;
         }
@@ -2257,6 +2408,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         host.ConsecutiveMountFailures = 0;
         host.LastMountFailureReason = null;
         host.LastMountFailureHostKey = null;
+        host.LastMountFailureDriveInUse = false;
         SetState(host, MountState.Mounted, "mount/mount succeeded");
         ResetVfsActivityTracking(host);
         ArmMountedProbeTimer(host);
@@ -2901,6 +3053,10 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // from when the channel got round to it.
         host.DrainStartedUtc = startedUtc ?? timeProvider.GetUtcNow();
         host.DrainEscalated = false;
+        host.DrainEscalatedUtc = null;
+        host.DrainStuckReported = false;
+        host.DrainRestartServed = false;
+        host.DrainRestartHeldBackLogged = false;
         host.SuspendEscalationDeadlineUtc = null;
         host.SkipParkAtDrainEnd = false;
         host.DrainCause = cause;
@@ -2925,7 +3081,8 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// distinct "force" endpoint) and re-verifies. If it STILL cannot be confirmed gone, this does
     /// NOT declare victory: it stays in <see cref="MountState.Draining"/> and schedules another
     /// attempt, forever, rather than ever transitioning to <see cref="MountState.Disabled"/> on an
-    /// unconfirmed drain.
+    /// unconfirmed drain. Forever on the DRAIN's side: <see cref="EvaluateStuckDrain"/> (bs-7nc) also asks
+    /// for one rclone restart once the drain has stayed unconfirmed 2 minutes past its forced unmount.
     /// </summary>
     private async Task AttemptDrainStepAsync(HostRuntime host, CancellationToken ct)
     {
@@ -2952,6 +3109,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         if (!host.DrainEscalated && elapsed >= timeout)
         {
             host.DrainEscalated = true;
+            host.DrainEscalatedUtc = timeProvider.GetUtcNow();
             logger.LogWarning(
                 "Unmount for {HostKey} at {MountPoint} did not confirm within {Timeout}; escalating to forced unmount",
                 host.Key, mountPoint, timeout);
@@ -2988,6 +3146,10 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// </summary>
     private void ArmDrainRetryTimer(HostRuntime host, TimeSpan elapsed, TimeSpan timeout)
     {
+        // bs-7nc: every route that leaves a drain unconfirmed passes through here, so this is the one place
+        // the stuck-drain limit is checked. It sends no rc call and awaits nothing.
+        EvaluateStuckDrain(host);
+
         // bs-fix-e5 defect 4: before escalation, the next check must land AT the escalation
         // deadline, not be rounded up to the next multiple of DrainRetryInterval. Without this, a
         // suspendUnmountTimeoutSeconds anywhere in (0, DrainRetryInterval) x N still only gets
@@ -3007,6 +3169,274 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
 
         host.ProbeTimer = CreateOneShotTimer(nextDelay, () => Enqueue(ct2 => AttemptDrainStepAsync(host, ct2)));
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // bs-7nc: a drain that stays stuck after its forced unmount gets ONE rclone restart
+    // ------------------------------------------------------------------------------------------
+
+    /// <summary>When the last automatic stuck-drain restart was requested, for
+    /// <see cref="StuckDrainRestartMinInterval"/>. Channel thread only.</summary>
+    private DateTimeOffset? lastStuckDrainRestartUtc;
+
+    /// <summary>The detail of the stuck-drain health issue as last reported, or null when none is showing.
+    /// Lets <see cref="RefreshStuckDrainIssue"/> skip a report that would change nothing. Channel thread
+    /// only.</summary>
+    private string? reportedStuckDrainDetail;
+
+    /// <summary>How the one automatic restart ended, for the health issue's wording: it was only REQUESTED
+    /// until the off-channel task reports back, and a restart that threw or did not report rclone healthy
+    /// must not be described as done. Channel thread only.</summary>
+    private enum StuckRestartOutcome
+    {
+        Requested,
+        Healthy,
+        NotHealthy,
+        Failed,
+    }
+
+    private StuckRestartOutcome stuckRestartOutcome;
+    private string? stuckRestartFailure;
+
+    /// <summary>The off-channel task of the most recent automatic restart request, so a test can wait for it
+    /// to finish. Nothing in the product reads it: the task observes and logs its own failure.</summary>
+    internal Task? LastStuckDrainRestartTask { get; private set; }
+
+    /// <summary>
+    /// ADR-020's bs-7nc amendment (the maintainer's decision A). Checked each time a drain is left
+    /// unconfirmed by a step. A drain that escalated to its forced unmount and is STILL listed
+    /// <see cref="StuckDrainRestartAfter"/> later is one that rcd cannot finish: the rc/noopauth liveness
+    /// check answers without the mount lock and the watchdog sees a loop that is busy, not stalled, so
+    /// nothing else would ever restart an rcd that is stuck holding the mount lock.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>What it does.</b> Raises the <see cref="HealthIssueCodes.MountDrainStuck"/> issue, and requests ONE
+    /// rclone restart through the same <see cref="IRcloneProcessRestarter"/> the Repair menu uses. It changes
+    /// no state: the host stays <see cref="MountState.Draining"/> and becomes <see cref="MountState.Disabled"/>
+    /// only when <c>mount/listmounts</c> no longer shows the drive (rule 4), which after a restart is the
+    /// next 5-second retry. No rc call is made here and nothing is awaited.
+    /// </para>
+    /// <para>
+    /// <b>One restart per episode, one per ten minutes.</b> A restart serves every drain under way at that
+    /// moment (they all get <see cref="HostRuntime.DrainRestartServed"/>), so two stuck hosts cost one
+    /// restart. A drain that is still unconfirmed after its restart is not restarted again: it keeps its
+    /// 5-second retries and its health issue, and a person acts. Separately, no second automatic restart is
+    /// requested within <see cref="StuckDrainRestartMinInterval"/> of the last AUTOMATIC one. Only restarts this
+    /// method requests are counted: the Repair menu's manual Restart rclone does not start the ten minutes
+    /// and is not held back by them.
+    /// </para>
+    /// <para>
+    /// <b>Not while a suspend is pending or in force</b> (<see cref="MountingSuspended"/>, I8): the
+    /// restart would race the machine going to sleep, and a sleeping machine is not stuck. The clock
+    /// restarts at the resume (<see cref="ResumeAsync"/>).
+    /// </para>
+    /// </remarks>
+    private void EvaluateStuckDrain(HostRuntime host)
+    {
+        if (host.State != MountState.Draining
+            || !host.DrainEscalated
+            || host.DrainEscalatedUtc is not { } escalatedUtc
+            || MountingSuspended)
+        {
+            return;
+        }
+
+        var now = timeProvider.GetUtcNow();
+        if (now - escalatedUtc < StuckDrainRestartAfter)
+        {
+            return;
+        }
+
+        var changed = false;
+        if (!host.DrainStuckReported)
+        {
+            host.DrainStuckReported = true;
+            changed = true;
+        }
+
+        if (!host.DrainRestartServed)
+        {
+            if (lastStuckDrainRestartUtc is { } last && now - last < StuckDrainRestartMinInterval)
+            {
+                if (!host.DrainRestartHeldBackLogged)
+                {
+                    host.DrainRestartHeldBackLogged = true;
+                    logger.LogWarning(
+                        "Drain of {HostKey} at {MountPoint} is still unconfirmed {EscalatedFor} after its forced unmount, " +
+                        "but an automatic rclone restart was requested {SinceLast} ago; not requesting another until " +
+                        "{MinInterval} have passed. It keeps retrying every {Retry}",
+                        host.Key, host.Config.Mount.Drive, now - escalatedUtc, now - last, StuckDrainRestartMinInterval,
+                        DrainRetryInterval);
+                }
+            }
+            else if (TryRequestStuckDrainRestart(host, now, escalatedUtc))
+            {
+                lastStuckDrainRestartUtc = now;
+
+                // One restart serves every drain under way: a second stuck host must not buy a second
+                // restart, and one that is still unconfirmed afterwards has had its one.
+                foreach (var other in hosts.Values.Where(h => h.State == MountState.Draining))
+                {
+                    other.DrainRestartServed = true;
+                }
+
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            RefreshStuckDrainIssue();
+        }
+    }
+
+    /// <summary>Fires the restart and returns whether it was requested. The restart runs OFF the channel, on
+    /// the thread pool, and is never awaited here: when rcd is healthy again the orchestrator calls
+    /// <see cref="OnRcloneRestartedAsync"/>, which waits for the channel, so a restart awaited from inside a
+    /// channel step would wait for the channel to wait for it. Its failure is observed and logged in the
+    /// task itself.</summary>
+    private bool TryRequestStuckDrainRestart(HostRuntime host, DateTimeOffset now, DateTimeOffset escalatedUtc)
+    {
+        IRcloneProcessRestarter? restarter = null;
+        try
+        {
+            restarter = rcloneRestarter?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not get the rclone restarter to restart rclone for a stuck drain of {HostKey}", host.Key);
+        }
+
+        if (restarter is null)
+        {
+            if (!host.DrainRestartHeldBackLogged)
+            {
+                host.DrainRestartHeldBackLogged = true;
+                logger.LogWarning(
+                    "Drain of {HostKey} at {MountPoint} is still unconfirmed {EscalatedFor} after its forced unmount, " +
+                    "but rclone is not being managed by this process, so it cannot be restarted automatically. " +
+                    "Raising the health issue only",
+                    host.Key, host.Config.Mount.Drive, now - escalatedUtc);
+            }
+
+            return false;
+        }
+
+        logger.LogWarning(
+            "Drain of {HostKey} at {MountPoint} has been unconfirmed for {DrainedFor} ({EscalatedFor} since its forced " +
+            "unmount, {Reason}); requesting ONE automatic rclone restart. The restart drops every mount; Bosun " +
+            "reconnects persistent hosts once they pass a fresh probe. It will not restart rclone again for this drain",
+            host.Key, host.Config.Mount.Drive, now - host.DrainStartedUtc!.Value, now - escalatedUtc, host.DrainReason);
+
+        // Whatever mounts the restart drops are Bosun's own doing, not an rcd crash: say so before it
+        // happens, as the Repair menu does, so they are not reported as unexpected unmounts.
+        Volatile.Write(ref userRestartMarkExpiresTicks, (now + UserRestartMarkLifetime).UtcTicks);
+
+        stuckRestartOutcome = StuckRestartOutcome.Requested;
+        stuckRestartFailure = null;
+
+        LastStuckDrainRestartTask = Task.Run(async () =>
+        {
+            StuckRestartOutcome outcome;
+            string? failure = null;
+            try
+            {
+                var healthy = await restarter.RestartAsync(CancellationToken.None).ConfigureAwait(false);
+                if (healthy)
+                {
+                    outcome = StuckRestartOutcome.Healthy;
+                    logger.LogInformation("Automatic rclone restart for a stuck drain finished and rclone is healthy");
+                }
+                else
+                {
+                    outcome = StuckRestartOutcome.NotHealthy;
+                    logger.LogWarning(
+                        "Automatic rclone restart for a stuck drain finished but rclone did not become healthy; the health banner shows why");
+                }
+            }
+            catch (Exception ex)
+            {
+                outcome = StuckRestartOutcome.Failed;
+                failure = ex.Message;
+                logger.LogError(ex, "Automatic rclone restart for a stuck drain failed");
+            }
+
+            // The issue's wording is state of the channel, so the outcome is posted to it, not written here.
+            Enqueue(_ =>
+            {
+                stuckRestartOutcome = outcome;
+                stuckRestartFailure = failure;
+                RefreshStuckDrainIssue();
+                return Task.CompletedTask;
+            });
+        });
+        return true;
+    }
+
+    /// <summary>What the issue says about the automatic restart: only what is known. It was requested; it is
+    /// said to have finished healthy, not healthy, or failed only once the task has reported that.</summary>
+    private string DescribeStuckRestart()
+    {
+        var checking = $"it keeps checking every {(int)DrainRetryInterval.TotalSeconds} seconds";
+        return stuckRestartOutcome switch
+        {
+            StuckRestartOutcome.Healthy =>
+                $"Bosun asked rclone to restart once for this and rclone came back healthy. It will not ask again by itself; {checking}. " +
+                "If the drive is still there, use Restart rclone below.",
+            StuckRestartOutcome.NotHealthy =>
+                "Bosun asked rclone to restart once for this, but rclone did not report healthy afterwards. " +
+                $"It will not ask again by itself; {checking}. Use Restart rclone below.",
+            StuckRestartOutcome.Failed =>
+                $"Bosun asked rclone to restart once for this, but the restart failed ({stuckRestartFailure}). " +
+                $"It will not ask again by itself; {checking}. Use Restart rclone below.",
+            _ =>
+                $"Bosun has asked rclone to restart, once, and will not ask again by itself; {checking}. " +
+                "If the drive is still there, use Restart rclone below.",
+        };
+    }
+
+    /// <summary>Makes the <see cref="HealthIssueCodes.MountDrainStuck"/> issue say what is true now: the
+    /// drives of every host still draining past the limit, and whether Bosun has spent its restart. Clears it
+    /// when none is left. Runs on the channel.</summary>
+    private void RefreshStuckDrainIssue()
+    {
+        var stuck = hosts.Values
+            .Where(h => h.State == MountState.Draining && h.DrainStuckReported)
+            .OrderBy(h => h.Key, StringComparer.Ordinal)
+            .ToList();
+
+        if (stuck.Count == 0)
+        {
+            if (reportedStuckDrainDetail is not null)
+            {
+                reportedStuckDrainDetail = null;
+                health?.ClearIssue(HealthIssueCodes.MountDrainStuck);
+            }
+
+            return;
+        }
+
+        var drives = string.Join(", ", stuck.Select(h => $"{h.Config.Mount.Drive} ({h.Config.DisplayName})"));
+        var restart = stuck.Any(h => h.DrainRestartServed)
+            ? DescribeStuckRestart()
+            : "Bosun could not restart rclone by itself for this (a restart was requested too recently, or rclone is " +
+              "not managed by this process). Use Restart rclone below.";
+        var detail =
+            $"rclone has not confirmed that {drives} is unmounted, even after a forced unmount, for over " +
+            $"{(int)StuckDrainRestartAfter.TotalMinutes} minutes. The drive letter may still be in Explorer. {restart}";
+
+        if (detail == reportedStuckDrainDetail)
+        {
+            return;
+        }
+
+        reportedStuckDrainDetail = detail;
+        health?.ReportIssue(
+            HealthIssueCodes.MountDrainStuck,
+            HealthLevel.Degraded,
+            stuck.Count == 1 ? "A drive could not be unmounted" : "Some drives could not be unmounted",
+            detail);
     }
 
     /// <summary>How long after <see cref="HostRuntime.DrainStartedUtc"/> this drain escalates to a
@@ -3070,7 +3500,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
     private static bool IsListed(IReadOnlyList<RcloneMountInfo>? snapshot, string mountPoint) =>
         snapshot is null ||
-        snapshot.Any(m => string.Equals(m.MountPoint, mountPoint, StringComparison.OrdinalIgnoreCase));
+        snapshot.Any(m => MountPointComparer.Same(m.MountPoint, mountPoint));
 
     /// <summary>
     /// Sends <c>mount/unmount</c> for <paramref name="mountPoint"/> and returns the failure instead of
@@ -3184,6 +3614,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             if (!entry.Host.DrainEscalated && elapsedNow - entry.Host.DrainStartedUtc!.Value >= timeout)
             {
                 entry.Host.DrainEscalated = true;
+                entry.Host.DrainEscalatedUtc = elapsedNow;
                 logger.LogWarning(
                     "Unmount for {HostKey} at {MountPoint} did not confirm within {Timeout}; escalating to forced unmount",
                     entry.Host.Key, entry.MountPoint, timeout);
@@ -3248,6 +3679,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// </summary>
     private Task CompleteDrainAsync(HostRuntime host, CancellationToken ct)
     {
+        // bs-7nc: the letter this drain held, read before PendingConfig below can replace Config.
+        var freedDrive = host.Config.Mount.Drive;
+
         host.ProbeTimer?.Dispose();
         host.ProbeTimer = null;
         host.ConsecutiveMountedFailures = 0;
@@ -3278,6 +3712,13 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
 
         SetState(host, MountState.Disabled, $"drain completed: {host.DrainReason}");
+
+        // bs-7nc: the drive is confirmed gone, so it leaves the stuck-drain issue (and the issue goes if it
+        // was the last). After the SetState above, so the host no longer counts as Draining.
+        RefreshStuckDrainIssue();
+
+        // bs-7nc: another host may have been refused this letter while the drain ran.
+        ReleaseMountsHeldForLetter(freedDrive);
 
         // bs-7ck: a mount-affecting config change queued a newer definition while this host was
         // still Mounting/Mounted/Draining -- applied now, the moment the drain is confirmed, so
@@ -3414,7 +3855,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         {
             var host = hosts.Values.FirstOrDefault(
                 h => h.Config.Mount.Drive is not null &&
-                     string.Equals(h.Config.Mount.Drive, mount.MountPoint, StringComparison.OrdinalIgnoreCase));
+                     MountPointComparer.Same(h.Config.Mount.Drive, mount.MountPoint));
 
             // bs-fix-e5 defect 2: adoption must be authorised by the REMOTE the mount actually
             // serves, not merely by the drive letter it happens to occupy. RemotePath is expected
@@ -3534,7 +3975,8 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// everywhere else -- <c>mount/unmount</c> on an already-gone mount is expected to be a
     /// harmless no-op/error, tolerated the same way <see cref="AttemptDrainStepAsync"/> tolerates
     /// any unmount-call failure). A host NOT believed <c>Mounted</c> (and not mid-transition) whose
-    /// drive rclone DOES report is an orphan and is force-unmounted directly.
+    /// drive rclone DOES report is an orphan and is force-unmounted directly. So is a reported mount at a
+    /// drive letter that no host claims at all (bs-7nc), whatever its state.
     /// </summary>
     private const string ReconcileFaultSource = "reconcile-listmounts";
 
@@ -3569,7 +4011,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         logger.LogFaultRecovered(repeatingFaults, ReconcileFaultSource, "Reconciliation: mount/listmounts", "ticks");
 
-        var actual = new HashSet<string>(mounts.Select(m => m.MountPoint), StringComparer.OrdinalIgnoreCase);
+        var actual = new HashSet<string>(mounts.Select(m => m.MountPoint), MountPointComparer.Instance);
 
         foreach (var host in hosts.Values.ToList())
         {
@@ -3609,6 +4051,43 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 {
                     logger.LogError(ex, "Reconciliation: failed to clear orphaned mount for {HostKey}", host.Key);
                 }
+            }
+        }
+
+        // bs-7nc: a mount at a drive letter NO host claims. The loop above only looks at configured
+        // hosts, and only the startup pass cleared anything else (and did not retry a failed unmount),
+        // so a mount that survived there, or that appears later (an edit that moved a host to another
+        // letter while its old mount lingered, a mount made through rcd by other means), stayed up. A
+        // host claims the letter in its Config or, while a mount-affecting edit waits on a drain, its
+        // PendingConfig (the letter it is about to take). Unmounting it is the same orphan branch as
+        // above, aimed at a letter instead of a host: no state changes, only this supervisor calls
+        // mount/unmount, and a failure is simply retried by the next tick.
+        var claimed = new HashSet<string>(MountPointComparer.Instance);
+        foreach (var host in hosts.Values)
+        {
+            if (host.Config.Mount.Drive is { } configured)
+            {
+                claimed.Add(configured);
+            }
+
+            if (host.PendingConfig?.Mount.Drive is { } pending)
+            {
+                claimed.Add(pending);
+            }
+        }
+
+        foreach (var mount in mounts.Where(m => !claimed.Contains(m.MountPoint)))
+        {
+            logger.LogWarning(
+                "Reconciliation: rclone reports a mount at {MountPoint} serving {Fs} that no configured host " +
+                "claims; clearing orphaned mount", mount.MountPoint, mount.Fs);
+            try
+            {
+                await rcloneClient.UnmountAsync(mount.MountPoint, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogError(ex, "Reconciliation: failed to clear unclaimed mount at {MountPoint}; will retry next tick", mount.MountPoint);
             }
         }
 

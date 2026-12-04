@@ -173,6 +173,13 @@ public static class StatusDerivation
                 return (StatusCategory.MountFailing, $"{drive} is not mounted -- {HostKeyFailure.Describe(hostKeyFailure)}");
             }
 
+            // bs-7nc: the drive letter is taken by something else. The sentence is the instruction, so it
+            // stands alone, as for a host key. Still a mount failure, with the same icon rules.
+            if (snapshot.LastMountFailureDriveInUse && !string.IsNullOrEmpty(snapshot.LastMountFailureReason))
+            {
+                return (StatusCategory.MountFailing, $"{drive} is not mounted -- {snapshot.LastMountFailureReason}");
+            }
+
             var count = snapshot.ConsecutiveMountFailures;
             var times = count == 1 ? "1 time" : $"{count} times";
             var lastError = string.IsNullOrEmpty(snapshot.LastMountFailureReason) ? "unknown error" : snapshot.LastMountFailureReason;

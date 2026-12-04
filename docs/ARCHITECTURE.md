@@ -400,6 +400,15 @@ right before building any UI.
 
 1. `Mounting` is reachable **only** from `Ready`. There is no path from
    `Unreachable` or `Probing` directly to `Mounting`. (Invariant I1.)
+
+   Entering `Mounting` also requires that **no other host is `Draining` at the same drive
+   letter** (`bs-7nc`). A drain retries its unmount by letter alone and checks
+   `mount/listmounts` by letter alone, so a new mount at that letter could be unmounted by
+   the other host's next retry, or be taken for the old mount. A host that is refused
+   stays `Ready` (a guard, not a transition); a persistent one is retried when that drain
+   completes, and an on-demand mount request is refused with the reason. The configuration
+   validator already forbids two hosts sharing a letter; this closes the window while an
+   edit moves one host's letter to another's and the first drain has not finished.
 2. Entering `Mounting` triggers a deep probe (`operations/list` on the mount's
    own fs string, §3 `IProbe`). Deep probe failure routes to `Draining`, not to
    `Mounted`.
@@ -488,6 +497,25 @@ right before building any UI.
 4. `Draining` calls `mount/unmount`. If unmount does not confirm within the
    timeout, escalate to a forced unmount, then verify against `mount/listmounts`.
    Never leave the state machine believing a drive is gone when it is not.
+
+   **A drain that stays stuck gets one rclone restart** (`bs-7nc`; the maintainer's
+   decision of 2026-12-04, recorded in ADR-020's amendment). The forced unmount is the
+   last thing the supervisor itself can do, and an `rclone rcd` stuck holding its mount
+   lock passes both of Bosun's liveness checks (`rc/noopauth` is answered without that
+   lock, and the watchdog sees a busy loop, not a stalled one). So a drain that has
+   escalated and is still listed by `mount/listmounts` **2 minutes** later (counted from
+   the escalation, and not across a sleep) makes the supervisor ask for **one** restart
+   of rcd through the same path as *Repair > Restart rclone*, and raise the
+   `mount.drain-stuck` health issue naming the drive. The request is fired off the
+   supervisor channel and never awaited there (the restart ends in
+   `OnRcloneRestartedAsync`, which waits for the channel). One restart serves every
+   drain under way; a drain still unconfirmed afterwards is not restarted again (it
+   keeps its 5-second retries and the issue); and no second automatic restart is
+   requested within 10 minutes of the last. None is requested while a suspend is
+   pending or in force (rule 5, Invariant I8). **No state or transition is added:** the
+   host stays `Draining`, and leaves it for `Disabled` **only** when `mount/listmounts`
+   confirms the drive gone, which after a restart is the next retry. The issue clears
+   at that point.
 5. On suspend, every host in `Mounted` or `Mounting` goes to `Draining`, then
    `Disabled`.
 
@@ -1037,7 +1065,7 @@ token cancelled on the channel and discards its result there.
 | `rclone rcd` dies | Detect via health check, restart it, reconcile mounts from scratch. |
 | `rclone rcd` orphaned by a dead Bosun, still holding the rc port | Prevented by the Job Object; if one survives anyway (the few ms before assignment), the next launch kills it when its command line is exactly Bosun's own and it runs as the current user. Otherwise the port holder is reported by PID and image path. The fault text names the real cause (HTTP 401, exit code, port holder), never a generic "did not respond". See ADR-020 §1-2. |
 | WinFsp not installed | Detect at startup, show an actionable message, disable all mount features, leave terminal features working. |
-| Drive letter already in use | Refuse the mount, surface the conflict in the tray, do not silently pick another letter. |
+| Drive letter already in use | Refuse the mount, surface the conflict in the tray, do not silently pick another letter. rclone is what refuses (`mountpoint path already exists: P:`); the supervisor recognises that text (`DriveLetterInUseFailure`, `bs-7nc`) and the window reads "P: is already in use by something else on this PC. Free the letter or choose another drive for this host." It is an ordinary mount failure on the mount-retry ladder, so it retries and mounts once the letter is free. Bosun does not check the letter itself first: asking Windows about a disconnected `net use` letter can block. The wording is read from rclone's source, not observed. |
 | `mount/mount` succeeds but the drive is not `DriveType.Network` (rclone accepted `network_mode` and stopped honouring it; the drive is presented as a fixed disk) | Treat as a failed mount: drain and unmount, record the reason on the host, show it in the window and tray as a mount failure. Never keep a fixed-disk presentation of an SFTP mount. See §4 rule 2a (`bs-dtk`). |
 | Machine sleeps with mounts up | Unmount on suspend. If we missed it, force-unmount and reconcile on resume. |
 | Config file invalid | Keep running on the last valid config; surface the parse error. Never apply a partial config. A hand edit that fails to *reload* is logged with every error and shown as the Degraded `config.reload-failed` health issue until a later reload succeeds; until then the host editor refuses to save or delete (nothing is written, no `.bak`) so it cannot overwrite the edit from the older model (bs-kj5). On the *first* load there is no last valid config: Bosun still builds its tray icon and window (on an empty stand-in config), shows `hosts.toml is invalid` with the errors, and mounts nothing. |

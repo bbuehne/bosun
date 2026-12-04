@@ -117,6 +117,14 @@ public static class HealthIssueCodes
     /// the next load with none. No repair action: the fix is to edit the file.</summary>
     public const string ConfigUnknownKeys = "config.unknown-keys";
 
+    // Mounts (bs-7nc). Reported by MountSupervisor, not derived.
+
+    /// <summary>rclone has not confirmed a drive unmounted, even after the forced unmount, for two minutes
+    /// (ADR-020's bs-7nc amendment). Degraded: other hosts are still supervised, and Bosun has already asked
+    /// for the one automatic rclone restart it allows itself. Cleared when <c>mount/listmounts</c> no longer
+    /// shows the drive. The repair is Restart rclone.</summary>
+    public const string MountDrainStuck = "mount.drain-stuck";
+
     // Supervisor loop.
     public const string SupervisorLoopStopped = "supervisor.loop-stopped";
 

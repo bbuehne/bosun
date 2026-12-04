@@ -371,6 +371,15 @@ public sealed record HostMountSnapshot
     public Rclone.HostKeyFailureKind? LastMountFailureHostKey { get; init; }
 
     /// <summary>
+    /// Set when the most recent mount attempt failed because rclone refused the drive letter: something
+    /// else on this PC already holds it (a USB disk, a <c>subst</c> or <c>net use</c> drive; bs-7nc).
+    /// <see cref="LastMountFailureReason"/> then holds the user-facing sentence instead of rclone's raw text.
+    /// <see langword="false"/> for any other failure, after a successful mount, and if no mount attempt has
+    /// failed. Lets the status derivation show that sentence on its own, as for a host-key refusal.
+    /// </summary>
+    public bool LastMountFailureDriveInUse { get; init; }
+
+    /// <summary>
     /// How many files rclone's VFS reports as having failed to upload (<c>vfs/stats</c>
     /// <c>diskCache.erroredFiles</c>, bs-obf), as of the latest successful poll of this host's mount.
     /// Only ever non-zero for a <see cref="MountState.Mounted"/> on-demand host with

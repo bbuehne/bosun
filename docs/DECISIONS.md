@@ -1735,6 +1735,45 @@ crash restart (I1 still holds: nothing remounts without a fresh probe).
 *Not changed:* the watchdog (Decision 3), which restarts Bosun when the supervisor loop stalls, and
 the manual Restart rclone repair (Decision 5).
 
+### Amendment (2026-12-04, bs-7nc): a drain that stays stuck gets one rclone restart
+
+*Context.* A drain whose `mount/unmount` never confirms escalated once (a second, identical unmount) and
+then retried every 5 s forever (ARCHITECTURE §4 rule 4). The two liveness checks above do not see the
+failure that causes it: an rcd stuck holding its mount lock still answers `rc/noopauth` (that call does
+not take the lock), and the supervisor loop is busy, not stalled, so the watchdog stays quiet. Nothing
+restarted it, the channel spent most of its time inside hung `mount/unmount` calls, and the window said
+only "unmounting...". The 2026-12-04 re-check (troubleshooter) found this; no live occurrence is known.
+
+*Decided by the maintainer (option A):* once a drain has escalated and is **still unconfirmed 2 minutes
+later**, Bosun requests **one** rclone restart itself and raises a health issue. `Draining -> Disabled`
+still happens only when `mount/listmounts` confirms the drive gone; the restart is a way to make that
+true, not a way around it.
+
+- *Counted from the escalation* (`StuckDrainRestartAfter`, a constant, not a config key), not from the start
+  of the drain. A suspend resets the count at the resume: the hours the machine slept are not time an unmount
+  was stuck. No request is made while a suspend is pending or in force (I8).
+- *The restart path is the Repair menu's:* `IRcloneProcessRestarter.RestartAsync`, so the port guard, the Job
+  Object and the Healthy transition that reconciles every host all apply. It is **fired off the supervisor
+  channel and never awaited there**: a finished restart ends in `OnRcloneRestartedAsync`, which waits for
+  the channel, so awaiting the restart from inside a channel step would deadlock. The task logs its own
+  failure. The supervisor marks the restart as a repair first (as the Repair menu does), so the mounts it
+  drops are not reported as unexpected unmounts.
+- *One restart per drain episode.* A restart serves every drain under way when it is requested, so two stuck
+  hosts cost one. A drain still unconfirmed after it is **not** restarted again: it keeps its 5-second retries
+  and its health issue, and a person acts.
+- *And one per 10 minutes, for the whole supervisor* (`StuckDrainRestartMinInterval`). Only automatic restarts
+  count: a manual Restart rclone neither starts the ten minutes nor is held back by them. A restart drops every
+  mount, so an rcd that wedges again right after one must not be restarted in a loop. A drain held back by
+  this keeps its issue and its retries, and gets its restart when the limit lapses if it is still stuck.
+- *The health issue* is `mount.drain-stuck`, **Degraded**: Bosun still runs and the other hosts are still
+  supervised (Faulted is for "cannot do its core job": rclone not running, the loop dead), and the automatic
+  repair is already under way. It names the drive and host, and says whether the restart has been spent. It
+  clears when the drain confirms. The banner leads with **Restart rclone** for it.
+- *No state or transition is added*, and Invariants I1 and I2 are unaffected: the restart drops mounts, and
+  nothing remounts without a fresh probe.
+
+*Not changed:* the `rc/noopauth` liveness check, the watchdog, and the manual Restart rclone repair.
+
 ---
 
 ## ADR-021 · Restore Claude Code sessions that Windows Terminal lost

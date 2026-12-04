@@ -1,4 +1,5 @@
 using Bosun.Configuration;
+using Bosun.Health;
 using Bosun.Supervisor;
 using Bosun.Tests.Configuration.Fakes;
 using Bosun.Tests.SessionMonitor.Fakes;
@@ -25,6 +26,15 @@ internal sealed class SupervisorHarness
     /// <summary>Reports <c>Network</c> for every drive unless a test says otherwise (bs-dtk).</summary>
     public FakeDriveTypeReader DriveTypes { get; } = new();
 
+    /// <summary>The rclone restarts the supervisor asked for (bs-7nc); no process is ever started.</summary>
+    public FakeRcloneRestarter Restarter { get; } = new();
+
+    /// <summary>False models "rclone is not managed by this process": the supervisor is handed no restarter.</summary>
+    public bool RestarterAvailable { get; set; } = true;
+
+    /// <summary>The real health model on the fake clock, so a test reads the issue a user would see.</summary>
+    public AppHealthService Health { get; }
+
     public MountSupervisor Supervisor { get; }
 
     /// <summary>Records every log call the supervisor makes (bs-x57: tests assert on severity).</summary>
@@ -34,7 +44,8 @@ internal sealed class SupervisorHarness
     {
         Time = new FakeTimeProvider(start);
         var configStore = new FakeHostConfigStore(config);
-        Supervisor = new MountSupervisor(configStore, Rclone, Probe, DriveTypes, Time, Log);
+        Health = new AppHealthService(Time, new AppHealthOptions { StartupGracePeriod = TimeSpan.Zero });
+        Supervisor = new MountSupervisor(configStore, Rclone, Probe, DriveTypes, Time, Log, () => RestarterAvailable ? Restarter : null, Health);
     }
 
     /// <summary>Enqueues <paramref name="operation"/>, drains the channel until the resulting work
@@ -57,6 +68,10 @@ internal sealed class SupervisorHarness
         Time.Advance(delta);
         await Supervisor.DrainAsync();
     }
+
+    /// <summary>The stuck-drain issue (bs-7nc), or null when none is showing.</summary>
+    public HealthIssue? StuckDrainIssue =>
+        Health.Current.Issues.SingleOrDefault(i => i.Code == HealthIssueCodes.MountDrainStuck);
 
     public HostMountSnapshot Snapshot(string hostKey) =>
         Supervisor.GetSnapshot().Single(h => h.HostKey == hostKey);
