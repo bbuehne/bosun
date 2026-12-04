@@ -243,11 +243,13 @@ public sealed class UnknownConfigKeyFinderTests
     }
 
     [Fact]
-    public void TextThatIsNotToml_HasNone_RatherThanThrowing()
+    public void TextThatIsNotToml_FailsClosed_RatherThanThrowingOrReportingNone()
     {
-        // ConfigParser has already rejected this by the time the store asks; the finder must not add a
-        // second, different exception.
-        Assert.Empty(Find("this is = [not toml"));
+        // ConfigParser has already rejected this by the time the store asks, so the finder must not add a
+        // second, different exception. It must not answer "none" either: that would let a save go ahead.
+        var found = Assert.Single(Find("this is = [not toml"));
+        Assert.Equal(0, found.Line);
+        Assert.StartsWith("(could not check hosts.toml for unknown keys", found.Path, StringComparison.Ordinal);
     }
 
     [Fact]

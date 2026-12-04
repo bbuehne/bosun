@@ -21,7 +21,8 @@ namespace Bosun.Configuration;
 /// <b>Line numbers</b> come from Tomlyn's syntax tree (<see cref="SyntaxParser"/>), which the deserializer
 /// does not expose. The text is parsed a second time for this; the file is tiny and loads are rare. The
 /// finder is a pure function of the text. It assumes <see cref="ConfigParser"/> has already accepted the
-/// text and returns nothing for text that does not parse.
+/// text. For text that does not parse it returns a single "could not check" entry (line 0) rather than
+/// nothing, so it fails closed like a check that throws.
 /// </para>
 /// <para>
 /// <b>What is reported.</b> A path is walked from the root against the schema, one segment at a time, and
@@ -44,7 +45,11 @@ internal static class UnknownConfigKeyFinder
         var document = SyntaxParser.Parse(tomlText, sourceName, validate: false);
         if (document.HasErrors)
         {
-            return [];
+            // The store only asks after ConfigParser accepted the text, so this should not happen. If it
+            // does, fail closed like a throwing check (HostConfigStore.FindUnknownKeys): an empty answer
+            // would let a host-editor save delete keys nobody looked at.
+            return [new UnknownConfigKey(
+                "(could not check hosts.toml for unknown keys: the TOML syntax parser reported errors)", 0)];
         }
 
         var found = new List<UnknownConfigKey>();
