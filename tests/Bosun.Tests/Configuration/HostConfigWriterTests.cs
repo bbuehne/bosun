@@ -476,6 +476,284 @@ public sealed class HostConfigWriterTests : IDisposable
         Assert.Equal(2, harness.Store.Current.Hosts.Count);
     }
 
+    // -- bs-kj5: never write over a file whose last reload failed ---------------------------------
+
+    /// <summary>One broken rule (cache mode below the I6 minimum) in an otherwise valid file.</summary>
+    private static readonly string HandEditedInvalid =
+        ValidTwoHostToml.Replace("vfs_cache_mode       = \"writes\"", "vfs_cache_mode       = \"off\"", StringComparison.Ordinal);
+
+    private const string HandEditedMalformed = "[hosts.nas\nthis is = [not toml";
+
+    /// <summary>The user hand-edits hosts.toml: the bytes land on disk (what the writer would
+    /// overwrite) and the store, told by its watcher, tries and fails to reload them.</summary>
+    private static void HandEdit(Harness harness, string content)
+    {
+        File.WriteAllText(harness.ConfigPath, content);
+        harness.Reader.Content = content;
+        harness.Watcher.RaiseChanged();
+        harness.Time.Advance(harness.Options.DebounceDelay);
+    }
+
+    private static string[] FilesIn(string directory) => Directory.GetFiles(directory).Order().ToArray();
+
+    [Fact]
+    public async Task SaveHostAsync_AfterAFailedReload_RefusesAndLeavesTheHandEditByteForByte()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        HandEdit(harness, HandEditedInvalid);
+        var before = File.ReadAllBytes(harness.ConfigPath);
+        var filesBefore = FilesIn(_tempDirectory);
+
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+
+        Assert.False(result.Succeeded);
+        Assert.Empty(result.ValidationErrors);
+        Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
+        // No .bak, no temp file: nothing was written at all.
+        Assert.Equal(filesBefore, FilesIn(_tempDirectory));
+        Assert.False(harness.Store.Current.Hosts.ContainsKey("new-host"));
+        Assert.Empty(harness.WriterTime.Delays);
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_AfterAFailedReload_TheMessageNamesTheFileEveryErrorAndWhatToDo()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        ConfigReloadFailedEventArgs? failure = null;
+        harness.Store.ConfigReloadFailed += (_, e) => failure = e;
+        HandEdit(harness, HandEditedInvalid);
+        Assert.NotNull(failure);
+
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+
+        var message = Assert.IsType<string>(result.Error);
+        Assert.StartsWith("Nothing was saved. ", message, StringComparison.Ordinal);
+        Assert.Contains(harness.ConfigPath, message, StringComparison.Ordinal);
+        Assert.Contains("errors from its last edit", message, StringComparison.Ordinal);
+        Assert.Contains("Fix the file, then save again.", message, StringComparison.Ordinal);
+        Assert.NotEmpty(failure!.Errors);
+        foreach (var error in failure.Errors)
+        {
+            Assert.Contains(error, message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_AfterAFailedReloadOfMalformedToml_AlsoRefuses()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        HandEdit(harness, HandEditedMalformed);
+        var before = File.ReadAllBytes(harness.ConfigPath);
+
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Nothing was saved.", result.Error, StringComparison.Ordinal);
+        Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
+    }
+
+    [Fact]
+    public async Task DeleteHostAsync_AfterAFailedReload_RefusesAndLeavesTheHandEditByteForByte()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        HandEdit(harness, HandEditedInvalid);
+        var before = File.ReadAllBytes(harness.ConfigPath);
+        var filesBefore = FilesIn(_tempDirectory);
+
+        var result = await harness.Writer.DeleteHostAsync("jump");
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Nothing was saved.", result.Error, StringComparison.Ordinal);
+        Assert.Contains("Fix the file, then save again.", result.Error, StringComparison.Ordinal);
+        Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
+        Assert.Equal(filesBefore, FilesIn(_tempDirectory));
+        Assert.True(harness.Store.Current.Hosts.ContainsKey("jump"));
+    }
+
+    [Fact]
+    public async Task AfterAFailedReload_ARefusalComesBeforeTheHostIsNotConfiguredCheck()
+    {
+        // The refusal is about the FILE, so it must not be masked by an answer about the (stale) model.
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        HandEdit(harness, HandEditedInvalid);
+
+        var result = await harness.Writer.DeleteHostAsync("no-such-host");
+
+        Assert.Contains("Nothing was saved.", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AFurtherFailedEditKeepsRefusing_WithTheNewErrors()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        HandEdit(harness, HandEditedInvalid);
+        ConfigReloadFailedEventArgs? latest = null;
+        harness.Store.ConfigReloadFailed += (_, e) => latest = e;
+        HandEdit(harness, HandEditedMalformed);
+
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+
+        Assert.False(result.Succeeded);
+        Assert.NotNull(latest);
+        Assert.Equal(ConfigReloadFailureReason.ParseFailed, latest!.Reason);
+        foreach (var error in latest.Errors)
+        {
+            Assert.Contains(error, result.Error, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task SavesWorkAgain_OnceALaterReloadSucceeds()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        HandEdit(harness, HandEditedInvalid);
+        Assert.False((await harness.Writer.SaveHostAsync(ValidNewHost())).Succeeded);
+
+        // The user fixes the file.
+        HandEdit(harness, ValidTwoHostToml);
+
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+
+        AssertSucceeded(result);
+        var written = ConfigParser.Parse(File.ReadAllText(harness.ConfigPath), "written");
+        Assert.True(written.Hosts.ContainsKey("new-host"));
+        Assert.True(written.Hosts.ContainsKey("nas"));
+        Assert.True(written.Hosts.ContainsKey("jump"));
+    }
+
+    [Fact]
+    public async Task DeletesWorkAgain_OnceALaterReloadSucceeds()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        HandEdit(harness, HandEditedInvalid);
+        HandEdit(harness, ValidTwoHostToml);
+
+        var result = await harness.Writer.DeleteHostAsync("jump");
+
+        AssertSucceeded(result);
+        Assert.DoesNotContain("jump", ConfigParser.Parse(File.ReadAllText(harness.ConfigPath), "written").Hosts.Keys);
+    }
+
+    [Fact]
+    public async Task AReloadThatRecoversToDifferentContent_IsWhatTheNextSaveBuildsFrom()
+    {
+        // After recovery the model is the user's fixed file, not the one from before the mistake.
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        HandEdit(harness, HandEditedInvalid);
+        var fixedByHand = ValidTwoHostToml.Replace("Jump", "Jump (renamed by hand)", StringComparison.Ordinal);
+        HandEdit(harness, fixedByHand);
+
+        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost()));
+
+        var written = ConfigParser.Parse(File.ReadAllText(harness.ConfigPath), "written");
+        Assert.Equal("Jump (renamed by hand)", written.Hosts["jump"].DisplayName);
+    }
+
+    /// <summary>
+    /// The race the issue's "stale good state" worry is about: a hand edit has been saved but the
+    /// store's debounce timer has not fired, so <c>Current</c> still describes the file from before the
+    /// edit and no failure is recorded yet. A save arriving in that gap must not be built from the
+    /// stale model. It waits for the reload's outcome, and then refuses (this one is invalid).
+    /// </summary>
+    [Fact]
+    public async Task SaveHostAsync_WhileAHandEditIsStillBeingReloaded_WaitsForTheOutcomeThenRefuses()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        File.WriteAllText(harness.ConfigPath, HandEditedInvalid);
+        harness.Reader.Content = HandEditedInvalid;
+        harness.Watcher.RaiseChanged(); // notification seen; the debounce timer has not fired
+        var before = File.ReadAllBytes(harness.ConfigPath);
+
+        var save = harness.Writer.SaveHostAsync(ValidNewHost());
+
+        Assert.False(save.IsCompleted, "the save must wait for the reload's outcome, not run on the stale model");
+        Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
+
+        harness.Time.Advance(harness.Options.DebounceDelay);
+        var result = await save.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Nothing was saved.", result.Error, StringComparison.Ordinal);
+        Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_WhileAHandEditIsStillBeingReloaded_AndItTurnsOutValid_BuildsFromTheHandEdit()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        var validHandEdit = ValidTwoHostToml.Replace("Jump", "Jump (hand edit)", StringComparison.Ordinal);
+        File.WriteAllText(harness.ConfigPath, validHandEdit);
+        harness.Reader.Content = validHandEdit;
+        harness.Watcher.RaiseChanged();
+
+        var save = harness.Writer.SaveHostAsync(ValidNewHost());
+        Assert.False(save.IsCompleted);
+
+        harness.Time.Advance(harness.Options.DebounceDelay);
+        AssertSucceeded(await save.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        // The hand edit survived: the save was built from it, not from the model before it.
+        var written = ConfigParser.Parse(File.ReadAllText(harness.ConfigPath), "written");
+        Assert.Equal("Jump (hand edit)", written.Hosts["jump"].DisplayName);
+        Assert.True(written.Hosts.ContainsKey("new-host"));
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_WhileTheReloadIsBetweenReadRetries_WaitsForTheRetries()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        File.WriteAllText(harness.ConfigPath, HandEditedInvalid);
+        harness.Reader.EnqueueResult(string.Empty); // an editor's truncate-then-write, seen mid-save
+        harness.Reader.Content = HandEditedInvalid;
+        harness.Watcher.RaiseChanged();
+        harness.Time.Advance(harness.Options.DebounceDelay);
+
+        var save = harness.Writer.SaveHostAsync(ValidNewHost());
+        Assert.False(save.IsCompleted, "the empty read is not an outcome; the retry is still to come");
+
+        harness.Time.Advance(harness.Options.ReadRetryDelay);
+        var result = await save.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("Nothing was saved.", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_RightAfterBosunsOwnWrite_WaitsOutTheWatchersEchoThenSucceeds()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost("first", "P:")));
+
+        // The watcher reports Bosun's own write; the store reads back exactly what it adopted.
+        harness.Reader.Content = File.ReadAllText(harness.ConfigPath);
+        harness.Watcher.RaiseChanged();
+
+        var second = harness.Writer.SaveHostAsync(ValidNewHost("second", "Q:") with { DisplayName = "Second Host" });
+        Assert.False(second.IsCompleted);
+
+        harness.Time.Advance(harness.Options.DebounceDelay);
+        AssertSucceeded(await second.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        var written = ConfigParser.Parse(File.ReadAllText(harness.ConfigPath), "written");
+        Assert.True(written.Hosts.ContainsKey("first"));
+        Assert.True(written.Hosts.ContainsKey("second"));
+    }
+
+    [Fact]
+    public async Task ADisposedStoreDoesNotLeaveASaveWaiting()
+    {
+        var harness = Harness.WithTwoHosts(_tempDirectory);
+        harness.Watcher.RaiseChanged(); // a reload that will now never run
+
+        var save = harness.Writer.SaveHostAsync(ValidNewHost());
+        Assert.False(save.IsCompleted);
+
+        harness.Dispose();
+
+        // Released rather than hung. (Whether it then writes is not this test's business.)
+        await save.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     private sealed class Harness : IDisposable
     {
         public required HostConfigStore Store { get; init; }

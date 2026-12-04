@@ -696,6 +696,65 @@ public sealed class StartupOrchestratorTests
         Assert.Contains(harness.Health.Current.Issues, i => i.Code == HealthIssueCodes.StartupConfigInvalid);
     }
 
+    // bs-kj5: wiring only -- ConfigReloadHealthReporterTests covers what is reported and when. This proves the
+    // orchestrator actually creates the subscriber against the real store (real watcher, real debounce, a
+    // temp file) and that stopping it unsubscribes. Event-driven waits, no sleeps.
+    [Fact]
+    public async Task AHandEditThatFailsToReload_ShowsInHealthUntilALaterEditLoads_AndStopUnsubscribes()
+    {
+        var host = HostBlock("nas", MountMode.None);
+        await using var harness = new Harness(initialConfigContent: ValidConfig(hostBlocks: [host]), withHealth: true);
+        await harness.StartAsync();
+        Assert.DoesNotContain(harness.Health.Current.Issues, i => i.Code == HealthIssueCodes.ConfigReloadFailed);
+
+        var shown = WaitForHealthAsync(harness, h => h.Issues.Any(i => i.Code == HealthIssueCodes.ConfigReloadFailed));
+        File.WriteAllText(harness.ConfigPath, "this is not valid toml [[[");
+        await shown;
+
+        var issue = harness.Health.Current.Issues.Single(i => i.Code == HealthIssueCodes.ConfigReloadFailed);
+        Assert.Equal(HealthLevel.Degraded, issue.Severity);
+
+        var cleared = WaitForHealthAsync(harness, h => h.Issues.All(i => i.Code != HealthIssueCodes.ConfigReloadFailed));
+        File.WriteAllText(harness.ConfigPath, ValidConfig(hostBlocks: [host]));
+        await cleared;
+
+        await harness.StopAsync();
+
+        // Unsubscribed: a failure after StopAsync no longer reaches the health model. (The store itself
+        // keeps its own watcher, so the event is still raised -- observe that, then check health stayed Ok.)
+        var store = harness.Services.GetRequiredService<IHostConfigStore>();
+        var raised = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.ConfigReloadFailed += (_, _) => raised.TrySetResult();
+        File.WriteAllText(harness.ConfigPath, "this is not valid toml [[[");
+        await raised.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.DoesNotContain(harness.Health.Current.Issues, i => i.Code == HealthIssueCodes.ConfigReloadFailed);
+    }
+
+    private static async Task WaitForHealthAsync(Harness harness, Func<AppHealth, bool> condition)
+    {
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnChanged(object? sender, AppHealthChangedEventArgs e)
+        {
+            if (condition(e.Health))
+            {
+                reached.TrySetResult();
+            }
+        }
+
+        harness.Health.Changed += OnChanged;
+        try
+        {
+            if (!condition(harness.Health.Current))
+            {
+                await reached.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            }
+        }
+        finally
+        {
+            harness.Health.Changed -= OnChanged;
+        }
+    }
+
     [Fact]
     public async Task Health_HealthyStartup_IsOkAndNotStarting()
     {

@@ -48,7 +48,8 @@ public sealed record HostConfigWriteResult
     public IReadOnlyList<ConfigValidationError> ValidationErrors { get; init; } = [];
 
     /// <summary>Set when the write failed for a non-validation reason (I/O, permissions, a host
-    /// that must be unmounted first). Human-readable and safe to show in the UI.</summary>
+    /// that must be unmounted first, or a <c>hosts.toml</c> that failed its last reload and must not be
+    /// overwritten -- bs-kj5). Human-readable and safe to show in the UI.</summary>
     public string? Error { get; init; }
 
     public static HostConfigWriteResult Ok() => new() { Succeeded = true };

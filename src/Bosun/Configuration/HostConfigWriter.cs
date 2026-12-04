@@ -36,6 +36,23 @@ namespace Bosun.Configuration;
 /// view-model) -- see the delivery report for why the alternative (this writer polling or querying
 /// supervisor state itself) was rejected.
 /// </para>
+/// <para>
+/// <b>Refusing to write over a file that failed its last reload (bs-kj5).</b> Every write here is
+/// built from <see cref="HostConfigStore.Current"/>, which after a failed reload is the previous
+/// GOOD config -- not what the file says. A host-editor save would rewrite the whole file from that
+/// older model and the user's hand edit, mistake and all, would be gone with no backup. So while the
+/// file on disk failed its most recent reload, <see cref="SaveHostAsync"/> and
+/// <see cref="DeleteHostAsync"/> write nothing (no file, no <c>.bak</c>) and return
+/// <see cref="HostConfigWriteResult.Failed"/> naming the errors; the host editor already shows
+/// <see cref="HostConfigWriteResult.Error"/>. Once a later reload succeeds -- the user fixed the file,
+/// or the store adopted a write of its own -- writes work again. The check goes through
+/// <see cref="HostConfigStore.WaitForSettledReloadFailureAsync"/>, which first waits for any change
+/// notification whose reload has not finished, so a hand edit saved a moment ago is judged before it
+/// can be overwritten rather than missed because <see cref="HostConfigStore.Current"/> is momentarily
+/// stale. This applies to every <see cref="ConfigReloadFailureReason"/>, including
+/// <see cref="ConfigReloadFailureReason.ReadFailed"/> (a file that stayed empty or locked): the
+/// store cannot tell the writer the file is safe to replace, and the user can resolve it the same way.
+/// </para>
 /// </remarks>
 public sealed class HostConfigWriter : IHostConfigWriter
 {
@@ -86,9 +103,14 @@ public sealed class HostConfigWriter : IHostConfigWriter
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    public Task<HostConfigWriteResult> SaveHostAsync(HostConfig host, CancellationToken cancellationToken = default)
+    public async Task<HostConfigWriteResult> SaveHostAsync(HostConfig host, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(host);
+
+        if (await RefuseIfLastReloadFailedAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
+        {
+            return refusal;
+        }
 
         var current = _store.Current;
         var hosts = new Dictionary<string, HostConfig>(current.Hosts, StringComparer.Ordinal)
@@ -97,7 +119,7 @@ public sealed class HostConfigWriter : IHostConfigWriter
         };
         var candidate = current with { Hosts = hosts };
 
-        return WriteAsync(candidate, cancellationToken);
+        return await WriteAsync(candidate, cancellationToken).ConfigureAwait(false);
     }
 
     /// <remarks>
@@ -106,21 +128,55 @@ public sealed class HostConfigWriter : IHostConfigWriter
     /// <c>IMountSupervisor</c> -- it removes the host from the candidate config, validates, and
     /// writes, exactly like <see cref="SaveHostAsync"/> does for an add/edit.
     /// </remarks>
-    public Task<HostConfigWriteResult> DeleteHostAsync(string hostKey, CancellationToken cancellationToken = default)
+    public async Task<HostConfigWriteResult> DeleteHostAsync(string hostKey, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(hostKey);
+
+        if (await RefuseIfLastReloadFailedAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
+        {
+            return refusal;
+        }
 
         var current = _store.Current;
         if (!current.Hosts.ContainsKey(hostKey))
         {
-            return Task.FromResult(HostConfigWriteResult.Failed($"host '{hostKey}' is not configured"));
+            return HostConfigWriteResult.Failed($"host '{hostKey}' is not configured");
         }
 
         var hosts = new Dictionary<string, HostConfig>(current.Hosts, StringComparer.Ordinal);
         hosts.Remove(hostKey);
         var candidate = current with { Hosts = hosts };
 
-        return WriteAsync(candidate, cancellationToken);
+        return await WriteAsync(candidate, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Returns the refusal to hand back when the file on disk failed its last reload, or
+    /// <see langword="null"/> when it is safe to build a write from <see cref="HostConfigStore.Current"/>
+    /// (bs-kj5; see the class remarks). Writes nothing and creates no backup.
+    /// </summary>
+    private async Task<HostConfigWriteResult?> RefuseIfLastReloadFailedAsync(CancellationToken cancellationToken)
+    {
+        var failure = await _store.WaitForSettledReloadFailureAsync(cancellationToken).ConfigureAwait(false);
+        if (failure is null)
+        {
+            return null;
+        }
+
+        return HostConfigWriteResult.Failed(DescribeRefusal(_path, failure));
+    }
+
+    /// <summary>The text the host editor shows when a save or delete is refused because the file has
+    /// errors from its last edit. Names the file and every error, says nothing was written, and says
+    /// what to do next.</summary>
+    internal static string DescribeRefusal(string path, ConfigReloadFailedEventArgs failure)
+    {
+        var errors = failure.Errors.Count == 0
+            ? string.Empty
+            : $" Errors: {string.Join("; ", failure.Errors)}.";
+
+        return $"Nothing was saved. '{path}' has errors from its last edit, and saving now would overwrite " +
+               $"that edit.{errors} Fix the file, then save again.";
     }
 
     private async Task<HostConfigWriteResult> WriteAsync(BosunConfig candidate, CancellationToken cancellationToken)
