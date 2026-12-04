@@ -140,6 +140,35 @@ Mark such a test with `[Trait(TestCategories.Category, TestCategories.Integratio
 > `--filter "Category=Integration"` yields `(Category!=Integration)&(Category=Integration)` and
 > silently matches nothing — it looks like a clean run. Use `--settings` as shown above.
 
+## Releasing
+
+A release is a `v*` tag on a commit that is already on `main`. Pushing the tag runs
+`.github/workflows/release.yml`, which, in order:
+
+1. refuses the run unless it is on a tag and the tagged commit is an ancestor of `origin/main`;
+2. restores in locked mode, builds, and runs the **full** test suite (a failure stops the release
+   before anything is uploaded);
+3. publishes `Bosun.exe` (the publish shape lives in `src/Bosun/Bosun.csproj`);
+4. attaches `Bosun.exe` and `Bosun.exe.sha256` to the GitHub release. Check a download with
+   `sha256sum --check Bosun.exe.sha256`, or compare `(Get-FileHash Bosun.exe).Hash` with the file.
+
+To re-run a release for an existing tag, use *Run workflow* and pick the **tag**, not a branch.
+
+### Locked restore and `packages.lock.json`
+
+Each project commits a `packages.lock.json`, and CI and the release restore with
+`dotnet restore --locked-mode`, so the packages that were tested are the packages that ship.
+Upgrading, adding, or removing a `PackageReference` therefore needs the lock files regenerated
+and committed with the change:
+
+```powershell
+dotnet restore --force-evaluate
+```
+
+Without it, `--locked-mode` fails with a lock file mismatch (`NU1004`, "the packages lock file is inconsistent with the project dependencies"). That failure
+is the check working, not a CI fault. A plain `dotnet restore` on your machine does not enforce
+the lock file, so a stale one only shows up in CI.
+
 ## Manual test protocol
 
 These cannot be automated and must be run by hand before any release. They are
