@@ -391,6 +391,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         /// record and all, and a host later added under the same key gets a fresh one.</para></summary>
         public bool RemountAfterResume;
 
+        /// <summary>bs-7nc: <see cref="TryBeginMountAsync"/> refused to mount this host because another host
+        /// was still <see cref="MountState.Draining"/> at its drive letter. The host stays
+        /// <see cref="MountState.Ready"/>; the drain's completion (<see cref="ReleaseMountsHeldForLetter"/>)
+        /// retries a persistent one. Cleared when a mount attempt gets past the guard.</summary>
+        public bool MountHeldForDrainingLetter;
+
         /// <summary>ADR-022's second amendment (2026-11-01, bs-ane): the instant at which a WAITING
         /// <see cref="RemountAfterResume"/> record expires and is dropped
         /// (<see cref="RemountRecordWaitLimit"/> after the latest resume). Null while the system is
@@ -620,6 +626,15 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             if (!mountingAvailability.IsAvailable)
             {
                 throw new MountingUnavailableException(hostKey, mountingAvailability.Cause!.Value, mountingAvailability.Reason!);
+            }
+
+            // bs-7nc: another host is still unmounting this host's drive letter. Refused loudly, as ADR-014
+            // rule 8 requires of a click, and before UserParked is touched (the user did not get the mount).
+            // TryBeginMountAsync holds the same line for every route that does not come through here.
+            if (DrainingAtSameLetter(host) is { } letterHolder)
+            {
+                throw new MountRequestRefusedException(
+                    hostKey, $"{host.Config.Mount.Drive} is still being unmounted for '{letterHolder.Key}'; try again in a moment");
             }
 
             // An explicit mount request is exactly the "explicit user remount" that un-parks a host
@@ -2119,6 +2134,48 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     // Ready -> Mounting -> Mounted | Draining (Invariant I1)
     // ------------------------------------------------------------------------------------------
 
+    /// <summary>bs-7nc: another host that is <see cref="MountState.Draining"/> at <paramref name="host"/>'s
+    /// drive letter, or null. The letter a drain holds is its live mount's, which is its
+    /// <c>Config</c>: a <c>PendingConfig</c> is the letter it is about to take, not one it holds.</summary>
+    private HostRuntime? DrainingAtSameLetter(HostRuntime host)
+    {
+        var drive = host.Config.Mount.Drive;
+        if (drive is null)
+        {
+            return null;
+        }
+
+        return hosts.Values.FirstOrDefault(other =>
+            !ReferenceEquals(other, host)
+            && other.State == MountState.Draining
+            && string.Equals(other.Config.Mount.Drive, drive, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>bs-7nc: a drain at <paramref name="freedDrive"/> has completed. Every host that was refused a
+    /// mount at that letter (<see cref="HostRuntime.MountHeldForDrainingLetter"/>) gets its attempt back, as
+    /// a persistent, un-parked host would on becoming Ready; an on-demand one waits for the user's next
+    /// click. The attempt is queued, not run here, and goes through <see cref="TryBeginMountAsync"/> again
+    /// (state, suspend and availability gates, then the deep probe), so nothing is mounted unprobed (I1).</summary>
+    private void ReleaseMountsHeldForLetter(string? freedDrive)
+    {
+        if (freedDrive is null)
+        {
+            return;
+        }
+
+        foreach (var held in hosts.Values
+            .Where(h => h.MountHeldForDrainingLetter
+                && string.Equals(h.Config.Mount.Drive, freedDrive, StringComparison.OrdinalIgnoreCase))
+            .ToList())
+        {
+            held.MountHeldForDrainingLetter = false;
+            if (held.AdministrativelyEnabled && held.Config.Mount.Mode == MountMode.Persistent && !held.UserParked)
+            {
+                Enqueue(ct2 => TryBeginMountAsync(held, $"drive {freedDrive} is free: drain of its previous mount completed", ct2));
+            }
+        }
+    }
+
     private async Task TryBeginMountAsync(HostRuntime host, string trigger, CancellationToken ct)
     {
         if (host.State != MountState.Ready)
@@ -2168,6 +2225,23 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 host.Key, mountingAvailability.Reason);
             return;
         }
+
+        // bs-7nc: the drive letter is still held by another host's drain. A drain retries its unmount by
+        // letter alone and verification (IsListed) ignores the fs, so a mount made now at that letter could
+        // be unmounted by the other host's next retry -- or be mistaken for the old mount and confirm its
+        // drain. The host stays Ready, which is a guard and not a transition: nothing here reaches Mounting
+        // except from Ready, and this only refuses. The drain's completion retries it.
+        if (DrainingAtSameLetter(host) is { } holder)
+        {
+            host.MountHeldForDrainingLetter = true;
+            logger.LogInformation(
+                "Not mounting {HostKey} ({Trigger}): {Drive} is still being unmounted for {Holder}; staying {State} -- " +
+                "a persistent host is mounted once that drain completes",
+                host.Key, trigger, host.Config.Mount.Drive, holder.Key, host.State);
+            return;
+        }
+
+        host.MountHeldForDrainingLetter = false;
 
         // ADR-022: the remount record is spent by the mount attempt itself, however it ends. A
         // remount whose own deep probe or mount/mount fails while mounting IS available is not
@@ -3530,6 +3604,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// </summary>
     private Task CompleteDrainAsync(HostRuntime host, CancellationToken ct)
     {
+        // bs-7nc: the letter this drain held, read before PendingConfig below can replace Config.
+        var freedDrive = host.Config.Mount.Drive;
+
         host.ProbeTimer?.Dispose();
         host.ProbeTimer = null;
         host.ConsecutiveMountedFailures = 0;
@@ -3564,6 +3641,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // bs-7nc: the drive is confirmed gone, so it leaves the stuck-drain issue (and the issue goes if it
         // was the last). After the SetState above, so the host no longer counts as Draining.
         RefreshStuckDrainIssue();
+
+        // bs-7nc: another host may have been refused this letter while the drain ran.
+        ReleaseMountsHeldForLetter(freedDrive);
 
         // bs-7ck: a mount-affecting config change queued a newer definition while this host was
         // still Mounting/Mounted/Draining -- applied now, the moment the drain is confirmed, so

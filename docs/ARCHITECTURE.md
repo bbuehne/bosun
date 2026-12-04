@@ -400,6 +400,15 @@ right before building any UI.
 
 1. `Mounting` is reachable **only** from `Ready`. There is no path from
    `Unreachable` or `Probing` directly to `Mounting`. (Invariant I1.)
+
+   Entering `Mounting` also requires that **no other host is `Draining` at the same drive
+   letter** (`bs-7nc`). A drain retries its unmount by letter alone and checks
+   `mount/listmounts` by letter alone, so a new mount at that letter could be unmounted by
+   the other host's next retry, or be taken for the old mount. A host that is refused
+   stays `Ready` (a guard, not a transition); a persistent one is retried when that drain
+   completes, and an on-demand mount request is refused with the reason. The configuration
+   validator already forbids two hosts sharing a letter; this closes the window while an
+   edit moves one host's letter to another's and the first drain has not finished.
 2. Entering `Mounting` triggers a deep probe (`operations/list` on the mount's
    own fs string, §3 `IProbe`). Deep probe failure routes to `Draining`, not to
    `Mounted`.
