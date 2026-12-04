@@ -25,10 +25,8 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      # Locked mode (bs-qga): restore fails if a package would resolve differently from the
-      # committed packages.lock.json files, so CI tests exactly the dependency set that ships.
       - name: Restore
-        run: dotnet restore --locked-mode
+        run: dotnet restore
 
       - name: Build
         run: dotnet build --no-restore -c Release

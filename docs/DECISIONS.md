@@ -67,22 +67,19 @@ before anyone checked it against the machine the code was being built on — the
 class of error worth a note is an unverified premise that propagates, not the
 premise itself.
 
-**Amendment (2026-12-03, `bs-qga`): locked restore, so the tested build is the shipped build.**
-Reason 3 above promised a single-file publish; it said nothing about what goes into it. NuGet
-restore resolves floating and transitive versions at restore time, so the `Bosun.exe` a tag
-produced could contain packages that the tested commit's CI run never saw. Decision: every project
-sets `RestorePackagesWithLockFile` (in `Directory.Build.props`), commits its `packages.lock.json`,
-and both `build.yml` and `release.yml` restore with `--locked-mode`. A restore that would resolve
-differently from the lock file fails instead of drifting. This adds no package and no dependency.
+**Amendment (2026-12-03, `bs-qga`): the release tests what it ships; no locked restore.**
+The release workflow now builds and runs the full test suite before it publishes, refuses a commit
+that is not an ancestor of `origin/main`, attaches a SHA-256 for `Bosun.exe`, and pins every
+third-party action by commit SHA. These are workflow hardening and do not change the publish shape.
 
-The release workflow also tests before it publishes, refuses a commit that is not an ancestor of
-`origin/main`, attaches a SHA-256 for `Bosun.exe`, and pins every third-party action by commit
-SHA. Those are workflow hardening, recorded in `bs-qga`, and do not change the publish shape.
-
-Cost: changing a `PackageReference` now needs the lock files regenerated and committed in the same
-change (`docs/OPERATIONS.md`, *Releasing*). Forgetting makes `dotnet restore --locked-mode` fail in
-CI, which is the intended signal. Verified with `Bosun.csproj`'s fixed `win-x64` runtime identifier:
-a locked restore, a build, the tests, and `dotnet publish` all succeed from a clean `obj`.
+Locked restore (`packages.lock.json` with `--locked-mode`) was approved and then dropped. Bosun
+publishes self-contained, so the SDK adds `Microsoft.NET.ILLink.Tasks` implicitly at its own runtime
+version. The lock file therefore pinned the SDK: it recorded 10.0.10 from a local SDK 10.0.302,
+while CI's `10.0.x` installs the newest SDK (10.0.404, runtime 10.0.15 at the time), so a locked
+restore would fail now and again on every SDK patch. Pinning the SDK to fix that would also freeze
+the runtime embedded in `Bosun.exe`, including its security fixes, until someone bumped it. Direct
+package versions are already exact, so what was given up is modest: protection against transitive
+drift and a content-hash check of each package.
 
 ---
 
