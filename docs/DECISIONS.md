@@ -1761,7 +1761,8 @@ true, not a way around it.
 - *One restart per drain episode.* A restart serves every drain under way when it is requested, so two stuck
   hosts cost one. A drain still unconfirmed after it is **not** restarted again: it keeps its 5-second retries
   and its health issue, and a person acts.
-- *And one per 10 minutes, for the whole supervisor* (`StuckDrainRestartMinInterval`). A restart drops every
+- *And one per 10 minutes, for the whole supervisor* (`StuckDrainRestartMinInterval`). Only automatic restarts
+  count: a manual Restart rclone neither starts the ten minutes nor is held back by them. A restart drops every
   mount, so an rcd that wedges again right after one must not be restarted in a loop. A drain held back by
   this keeps its issue and its retries, and gets its restart when the limit lapses if it is still stuck.
 - *The health issue* is `mount.drain-stuck`, **Degraded**: Bosun still runs and the other hosts are still

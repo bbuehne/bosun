@@ -3209,7 +3209,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// moment (they all get <see cref="HostRuntime.DrainRestartServed"/>), so two stuck hosts cost one
     /// restart. A drain that is still unconfirmed after its restart is not restarted again: it keeps its
     /// 5-second retries and its health issue, and a person acts. Separately, no second automatic restart is
-    /// requested within <see cref="StuckDrainRestartMinInterval"/> of the last, by anyone.
+    /// requested within <see cref="StuckDrainRestartMinInterval"/> of the last AUTOMATIC one. Only restarts this
+    /// method requests are counted: the Repair menu's manual Restart rclone does not start the ten minutes
+    /// and is not held back by them.
     /// </para>
     /// <para>
     /// <b>Not while a suspend is pending or in force</b> (<see cref="MountingSuspended"/>, I8): the
