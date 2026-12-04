@@ -461,7 +461,9 @@ public sealed class HostValueRulesIndependentTests
         ["ampersand"] = @"D:\keys\R&D\id_ed25519",
         ["caret"] = @"D:\keys\^top\id_ed25519",
         ["single-quote"] = @"D:\keys\it's\id_ed25519",
-        ["unc"] = @"\\fileserver\keys\id_ed25519",
+        // A UNC key path used to be listed here. bs-1jg (maintainer decision 2026-12-03) now rejects
+        // UNC paths under their own rule, identity-file-network-path; the tests for that are in
+        // ConfigValidatorBoundsTests. The character rule still has no quarrel with backslashes.
         ["forward-slashes"] = "C:/Users/someone/.ssh/id_ed25519",
     };
 
