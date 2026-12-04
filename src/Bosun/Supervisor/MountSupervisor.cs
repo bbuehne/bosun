@@ -2356,6 +2356,13 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             {
                 mountFailureReason = HostKeyFailure.Describe(mountHostKeyKind);
             }
+            else if (DriveLetterInUseFailure.IsInUse(ex.Message, drive))
+            {
+                // bs-7nc: the letter is taken by a USB disk, a subst or a net use drive. Say so, instead of
+                // showing rclone's text. Same edge, same counter, same ladder as any failed mount: only the
+                // reason differs, and the raw text stays in the log line above.
+                mountFailureReason = DriveLetterInUseFailure.Describe(drive);
+            }
 
             host.ConsecutiveMountFailures++;
             host.LastMountFailureReason = mountFailureReason;
