@@ -571,12 +571,10 @@ public sealed class AutomaticResumeSpecTests
     /// FINDING (bs-4gv independent tests): this fails against d381487. <c>OnPowerModeChanged</c> has
     /// no disposed check, so a late SystemEvents Suspend or Resume reaches subscribers after Dispose.
     /// <c>OnPowerBroadcast</c> has one. Low severity: <c>SystemEventSupervisorAdapter</c> normally
-    /// unsubscribes first, and the gap predates bs-4gv. Skipped rather than deleted so the
-    /// orchestrator decides; it must not be changed to expect the current behaviour.
+    /// unsubscribes first, and the gap predated bs-4gv. Fixed in bs-4gv: OnPowerModeChanged now
+    /// checks disposed first, like OnPowerBroadcast.
     /// </remarks>
-    [Fact(Skip = "FINDING bs-4gv: OnPowerModeChanged has no disposed check, so a SystemEvents raise " +
-        "already in flight when Dispose runs still reaches subscribers. Spec: nothing raised after Dispose. " +
-        "Escalated to the orchestrator; un-skip once decided.")]
+    [Fact]
     public void A_stale_systemevents_raise_after_dispose_raises_nothing()
     {
         var registrar = new StaleDeliveryRegistrar();

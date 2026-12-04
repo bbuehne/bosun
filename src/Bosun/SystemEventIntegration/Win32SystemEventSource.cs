@@ -237,6 +237,14 @@ public sealed class Win32SystemEventSource : ISystemEventSource
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
+        // SystemEvents raises from a copy of its handler list, so a raise already in flight when
+        // Dispose unsubscribes can still arrive here. Nothing is raised after Dispose (bs-4gv),
+        // matching OnPowerBroadcast.
+        if (disposed)
+        {
+            return;
+        }
+
         // PowerModeChanged also raises PowerModes.StatusChange (e.g. battery percentage, AC/DC
         // transitions) far more often than genuine suspend/resume -- only those two are meaningful
         // to this seam's contract.
