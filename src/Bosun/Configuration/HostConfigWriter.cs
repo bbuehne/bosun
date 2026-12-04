@@ -46,12 +46,20 @@ namespace Bosun.Configuration;
 /// <see cref="HostConfigWriteResult.Failed"/> naming the errors; the host editor already shows
 /// <see cref="HostConfigWriteResult.Error"/>. Once a later reload succeeds -- the user fixed the file,
 /// or the store adopted a write of its own -- writes work again. The check goes through
-/// <see cref="HostConfigStore.WaitForSettledReloadFailureAsync"/>, which first waits for any change
+/// <see cref="HostConfigStore.WaitForSettledStateAsync"/>, which first waits for any change
 /// notification whose reload has not finished, so a hand edit saved a moment ago is judged before it
 /// can be overwritten rather than missed because <see cref="HostConfigStore.Current"/> is momentarily
 /// stale. This applies to every <see cref="ConfigReloadFailureReason"/>, including
 /// <see cref="ConfigReloadFailureReason.ReadFailed"/> (a file that stayed empty or locked): the
 /// store cannot tell the writer the file is safe to replace, and the user can resolve it the same way.
+/// </para>
+/// <para>
+/// <b>Refusing to write over settings Bosun does not recognise (bs-0vp).</b> The writer regenerates the
+/// whole file from the model, so a table or key the model does not map (a misspelt key, a table from a
+/// newer Bosun) would be deleted by the next save. Such a file still loads -- unknown keys are a warning,
+/// not a config error -- but while the loaded file has any, <see cref="SaveHostAsync"/> and
+/// <see cref="DeleteHostAsync"/> refuse exactly as above: nothing is written, no <c>.bak</c>, and the
+/// message lists each with its line. The check shares the settled answer with the reload-failure check.
 /// </para>
 /// </remarks>
 public sealed class HostConfigWriter : IHostConfigWriter
@@ -107,7 +115,7 @@ public sealed class HostConfigWriter : IHostConfigWriter
     {
         ArgumentNullException.ThrowIfNull(host);
 
-        if (await RefuseIfLastReloadFailedAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
+        if (await RefuseIfFileCannotBeRewrittenAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
         {
             return refusal;
         }
@@ -132,7 +140,7 @@ public sealed class HostConfigWriter : IHostConfigWriter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(hostKey);
 
-        if (await RefuseIfLastReloadFailedAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
+        if (await RefuseIfFileCannotBeRewrittenAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
         {
             return refusal;
         }
@@ -151,20 +159,33 @@ public sealed class HostConfigWriter : IHostConfigWriter
     }
 
     /// <summary>
-    /// Returns the refusal to hand back when the file on disk failed its last reload, or
-    /// <see langword="null"/> when it is safe to build a write from <see cref="HostConfigStore.Current"/>
-    /// (bs-kj5; see the class remarks). Writes nothing and creates no backup.
+    /// Returns the refusal to hand back when a write built from <see cref="HostConfigStore.Current"/>
+    /// would lose something the file says, or <see langword="null"/> when it is safe (bs-kj5, bs-0vp; see
+    /// the class remarks). Writes nothing and creates no backup. A failed last reload is reported first:
+    /// the file is then not what <see cref="HostConfigStore.Current"/> was built from, so its unknown keys
+    /// are not the file's either.
     /// </summary>
-    private async Task<HostConfigWriteResult?> RefuseIfLastReloadFailedAsync(CancellationToken cancellationToken)
+    private async Task<HostConfigWriteResult?> RefuseIfFileCannotBeRewrittenAsync(CancellationToken cancellationToken)
     {
-        var failure = await _store.WaitForSettledReloadFailureAsync(cancellationToken).ConfigureAwait(false);
-        if (failure is null)
+        var state = await _store.WaitForSettledStateAsync(cancellationToken).ConfigureAwait(false);
+        if (state.Failure is not null)
         {
-            return null;
+            return HostConfigWriteResult.Failed(DescribeRefusal(_path, state.Failure));
         }
 
-        return HostConfigWriteResult.Failed(DescribeRefusal(_path, failure));
+        if (state.UnknownKeys.Count > 0)
+        {
+            return HostConfigWriteResult.Failed(DescribeUnknownKeysRefusal(_path, state.UnknownKeys));
+        }
+
+        return null;
     }
+
+    /// <summary>The text the host editor shows when a save or delete is refused because the file has
+    /// tables or keys Bosun does not recognise (bs-0vp). Names the file and every one, with its line.</summary>
+    internal static string DescribeUnknownKeysRefusal(string path, IReadOnlyList<UnknownConfigKey> unknownKeys) =>
+        $"Nothing was saved. '{path}' has settings Bosun does not recognise: {UnknownConfigKey.Describe(unknownKeys)}. " +
+        "Saving from here would delete them. Fix or remove them in the file, then save again.";
 
     /// <summary>The text the host editor shows when a save or delete is refused because the file has
     /// errors from its last edit. Names the file and every error, says nothing was written, and says

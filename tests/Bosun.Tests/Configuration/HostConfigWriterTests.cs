@@ -754,6 +754,139 @@ public sealed class HostConfigWriterTests : IDisposable
         await save.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+    // -- bs-0vp: never write over settings Bosun does not recognise -------------------------------
+
+    /// <summary>A misspelt key (<c>drve</c>) and a table of a newer Bosun, in an otherwise valid file. Loads fine;
+    /// a rewrite from the model would delete both.</summary>
+    private static readonly string WithUnknownKeys =
+        ValidTwoHostToml.Replace("drive                = \"N:\"", "drive                = \"N:\"\n  drve                 = \"X:\"", StringComparison.Ordinal)
+        + "\n\n[from_a_newer_bosun]\nsetting = 1\nother = 2\n";
+
+    [Fact]
+    public async Task SaveHostAsync_WhileTheLoadedFileHasUnknownKeys_RefusesWritesNothingAndMakesNoBackup()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory, initialToml: WithUnknownKeys);
+        var before = File.ReadAllBytes(harness.ConfigPath);
+        var filesBefore = FilesIn(_tempDirectory);
+
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+
+        Assert.False(result.Succeeded);
+        Assert.Empty(result.ValidationErrors);
+        Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
+        Assert.Equal(filesBefore, FilesIn(_tempDirectory));
+        Assert.False(harness.Store.Current.Hosts.ContainsKey("new-host"));
+        Assert.Empty(harness.WriterTime.Delays);
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_WhileTheLoadedFileHasUnknownKeys_TheMessageSaysWhatWasFoundAndWhatToDo()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory, initialToml: WithUnknownKeys);
+
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+
+        var lines = WithUnknownKeys.Split('\n').ToList();
+        var lineOfDrve = lines.FindIndex(l => l.Contains("drve", StringComparison.Ordinal)) + 1;
+        var lineOfTable = lines.FindIndex(l => l.Contains("[from_a_newer_bosun]", StringComparison.Ordinal)) + 1;
+        Assert.Equal(
+            $"Nothing was saved. '{harness.ConfigPath}' has settings Bosun does not recognise: " +
+            $"hosts.nas.mount.drve (line {lineOfDrve}), from_a_newer_bosun (line {lineOfTable}). " +
+            "Saving from here would delete them. Fix or remove them in the file, then save again.",
+            result.Error);
+    }
+
+    [Fact]
+    public async Task DeleteHostAsync_WhileTheLoadedFileHasUnknownKeys_RefusesAndWritesNothing()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory, initialToml: WithUnknownKeys);
+        var before = File.ReadAllBytes(harness.ConfigPath);
+        var filesBefore = FilesIn(_tempDirectory);
+
+        var result = await harness.Writer.DeleteHostAsync("jump");
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("has settings Bosun does not recognise", result.Error, StringComparison.Ordinal);
+        Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
+        Assert.Equal(filesBefore, FilesIn(_tempDirectory));
+        Assert.True(harness.Store.Current.Hosts.ContainsKey("jump"));
+    }
+
+    [Fact]
+    public async Task AHandEditThatAddsAnUnknownKey_StopsSavesOnceItHasReloaded()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        HandEdit(harness, WithUnknownKeys);
+        var before = File.ReadAllBytes(harness.ConfigPath);
+
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("hosts.nas.mount.drve", result.Error, StringComparison.Ordinal);
+        Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_WhileAHandEditThatAddsAnUnknownKeyIsStillBeingReloaded_WaitsThenRefuses()
+    {
+        // The race: Current and the unknown-key list both still describe the file BEFORE the edit. A save
+        // arriving now must wait for the reload's outcome, not build a rewrite that deletes the new key.
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        File.WriteAllText(harness.ConfigPath, WithUnknownKeys);
+        harness.Reader.Content = WithUnknownKeys;
+        harness.Watcher.RaiseChanged(); // seen; the debounce timer has not fired
+        var before = File.ReadAllBytes(harness.ConfigPath);
+
+        var save = harness.Writer.SaveHostAsync(ValidNewHost());
+
+        Assert.False(save.IsCompleted, "the save must wait for the reload's outcome, not run on the stale answer");
+        Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
+
+        harness.Time.Advance(harness.Options.DebounceDelay);
+        var result = await save.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("has settings Bosun does not recognise", result.Error, StringComparison.Ordinal);
+        Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
+    }
+
+    [Fact]
+    public async Task SavesWorkAgain_OnceTheUnknownKeysAreRemovedFromTheFile()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory, initialToml: WithUnknownKeys);
+        Assert.False((await harness.Writer.SaveHostAsync(ValidNewHost())).Succeeded);
+
+        HandEdit(harness, ValidTwoHostToml);
+
+        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost()));
+        Assert.True(ConfigParser.Parse(File.ReadAllText(harness.ConfigPath), "written").Hosts.ContainsKey("new-host"));
+    }
+
+    [Fact]
+    public async Task AFailedReloadIsReportedInPreferenceToUnknownKeys()
+    {
+        // Loaded file had an unknown key, then a hand edit broke it. Current is the older file, so its unknown
+        // keys are not the file's: the message must be about the failed edit.
+        using var harness = Harness.WithTwoHosts(_tempDirectory, initialToml: WithUnknownKeys);
+        HandEdit(harness, HandEditedMalformed);
+
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+
+        Assert.Contains("errors from its last edit", result.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("does not recognise", result.Error, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AFileBosunWroteHasNoUnknownKeys_SoTheNextSaveIsNotRefused()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost("first", "P:")));
+
+        Assert.Empty(harness.Store.UnknownKeys);
+        Assert.Empty(UnknownConfigKeyFinder.Find(File.ReadAllText(harness.ConfigPath)));
+        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost("second", "Q:") with { DisplayName = "Second Host" }));
+    }
+
     private sealed class Harness : IDisposable
     {
         public required HostConfigStore Store { get; init; }
@@ -769,13 +902,14 @@ public sealed class HostConfigWriterTests : IDisposable
         // store's own initial Load always uses AlwaysExists so the two pre-seeded fixture hosts
         // (whose identity_file is a placeholder path) load cleanly regardless of what a given
         // test wants the writer to see.
-        public static Harness WithTwoHosts(string tempDirectory, Func<string, bool>? identityFileExists = null)
+        public static Harness WithTwoHosts(
+            string tempDirectory, Func<string, bool>? identityFileExists = null, string initialToml = ValidTwoHostToml)
         {
             Directory.CreateDirectory(tempDirectory);
             var configPath = Path.Combine(tempDirectory, "hosts.toml");
-            File.WriteAllText(configPath, ValidTwoHostToml);
+            File.WriteAllText(configPath, initialToml);
 
-            var reader = new FakeConfigFileReader { Content = ValidTwoHostToml };
+            var reader = new FakeConfigFileReader { Content = initialToml };
             var watcher = new FakeConfigFileWatcher();
             var time = new FakeTimeProvider();
             var options = new HostConfigStoreOptions();

@@ -111,6 +111,12 @@ public static class HealthIssueCodes
     /// save over the file. Degraded: mounting is unaffected. Cleared by the next successful reload.</summary>
     public const string ConfigReloadFailed = "config.reload-failed";
 
+    /// <summary>The loaded <c>hosts.toml</c> has tables or keys Bosun does not recognise (bs-0vp), such as a
+    /// misspelt key. The file still loads and Bosun runs on it, but the host editor refuses to save or
+    /// delete, because a save rewrites the file from the model and would delete them. Degraded. Cleared by
+    /// the next load with none. No repair action: the fix is to edit the file.</summary>
+    public const string ConfigUnknownKeys = "config.unknown-keys";
+
     // Supervisor loop.
     public const string SupervisorLoopStopped = "supervisor.loop-stopped";
 

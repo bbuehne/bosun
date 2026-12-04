@@ -30,6 +30,18 @@ public interface IHostConfigStore
     /// shows it as the <c>config.reload-failed</c> health issue, and <c>HostConfigWriter</c> refuses to
     /// write over the file meanwhile (bs-kj5).</summary>
     event EventHandler<ConfigReloadFailedEventArgs>? ConfigReloadFailed;
+
+    /// <summary>
+    /// Tables and keys in the loaded <c>hosts.toml</c> that Bosun's model does not map (bs-0vp), in file
+    /// order; empty when there are none. They describe the file <see cref="Current"/> was built from and
+    /// are replaced together with it, so a <see cref="ConfigChanged"/> handler that reads this sees the
+    /// load it was told about (or a newer one). Unknown keys are a warning, not a config error: the file
+    /// still loads. They matter because the host editor rewrites the whole file from the model and would
+    /// delete them, so <c>HostConfigWriter</c> refuses to save while there are any.
+    /// </summary>
+    /// <remarks>A default member so the many test fakes of this interface need no change; only
+    /// <see cref="HostConfigStore"/> ever has any to report.</remarks>
+    IReadOnlyList<UnknownConfigKey> UnknownKeys => [];
 }
 
 public sealed class ConfigChangedEventArgs(BosunConfig config) : EventArgs
