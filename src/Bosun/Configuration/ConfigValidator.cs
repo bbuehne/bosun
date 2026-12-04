@@ -422,9 +422,12 @@ public static class ConfigValidator
 
     // Two leading separators of either kind: two backslashes, two slashes, and the \\?\ and \\.\
     // long-path / device prefixes (which begin with two backslashes). Windows also treats a mixed
-    // pair as UNC, so that is refused too.
+    // pair as UNC, so that is refused too. \??\ is the NT object-manager spelling of the same
+    // thing (\??\UNC\server\share, \??\C:\...): .NET treats it as an extended path and Windows passes
+    // it through unchanged, so it would reach File.Exists despite starting with one backslash.
     private static bool IsUncOrDevicePath(string path) =>
-        path.Length >= 2 && path[0] is '\\' or '/' && path[1] is '\\' or '/';
+        (path.Length >= 2 && path[0] is '\\' or '/' && path[1] is '\\' or '/')
+        || path.StartsWith(@"\??\", StringComparison.Ordinal);
 
     // Same population as drive-collision: a mode = "none" host mounts nothing, so its letter is
     // never a live mount and a key on that letter is not at risk of a hang. Only a letter that
