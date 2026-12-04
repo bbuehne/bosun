@@ -29,6 +29,7 @@ public sealed class DriveLetterInUseSupervisorTests
         Assert.Equal(DriveLetterInUseFailure.Describe("P:"), snapshot.LastMountFailureReason);
         Assert.Equal(1, snapshot.ConsecutiveMountFailures);
         Assert.Null(snapshot.LastMountFailureHostKey);
+        Assert.True(snapshot.LastMountFailureDriveInUse);
         Assert.DoesNotContain(harness.Supervisor.GetTransitionHistory(), t => t.To == MountState.Mounted);
 
         // It was one mount/mount that rclone refused; there is no local check of the letter before it.
@@ -50,6 +51,7 @@ public sealed class DriveLetterInUseSupervisorTests
         Assert.Equal(MountState.Mounted, harness.Snapshot("prod").State);
         Assert.Equal(2, harness.Rclone.MountCalls.Count);
         Assert.Null(harness.Snapshot("prod").LastMountFailureReason);
+        Assert.False(harness.Snapshot("prod").LastMountFailureDriveInUse); // cleared by the successful mount
     }
 
     [Fact]
@@ -63,6 +65,7 @@ public sealed class DriveLetterInUseSupervisorTests
         Assert.Equal(
             "mount/mount failed: rc call to 'mount/mount' failed: something else broke",
             harness.Snapshot("prod").LastMountFailureReason);
+        Assert.False(harness.Snapshot("prod").LastMountFailureDriveInUse);
     }
 
     [Fact]
@@ -75,5 +78,6 @@ public sealed class DriveLetterInUseSupervisorTests
         await harness.StartAsync();
 
         Assert.StartsWith("mount/mount failed:", harness.Snapshot("prod").LastMountFailureReason);
+        Assert.False(harness.Snapshot("prod").LastMountFailureDriveInUse);
     }
 }

@@ -342,6 +342,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         /// <see cref="LastMountFailureReason"/> holds the user-facing sentence, not rclone's text.</summary>
         public HostKeyFailureKind? LastMountFailureHostKey;
 
+        /// <summary>Set alongside <see cref="LastMountFailureReason"/> when that failure was the drive letter
+        /// being in use by something else (bs-7nc); cleared at the same points as
+        /// <see cref="LastMountFailureHostKey"/>. <see cref="LastMountFailureReason"/> then holds the
+        /// user-facing sentence.</summary>
+        public bool LastMountFailureDriveInUse;
+
         /// <summary>True once an explicit user unmount (<see cref="RequestUnmountAsync"/>) has
         /// completed its drain. Suppresses the persistent tier's auto-mount-on-Ready
         /// (<see cref="OnEnteredReadyAsync"/>) until an explicit user act clears it: a mount request
@@ -585,6 +591,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 ConsecutiveMountFailures = h.ConsecutiveMountFailures,
                 LastMountFailureReason = h.LastMountFailureReason,
                 LastMountFailureHostKey = h.LastMountFailureHostKey,
+                LastMountFailureDriveInUse = h.LastMountFailureDriveInUse,
                 UploadFailureCount = h.State == MountState.Mounted ? (int)Math.Min(h.UploadFailureCount, int.MaxValue) : 0,
             })
             .ToList();
@@ -2292,6 +2299,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             host.ConsecutiveMountFailures++;
             host.LastMountFailureReason = deepProbeFailureReason;
             host.LastMountFailureHostKey = deepHostKeyFailure;
+            host.LastMountFailureDriveInUse = false;
             await BeginDrainAsync(host, deepProbeFailureReason, DrainCause.MountFailure, ct)
                 .ConfigureAwait(false);
             return;
@@ -2347,6 +2355,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             logger.LogError(ex, "mount/mount failed for {HostKey} at {Drive}", host.Key, drive);
             host.MountRetryBackoff = host.MountRetryBackoff.RecordFailure();
             var mountFailureReason = $"mount/mount failed: {ex.Message}";
+            var mountDriveInUse = false;
 
             // ADR-025 / bs-k9x: as at the deep-probe failure site above. The deep probe passed a
             // moment ago, so this is rare (the key file changed in between), but mount/mount makes
@@ -2358,6 +2367,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             }
             else if (DriveLetterInUseFailure.IsInUse(ex.Message, drive))
             {
+                mountDriveInUse = true;
                 // bs-7nc: the letter is taken by a USB disk, a subst or a net use drive. Say so, instead of
                 // showing rclone's text. Same edge, same counter, same ladder as any failed mount: only the
                 // reason differs, and the raw text stays in the log line above.
@@ -2367,6 +2377,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             host.ConsecutiveMountFailures++;
             host.LastMountFailureReason = mountFailureReason;
             host.LastMountFailureHostKey = mountHostKeyFailure;
+            host.LastMountFailureDriveInUse = mountDriveInUse;
             await BeginDrainAsync(host, mountFailureReason, DrainCause.MountFailure, ct).ConfigureAwait(false);
             return;
         }
@@ -2386,6 +2397,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             host.ConsecutiveMountFailures++;
             host.LastMountFailureReason = driveTypeProblem;
             host.LastMountFailureHostKey = null;
+            host.LastMountFailureDriveInUse = false;
             await BeginDrainAsync(host, driveTypeProblem, DrainCause.MountFailure, ct).ConfigureAwait(false);
             return;
         }
@@ -2396,6 +2408,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         host.ConsecutiveMountFailures = 0;
         host.LastMountFailureReason = null;
         host.LastMountFailureHostKey = null;
+        host.LastMountFailureDriveInUse = false;
         SetState(host, MountState.Mounted, "mount/mount succeeded");
         ResetVfsActivityTracking(host);
         ArmMountedProbeTimer(host);
