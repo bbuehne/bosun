@@ -95,6 +95,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
 
     private IHostConfigStore? configStore;
     private FragmentRewriteCoordinator? fragmentRewriteCoordinator;
+    private ConfigReloadHealthReporter? configReloadHealth;
     private RcloneProcessService? rcloneProcessService;
     private IRcloneRemoteProvisioner? remoteProvisioner;
     private MountSupervisor? mountSupervisor;
@@ -202,6 +203,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         // Unsubscribes from IHostConfigStore.ConfigChanged -- harmless to skip (the process is
         // exiting either way) but cheap and symmetric with every other subscription torn down here.
         fragmentRewriteCoordinator?.Dispose();
+        configReloadHealth?.Dispose();
 
         if (configStore is not null)
         {
@@ -297,6 +299,14 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
             isFirstRun = firstRunBootstrapper.EnsureConfigExists(options.ConfigPath);
             configStore = services.GetRequiredService<IHostConfigStore>();
             configState = isFirstRun ? ConfigReadinessState.AwaitingFirstRun : ConfigReadinessState.Loaded;
+
+            // bs-kj5: from here on a hand edit that fails to reload is logged and shown in the health
+            // banner. Needs only the store, so it does not wait for (or depend on) the supervisor; and
+            // it is optional, like every other use of the health model here.
+            if (health is not null)
+            {
+                configReloadHealth = new ConfigReloadHealthReporter(configStore, health, logger);
+            }
 
             if (isFirstRun)
             {

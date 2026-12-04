@@ -104,6 +104,13 @@ public static class HealthIssueCodes
     public const string StartupTerminalFragment = "startup.terminal-fragment";
     public const string StartupSupervisorFailed = "startup.supervisor-failed";
 
+    // Config (bs-kj5). Reported by ConfigReloadHealthReporter, not derived.
+
+    /// <summary>A reload of <c>hosts.toml</c> failed (malformed TOML, a validation error, or a file that
+    /// stayed unreadable). Bosun keeps running on the last good config and the host editor refuses to
+    /// save over the file. Degraded: mounting is unaffected. Cleared by the next successful reload.</summary>
+    public const string ConfigReloadFailed = "config.reload-failed";
+
     // Supervisor loop.
     public const string SupervisorLoopStopped = "supervisor.loop-stopped";
 
