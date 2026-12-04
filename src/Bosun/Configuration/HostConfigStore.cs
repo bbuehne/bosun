@@ -342,7 +342,57 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         }
     }
 
+    /// <summary>
+    /// The timer callback for one reload attempt. It runs on a thread-pool thread, where an exception
+    /// that escapes ends the process (bs-qgz4) -- and with it the supervision that keeps I1 and I2
+    /// true for drives that are still mounted. So nothing may escape: an unexpected exception is
+    /// logged and, if this attempt had not reached an outcome yet, surfaced as
+    /// <see cref="ConfigReloadFailureReason.ReadFailed"/>, which also settles the in-flight flag the
+    /// host editor waits on. <see cref="Current"/> is left alone, as for any failed reload.
+    /// </summary>
     private void AttemptReload(int attempt, long sequence)
+    {
+        try
+        {
+            AttemptReloadCore(attempt, sequence);
+        }
+        catch (Exception ex)
+        {
+            OnUnexpectedReloadException(ex, sequence);
+        }
+    }
+
+    private void OnUnexpectedReloadException(Exception ex, long sequence)
+    {
+        _logger?.LogError(ex, "Reloading {ConfigPath} failed unexpectedly", _path);
+
+        bool outcomeStillOwed;
+        lock (_gate)
+        {
+            // Already settled: the outcome was recorded and an event handler threw afterwards, so
+            // the outcome stands. A newer notification: its own attempt will settle.
+            outcomeStillOwed = !_disposed && _reloadInFlight && sequence == _changeSequence;
+        }
+
+        if (!outcomeStillOwed)
+        {
+            return;
+        }
+
+        try
+        {
+            Surface(ConfigReloadFailureReason.ReadFailed, sequence,
+                [$"reload failed unexpectedly ({ex.GetType().Name}: {ex.Message})"]);
+        }
+        catch (Exception handlerEx)
+        {
+            // Surface records the failure and settles before raising the event, so only a
+            // ConfigReloadFailed handler can throw here. The outcome is already recorded.
+            _logger?.LogError(handlerEx, "A ConfigReloadFailed handler threw for {ConfigPath}", _path);
+        }
+    }
+
+    private void AttemptReloadCore(int attempt, long sequence)
     {
         string text;
         try
@@ -352,6 +402,13 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         catch (IOException)
         {
             RetryOrSurface(attempt, sequence, ["file could not be read (locked or mid-write)"]);
+            return;
+        }
+        catch (Exception ex)
+        {
+            // bs-qgz4: an ACL change (UnauthorizedAccessException) or any other read failure is
+            // treated like a locked file: retry briefly, then surface ReadFailed with the real error.
+            RetryOrSurface(attempt, sequence, [$"file could not be read ({ex.GetType().Name}: {ex.Message})"]);
             return;
         }
 
