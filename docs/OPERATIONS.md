@@ -5,6 +5,19 @@
 Run `scripts/dev-setup.ps1`. It installs WinFsp, rclone, and uv, and prints the
 Graphify and Beads setup commands.
 
+### RCLONE_* environment variables
+
+rclone treats any `RCLONE_<FLAG>` environment variable as that flag, and the
+background rclone inherits Bosun's environment. So a variable such as
+`RCLONE_VFS_CACHE_MODE` or `RCLONE_CONFIG`, set for your user account, changes
+how every drive mounts, and Bosun's config check does not see it. Bosun leaves
+them in place but, when rclone starts, logs a warning that names them (never
+their values): `rclone will inherit N RCLONE_* environment variable(s) that
+Bosun does not set or check ...`. If you see it and did not mean those
+variables for Bosun, remove them in *System Properties > Environment
+Variables*, then sign out and back in. Bosun's own `RCLONE_RC_USER` and
+`RCLONE_RC_PASS` are not listed (bs-947m).
+
 ### Where Bosun looks for rclone
 
 Bosun looks for `rclone.exe` on `PATH` first. If `PATH` does not have it, Bosun
