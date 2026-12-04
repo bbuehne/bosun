@@ -109,6 +109,11 @@ public sealed class RcloneClient : IRcloneClient
     /// such poll with the (shorter) probe timeout, which fires first.</summary>
     internal static readonly TimeSpan VfsTimeout = TimeSpan.FromSeconds(10);
 
+    /// <summary>vfs/refresh (bs-8cm): a live SFTP directory read through the mount's own connections,
+    /// so the same class of call as operations/list and the same backstop. <c>MountSupervisor</c>
+    /// bounds the probe with <c>probe_timeout_seconds</c> (default 5 s), which fires first.</summary>
+    internal static readonly TimeSpan VfsRefreshTimeout = TimeSpan.FromSeconds(30);
+
     private readonly HttpClient _httpClient;
     private readonly TimeProvider _timeProvider;
 
@@ -442,6 +447,47 @@ public sealed class RcloneClient : IRcloneClient
         }
 
         return result;
+    }
+
+    public async Task RefreshVfsAsync(string fs, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(fs);
+
+        // rclone v1.75.0 vfs/rc.go rcRefresh. ONLY "fs": after getVFS consumes it, every remaining key
+        // is a directory to refresh (dir*) or an "unknown key" error, and "recursive" would have to be
+        // a string. No dir keys means "refresh the root", and no recursive means one directory, not the
+        // tree. See IRcloneClient.RefreshVfsAsync.
+        var body = await PostAsync("vfs/refresh", new JsonObject { ["fs"] = fs }, VfsRefreshTimeout, cancellationToken)
+            .ConfigureAwait(false);
+
+        // Success is HTTP 200 {"result": {"": "OK"}} (key "" is the root). A directory that could not be
+        // read is ALSO HTTP 200, with the error text instead of "OK" -- so a 200 proves nothing here.
+        // Fail closed: a body without a readable result for the root is a failure, not a pass, because
+        // this call exists to prove the mount's connections work.
+        if (!body.TryGetPropertyValue("result", out var resultNode) || resultNode is not JsonObject result)
+        {
+            throw new RcloneRcException(
+                "vfs/refresh", httpStatusCode: null,
+                $"rc call to 'vfs/refresh' for '{fs}' returned no 'result' object, so the root directory was not confirmed read");
+        }
+
+        if (!result.TryGetPropertyValue("", out var rootNode) || rootNode is null || rootNode.GetValueKind() != JsonValueKind.String)
+        {
+            throw new RcloneRcException(
+                "vfs/refresh", httpStatusCode: null,
+                $"rc call to 'vfs/refresh' for '{fs}' returned no result for the root directory, so it was not confirmed read");
+        }
+
+        foreach (var (directory, outcome) in result)
+        {
+            var text = outcome is not null && outcome.GetValueKind() == JsonValueKind.String ? outcome.GetValue<string>() : null;
+            if (!string.Equals(text, "OK", StringComparison.Ordinal))
+            {
+                throw new RcloneRcException(
+                    "vfs/refresh", httpStatusCode: null,
+                    $"rc call to 'vfs/refresh' for '{fs}' failed reading directory '{directory}': {text ?? outcome?.ToJsonString() ?? "no result"}");
+            }
+        }
     }
 
     /// <summary>

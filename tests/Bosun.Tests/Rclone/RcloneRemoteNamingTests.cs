@@ -81,4 +81,34 @@ public sealed class RcloneRemoteNamingTests
     {
         Assert.Throws<ArgumentException>(() => RcloneRemoteNaming.RemoteNameFor(string.Empty));
     }
+
+    [Theory]
+    [InlineData("", "bosun-example-nas:")]
+    [InlineData("/home/me", "bosun-example-nas:/home/me")]
+    [InlineData("home/me", "bosun-example-nas:home/me")]
+    public void MountFsFor_is_the_remote_name_a_colon_and_the_remote_path_exactly_as_configured(string remotePath, string expected)
+    {
+        Assert.Equal(expected, RcloneRemoteNaming.MountFsFor(HostWith(remotePath)));
+    }
+
+    [Fact]
+    public void MountFsFor_a_host_with_no_remote_path_has_no_mount_fs_string()
+    {
+        // mode = "none": no mount, so no fs string. Never a quiet fall-back to the remote root, which is
+        // a different Fs object in rcd and a different pool of SSH connections from any mount.
+        Assert.Throws<InvalidOperationException>(() => RcloneRemoteNaming.MountFsFor(HostWith(remotePath: null)));
+    }
+
+    private static Bosun.Configuration.HostConfig HostWith(string? remotePath) => new()
+    {
+        Key = "example-nas",
+        DisplayName = "Example NAS",
+        Hostname = "example-nas.example.internal",
+        Port = 22,
+        User = "someuser",
+        IdentityFile = "~/.ssh/id_ed25519",
+        Mount = new Bosun.Configuration.MountConfig { Mode = Bosun.Configuration.MountMode.Persistent, Drive = "N:", RemotePath = remotePath },
+        Session = new Bosun.Configuration.SessionConfig { Autostart = false, Reconnect = true, Tmux = false, TabColor = "#2D5F3F", ColorScheme = "Campbell" },
+        Probe = new Bosun.Configuration.ProbeConfig { IntervalSeconds = 0, DeepProbe = true },
+    };
 }

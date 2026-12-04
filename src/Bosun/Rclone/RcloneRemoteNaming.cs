@@ -6,9 +6,9 @@ namespace Bosun.Rclone;
 /// Deterministic mapping from a configured host's stable identity
 /// (<see cref="Configuration.HostConfig.Key"/>) to the name of the rclone remote Bosun manages
 /// for it (bs-e26). One remote per host, named by key -- this is the assumption E4's
-/// <c>IRemoteRootLister</c> interface doc already stated ("the real implementation is expected
-/// to translate <c>hostKey</c> into whatever remote name E3 derives it as"); this class is where
-/// that translation actually lives, and confirms the assumption holds (see the E3 delivery
+/// probe-transport interface doc (then <c>IRemoteRootLister</c>) stated ("the real implementation
+/// is expected to translate <c>hostKey</c> into whatever remote name E3 derives it as"); this
+/// class is where that translation actually lives, and confirms the assumption holds (see the E3 delivery
 /// report for the one caveat: this class does not itself reject an illegal name; that is
 /// <see cref="Configuration.ConfigValidator"/>'s job via <see cref="IsLegalRemoteName"/>, bs-3ip).
 /// </summary>
@@ -88,10 +88,42 @@ public static class RcloneRemoteNaming
     /// <summary>
     /// The rclone fs spec for mounting/listing <paramref name="remotePath"/> on the remote
     /// belonging to <paramref name="hostKey"/>, e.g. <c>bosun-example-nas:/volume1/share</c>.
+    /// Prefer <see cref="MountFsFor"/>: it is the one place a host's mount fs string is decided.
     /// </summary>
     public static string RemoteFsPath(string hostKey, string remotePath)
     {
         ArgumentNullException.ThrowIfNull(remotePath);
         return $"{RemoteNameFor(hostKey)}:{remotePath}";
+    }
+
+    /// <summary>
+    /// The exact fs string of <paramref name="host"/>'s mount: <c>bosun-&lt;key&gt;:&lt;remote_path&gt;</c>
+    /// (bs-8cm, ADR-016's 2026-11-22 amendment). This is the single source for every use of it:
+    /// <c>mount/mount</c>'s <c>fs</c>, the pre-mount deep probe's <c>operations/list</c>, the mounted deep
+    /// probe's <c>vfs/refresh</c>, the VFS lookups of the idle-unmount decision and the adoption check
+    /// against <c>mount/listmounts</c>.
+    /// </summary>
+    /// <remarks>
+    /// Why it must be one string. rcd keeps one <c>Fs</c> object, and for sftp one pool of SSH
+    /// connections, per canonical fs string (rclone <c>fs/cache/cache.go</c>, <c>backend/sftp/sftp.go</c>
+    /// <c>getSftpConnection</c>). A probe that names <c>bosun-&lt;key&gt;:</c> while the mount serves
+    /// <c>bosun-&lt;key&gt;:/home/me</c> talks to a different pool, so it can succeed over a fresh login
+    /// while every connection the mount holds is dead. An empty <c>remote_path</c> gives
+    /// <c>bosun-&lt;key&gt;:</c>; a rooted and a relative one keep their leading slash, or lack of it,
+    /// exactly as configured. A host with no <c>remote_path</c> at all (<c>mount.mode = "none"</c>) has no
+    /// mount and so no mount fs string: that is an <see cref="InvalidOperationException"/>, never a quiet
+    /// fall-back to the remote root.
+    /// </remarks>
+    public static string MountFsFor(Configuration.HostConfig host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+
+        if (host.Mount.RemotePath is not { } remotePath)
+        {
+            throw new InvalidOperationException(
+                $"Host '{host.Key}' has no mount.remote_path, so it has no mount fs string.");
+        }
+
+        return RemoteFsPath(host.Key, remotePath);
     }
 }

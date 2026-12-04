@@ -147,6 +147,27 @@ public interface IRcloneClient
     /// with no cache, or an empty queue, yields an empty list.
     /// </summary>
     Task<IReadOnlyList<RcloneVfsQueueItem>> GetVfsQueueAsync(string fs, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// <c>vfs/refresh</c> on the VFS named <paramref name="fs"/>, root directory only, not recursive
+    /// (bs-8cm, ADR-016's 2026-11-22 amendment): it re-reads the root directory of the mount's own VFS
+    /// from the remote, over the mount's own <c>Fs</c> and its own pool of SSH connections. That is the
+    /// point of the call; a probe that lists through any other fs string uses a different pool.
+    /// Completes only if rcd reports <c>"OK"</c> for the root; every other outcome throws
+    /// (<see cref="RcloneRcException"/>, or <see cref="RcloneRcTimeoutException"/>).
+    /// </summary>
+    /// <remarks>
+    /// Source: rclone v1.75.0 <c>vfs/rc.go</c>, <c>rcRefresh</c>. Parameters: <c>fs</c> (the VFS name,
+    /// resolved by <c>getVFS</c>, which then deletes the key); any other key is read as a directory
+    /// (<c>dir*</c>) or rejected as <c>unknown key</c>, and <c>recursive</c> must be a JSON
+    /// <em>string</em>, so this method sends <c>fs</c> and nothing else. With no <c>dir</c> keys rclone
+    /// calls <c>root.readDir()</c>, which zeroes the directory's read time first (<c>vfs/dir.go</c>)
+    /// and so always goes to the remote. The reply is HTTP 200 <c>{"result": {"": "OK"}}</c>, and a
+    /// failure to read a directory is <em>also</em> HTTP 200, with that error's text in place of
+    /// <c>"OK"</c> -- which is why this method inspects the body and throws, rather than treating 200
+    /// as success.
+    /// </remarks>
+    Task RefreshVfsAsync(string fs, CancellationToken cancellationToken);
 }
 
 /// <summary>The parts of <c>vfs/stats</c> the supervisor reads (bs-obf). Either cache section is

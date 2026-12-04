@@ -299,7 +299,7 @@ public sealed record HostMountSnapshot
     public required bool AdministrativelyEnabled { get; init; }
     public int ConsecutiveMountedFailures { get; init; }
 
-    /// <summary>Consecutive DEEP-probe (<c>operations/list</c>) failures while <c>Mounted</c>
+    /// <summary>Consecutive DEEP-probe (<c>vfs/refresh</c>, bs-8cm) failures while <c>Mounted</c>
     /// (bs-2eg / ADR-016) -- a separate signal from <see cref="ConsecutiveMountedFailures"/> (the
     /// shallow/TCP probe's count). See <c>MountSupervisor.HandleMountedDeepProbeDueAsync</c> for
     /// why the two are never combined into one counter.</summary>

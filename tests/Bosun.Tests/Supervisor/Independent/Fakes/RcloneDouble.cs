@@ -151,6 +151,8 @@ internal sealed class RcloneDouble(SupervisorCallLog log) : IRcloneClient
     public Task<IReadOnlyList<RcloneVfsQueueItem>> GetVfsQueueAsync(string fs, CancellationToken cancellationToken) =>
         Task.FromResult(IdleVfs.EmptyQueue);
 
+    public Task RefreshVfsAsync(string fs, CancellationToken cancellationToken) => Task.CompletedTask;
+
     private sealed class PendingFailure(Exception exception, int times)
     {
         private int remaining = times;

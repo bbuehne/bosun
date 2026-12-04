@@ -151,5 +151,8 @@ internal sealed class FaultInjectingRcloneClient : IRcloneClient, IDisposable
 
     public Task<IReadOnlyList<RcloneVfsQueueItem>> GetVfsQueueAsync(string fs, CancellationToken cancellationToken) =>
         _inner.GetVfsQueueAsync(fs, cancellationToken);
+
+    public Task RefreshVfsAsync(string fs, CancellationToken cancellationToken) =>
+        _inner.RefreshVfsAsync(fs, cancellationToken);
 }
 #endif

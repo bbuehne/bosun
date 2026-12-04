@@ -20,7 +20,20 @@ internal sealed class FakeProbe : IProbe
     private DeepProbeOutcome defaultDeepOutcome = DeepProbeOutcome.Success;
 
     public List<string> ShallowProbeCalls { get; } = [];
+
+    /// <summary>Every deep-kind probe, by host key: the pre-mount <see cref="IProbe.ProbeDeepAsync"/>
+    /// and the mounted <see cref="IProbe.ProbeMountedAsync"/> together. Both draw on the same script,
+    /// because the supervisor reads their results identically; <see cref="PreMountProbeCalls"/> and
+    /// <see cref="MountedProbeCalls"/> say which was which (bs-8cm).</summary>
     public List<string> DeepProbeCalls { get; } = [];
+
+    /// <summary>The subset of <see cref="DeepProbeCalls"/> made through the pre-mount
+    /// <see cref="IProbe.ProbeDeepAsync"/> (the probe that authorises a mount).</summary>
+    public List<string> PreMountProbeCalls { get; } = [];
+
+    /// <summary>The subset of <see cref="DeepProbeCalls"/> made through the mounted
+    /// <see cref="IProbe.ProbeMountedAsync"/> (<c>vfs/refresh</c> in production).</summary>
+    public List<string> MountedProbeCalls { get; } = [];
 
     public void SetDefaultShallow(ShallowProbeOutcome outcome) => defaultShallowOutcome = outcome;
 
@@ -89,6 +102,18 @@ internal sealed class FakeProbe : IProbe
     public void StopThrowingFromDeep() => deepThrows = null;
 
     public Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        PreMountProbeCalls.Add(hostKey);
+        return NextDeep(hostKey);
+    }
+
+    public Task<DeepProbeResult> ProbeMountedAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        MountedProbeCalls.Add(hostKey);
+        return NextDeep(hostKey);
+    }
+
+    private Task<DeepProbeResult> NextDeep(string hostKey)
     {
         DeepProbeCalls.Add(hostKey);
 

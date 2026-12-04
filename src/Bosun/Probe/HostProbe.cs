@@ -5,15 +5,15 @@ namespace Bosun.Probe;
 
 /// <summary>
 /// Real <see cref="IProbe"/> (bs-pk4, bs-k8p). Shallow probing composes
-/// <see cref="ITcpProbeTransport"/>; deep probing composes <see cref="IRemoteRootLister"/>. Both
-/// methods enforce their timeout the same way: a <see cref="TimeProvider"/>-driven timer cancels
-/// a linked token if the underlying call has not completed in time, so timeout behaviour is
-/// deterministic and testable without a real wall-clock delay (CLAUDE.md worktree safety — no
-/// <c>Thread.Sleep</c>, no real clock).
+/// <see cref="ITcpProbeTransport"/>; the pre-mount and mounted deep probes compose
+/// <see cref="IMountProbeTransport"/> (bs-8cm). All three methods enforce their timeout the same
+/// way: a <see cref="TimeProvider"/>-driven timer cancels a linked token if the underlying call has
+/// not completed in time, so timeout behaviour is deterministic and testable without a real
+/// wall-clock delay (CLAUDE.md worktree safety — no <c>Thread.Sleep</c>, no real clock).
 /// </summary>
 public sealed class HostProbe(
     ITcpProbeTransport tcpTransport,
-    IRemoteRootLister remoteRootLister,
+    IMountProbeTransport mountProbeTransport,
     TimeProvider timeProvider,
     ILogger<HostProbe> logger) : IProbe
 {
@@ -55,7 +55,18 @@ public sealed class HostProbe(
         }
     }
 
-    public async Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken)
+    public Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken) =>
+        RunDeepAsync(hostKey, timeout, cancellationToken, mountProbeTransport.ListMountFsAsync);
+
+    public Task<DeepProbeResult> ProbeMountedAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken) =>
+        RunDeepAsync(hostKey, timeout, cancellationToken, mountProbeTransport.RefreshMountedVfsAsync);
+
+    /// <summary>Runs one deep-probe call under the timeout and classifies how it ended. The two deep
+    /// probes differ only in <paramref name="call"/>; the timeout, cancellation and failure handling,
+    /// which Invariant I2's counters depend on, are the same code.</summary>
+    private async Task<DeepProbeResult> RunDeepAsync(
+        string hostKey, TimeSpan timeout, CancellationToken cancellationToken,
+        Func<string, CancellationToken, Task> call)
     {
         var start = timeProvider.GetUtcNow();
 
@@ -66,7 +77,7 @@ public sealed class HostProbe(
 
         try
         {
-            await remoteRootLister.ListRootAsync(hostKey, linked.Token).ConfigureAwait(false);
+            await call(hostKey, linked.Token).ConfigureAwait(false);
             return BuildDeepResult(DeepProbeOutcome.Success, start, detail: null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

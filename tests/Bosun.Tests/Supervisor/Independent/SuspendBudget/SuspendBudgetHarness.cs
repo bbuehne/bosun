@@ -225,6 +225,9 @@ internal sealed class TimedRcloneClient(RcloneDouble inner, TimeProvider time) :
 
     public Task<IReadOnlyList<RcloneVfsQueueItem>> GetVfsQueueAsync(string fs, CancellationToken cancellationToken) =>
         inner.GetVfsQueueAsync(fs, cancellationToken);
+
+    public Task RefreshVfsAsync(string fs, CancellationToken cancellationToken) =>
+        inner.RefreshVfsAsync(fs, cancellationToken);
 }
 
 /// <summary>
@@ -261,7 +264,15 @@ internal sealed class GatedProbe(ProbeDouble inner) : IProbe
         string hostname, int port, TimeSpan timeout, CancellationToken cancellationToken) =>
         inner.ProbeShallowAsync(hostname, port, timeout, cancellationToken);
 
-    public Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken)
+    public Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken) =>
+        DeepAsync(hostKey, timeout, cancellationToken, inner.ProbeDeepAsync);
+
+    public Task<DeepProbeResult> ProbeMountedAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken) =>
+        DeepAsync(hostKey, timeout, cancellationToken, inner.ProbeMountedAsync);
+
+    private Task<DeepProbeResult> DeepAsync(
+        string hostKey, TimeSpan timeout, CancellationToken cancellationToken,
+        Func<string, TimeSpan, CancellationToken, Task<DeepProbeResult>> next)
     {
         if (gatedHostKey is not null && string.Equals(gatedHostKey, hostKey, StringComparison.Ordinal))
         {
@@ -270,7 +281,7 @@ internal sealed class GatedProbe(ProbeDouble inner) : IProbe
             return pending.Task;
         }
 
-        return inner.ProbeDeepAsync(hostKey, timeout, cancellationToken);
+        return next(hostKey, timeout, cancellationToken);
     }
 }
 

@@ -273,12 +273,20 @@ internal sealed class HoldableProbe(ProbeDouble inner) : IProbe
         };
     }
 
-    public async Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken)
+    public Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken) =>
+        DeepAsync(hostKey, timeout, cancellationToken, inner.ProbeDeepAsync);
+
+    public Task<DeepProbeResult> ProbeMountedAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken) =>
+        DeepAsync(hostKey, timeout, cancellationToken, inner.ProbeMountedAsync);
+
+    private async Task<DeepProbeResult> DeepAsync(
+        string hostKey, TimeSpan timeout, CancellationToken cancellationToken,
+        Func<string, TimeSpan, CancellationToken, Task<DeepProbeResult>> next)
     {
         var hold = Take("deep", hostKey, cancellationToken);
         if (hold is null)
         {
-            return await inner.ProbeDeepAsync(hostKey, timeout, cancellationToken);
+            return await next(hostKey, timeout, cancellationToken);
         }
 
         var value = await hold.Begin("deep", hostKey, cancellationToken, () => (object)DeepProbeOutcome.Cancelled);
@@ -469,6 +477,9 @@ internal sealed class HoldableRclone(RcloneDouble inner, TimeProvider time) : IR
 
     public Task<IReadOnlyList<RcloneVfsQueueItem>> GetVfsQueueAsync(string fs, CancellationToken cancellationToken) =>
         Through("vfsqueue", fs, cancellationToken, () => inner.GetVfsQueueAsync(fs, cancellationToken));
+
+    public Task RefreshVfsAsync(string fs, CancellationToken cancellationToken) =>
+        inner.RefreshVfsAsync(fs, cancellationToken);
 
     private Hold? RecordAndTake(string operation, string? target)
     {

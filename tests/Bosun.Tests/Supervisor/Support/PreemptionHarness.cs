@@ -151,7 +151,15 @@ internal sealed class PreemptableProbe(FakeProbe inner) : IProbe
         };
     }
 
-    public async Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken)
+    public Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken) =>
+        DeepAsync(hostKey, timeout, cancellationToken, inner.ProbeDeepAsync);
+
+    public Task<DeepProbeResult> ProbeMountedAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken) =>
+        DeepAsync(hostKey, timeout, cancellationToken, inner.ProbeMountedAsync);
+
+    private async Task<DeepProbeResult> DeepAsync(
+        string hostKey, TimeSpan timeout, CancellationToken cancellationToken,
+        Func<string, TimeSpan, CancellationToken, Task<DeepProbeResult>> next)
     {
         HeldCall? held = null;
         lock (gate)
@@ -165,7 +173,7 @@ internal sealed class PreemptableProbe(FakeProbe inner) : IProbe
 
         if (held is null)
         {
-            return await inner.ProbeDeepAsync(hostKey, timeout, cancellationToken);
+            return await next(hostKey, timeout, cancellationToken);
         }
 
         var cancelled = await held.WaitAsync(cancellationToken);
@@ -286,6 +294,9 @@ internal sealed class HoldingRcloneClient(FakeRcloneMountClient inner) : IRclone
 
     public Task<IReadOnlyList<RcloneVfsQueueItem>> GetVfsQueueAsync(string fs, CancellationToken cancellationToken) =>
         inner.GetVfsQueueAsync(fs, cancellationToken);
+
+    public Task RefreshVfsAsync(string fs, CancellationToken cancellationToken) =>
+        inner.RefreshVfsAsync(fs, cancellationToken);
 }
 
 /// <summary>Records every log call and lets a test wait for one, so an assertion about a line that is

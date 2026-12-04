@@ -113,7 +113,7 @@ public sealed class UserInterfaceDependencyResolverTests : IDisposable
         services.AddSingleton<IHostConfigStore>(new FakeConfigStore(HostFixtures.Build(HostFixtures.Global())));
         services.AddSingleton<IRcloneClient>(new FakeRcloneClient());
         services.AddSingleton<ITcpProbeTransport, TcpProbeTransport>();
-        services.AddSingleton<IRemoteRootLister, NoopRemoteRootLister>();
+        services.AddSingleton<IMountProbeTransport, NoopMountProbeTransport>();
         services.AddSingleton<IProbe, HostProbe>();
         services.AddSingleton(sp => new MountSupervisor(
             sp.GetRequiredService<IHostConfigStore>(),
@@ -310,7 +310,7 @@ public sealed class UserInterfaceDependencyResolverTests : IDisposable
         services.AddSingleton<IHostConfigStore>(new FakeConfigStore(HostFixtures.Build(HostFixtures.Global())));
         services.AddSingleton<IRcloneClient>(new FakeRcloneClient());
         services.AddSingleton<ITcpProbeTransport, TcpProbeTransport>();
-        services.AddSingleton<IRemoteRootLister, NoopRemoteRootLister>();
+        services.AddSingleton<IMountProbeTransport, NoopMountProbeTransport>();
         services.AddSingleton<IProbe, HostProbe>();
         services.AddSingleton(sp => new MountSupervisor(
             sp.GetRequiredService<IHostConfigStore>(),
@@ -391,9 +391,11 @@ public sealed class UserInterfaceDependencyResolverTests : IDisposable
         Assert.DoesNotContain(files.Values, text => text.Contains("hunter2", StringComparison.Ordinal));
     }
 
-    private sealed class NoopRemoteRootLister : IRemoteRootLister
+    private sealed class NoopMountProbeTransport : IMountProbeTransport
     {
-        public Task ListRootAsync(string hostKey, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task ListMountFsAsync(string hostKey, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task RefreshMountedVfsAsync(string hostKey, CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class FakeConfigStore(BosunConfig config) : IHostConfigStore

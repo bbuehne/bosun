@@ -156,4 +156,16 @@ internal sealed class ActivityStampingRcloneClient(IRcloneClient inner, Action s
             stamp();
         }
     }
+
+    public async Task RefreshVfsAsync(string fs, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await inner.RefreshVfsAsync(fs, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            stamp();
+        }
+    }
 }
