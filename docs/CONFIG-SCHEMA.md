@@ -9,12 +9,12 @@ committed template and must contain no real hostnames, usernames, or key paths.
 [global]
 rclone_rc_port          = 5572        # loopback only
 rclone_config_path      = "%APPDATA%\\rclone\\rclone.conf"
-probe_timeout_seconds   = 5
-failures_before_unmount = 3
+probe_timeout_seconds   = 5           # 1-30
+failures_before_unmount = 3           # 1-10
 backoff_seconds         = [5, 15, 30, 60, 300]   # holds at last value
 mounted_probe_interval_seconds = 60   # ceiling for probing while Mounted; see ADR-011
 mounted_deep_probe_interval_seconds = 300   # deep (SFTP-level) probe cadence while Mounted; see ADR-016
-suspend_unmount_timeout_seconds = 3   # Windows allows ~2 s for PBT_APMSUSPEND; see below
+suspend_unmount_timeout_seconds = 3   # 1-10; Windows allows ~2 s for PBT_APMSUSPEND; see below
 start_with_windows      = true
 ```
 
@@ -127,7 +127,10 @@ by `HostConfigTomlWriter` (bs-4xw.6); nothing uses it yet. Expansion happens in 
 | `global.mounted_deep_probe_interval_seconds` | Independent, slower cadence at which a `Mounted` host is also DEEP-probed (`vfs/refresh` of the mount's own VFS root, over loopback HTTP to `rclone rcd`, so the read goes through the mount's own SSH connections — never by touching the drive letter itself; ADR-016's 2026-11-22 amendment). A shallow (TCP) probe only proves the host's port answers; it cannot detect a mount whose SSH channel died while the host stayed reachable (sleep/resume, a network blip shorter than `failures_before_unmount × mounted_probe_interval_seconds`). Deep-probe failures accumulate on their own counter (`ConsecutiveDeepProbeFailures`, kept structurally separate from the shallow probe's `ConsecutiveMountedFailures` — see ADR-016) and drain after a fixed 2 consecutive failures, deliberately fewer than `failures_before_unmount`: a dead mount confirmed by `vfs/refresh` is stronger evidence than a TCP timeout. A deep-probe success resets its own counter. Worst case from a mount's last good deep probe to the start of its drain is `2 × mounted_deep_probe_interval_seconds + 2 × probe_timeout_seconds`, because the next probe is scheduled only after the previous one returns and a failing probe can take the whole timeout: 610 s with the defaults (300 and 5), not 600. |
 | `session.autostart` / `session.reconnect` / `session.tmux` | Optional (bs-aoq). Defaults `false` / `true` / `false`; see "Required and optional fields". `autostart = true` opens a Windows Terminal tab for the host, but only when Bosun itself starts at Windows login (the Run-key launch, `--autostart`, ADR-018). A manual start, a watchdog restart, a "Restart Bosun" and a config reload open nothing. All autostart hosts open as tabs of one `wt -w 0` window, after the Terminal fragment is written, and independent of `mount.mode` (a `none` host gets its tab) and of rclone (bs-e28). |
 | `session.tab_color` / `session.color_scheme` | Optional (bs-aoq). Absent means Windows Terminal's own default, and the fragment profile omits the key. |
-| `global.suspend_unmount_timeout_seconds` | How long the suspend handler waits for the unmount-everything drain before handing control back to Windows, and the deadline for a forced unmount of any host draining at that moment (Invariant I8; ARCHITECTURE.md §3 and §4 rule 5). Default `3` (`bs-ajh`). Microsoft documents that "the system allows approximately two seconds for an application to handle this notification" ([PBT_APMSUSPEND](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmsuspend)); `3` leaves one second of headroom over that figure. A larger value only blocks `SystemEvents`' single notification thread for longer than Windows will wait, delaying every other subscriber in the process. Whatever the drain did not finish is recovered on resume by re-derivation (ADR-017). |
+| `global.failures_before_unmount` | Consecutive failed probes of a mounted host before it is unmounted (Invariant I2). Range `1`-`10`, default `3` (bs-1jg). Below `1` a mounted host is never unmounted; above `10` the time a dead mount stays up (this value × the mounted probe interval, 10 minutes at the default 60 s) is long enough that the unmount no longer protects Explorer. |
+| `global.probe_timeout_seconds` | How long one probe waits before counting as a failure. Range `1`-`30`, default `5` (bs-1jg). Probes run one at a time on a serial channel, so a long timeout on one dead host delays the probes of every other host. |
+| `identity_file` | Path to the private key, `~` expanded (`ExpandHome`). The existence check is a file-system call, so it is **not made** for a UNC or device path (`\\server\share\...`, `//server/...`, `\\?\...`, `\\.\...`, or any path starting with two separators of either kind, or with `\??\`) or for a path on a drive letter that a host mounts (`Z:\keys\id`, `z:/keys/id`; "mounted" means a host whose `mount.mode` is not `none`, with a well-formed `drive`, as for `drive-collision`). Looking on an unreachable share or a dead mount can block, and a key needed to make a mount cannot live on that mount. Both are rejected instead (`identity-file-network-path`, `identity-file-on-mounted-drive`, bs-1jg). Both rules look at the path **after** `~` expansion, because that is the path the file system would be asked about: a redirected home directory can be a UNC share. Use a local path. |
+| `global.suspend_unmount_timeout_seconds` | How long the suspend handler waits for the unmount-everything drain before handing control back to Windows, and the deadline for a forced unmount of any host draining at that moment (Invariant I8; ARCHITECTURE.md §3 and §4 rule 5). Range `1`-`10`, default `3` (`bs-ajh`; maximum bs-1jg). Microsoft documents that "the system allows approximately two seconds for an application to handle this notification" ([PBT_APMSUSPEND](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmsuspend)); `3` leaves one second of headroom over that figure. A larger value only blocks `SystemEvents`' single notification thread for longer than Windows will wait, delaying every other subscriber in the process. Whatever the drain did not finish is recovered on resume by re-derivation (ADR-017). |
 | `session.reconnect` | Wraps the ssh invocation in a loop that retries on exit code 255 (dropped) but exits cleanly on 0 (user typed `exit`). Capped at 5 attempts (`FragmentProfileGenerator.MaxReconnectAttempts`, bs-ew1) — an uncapped loop cannot distinguish "connection keeps dropping" from "`ssh.exe` cannot be launched at all" (`cmd.exe`'s own not-recognised exit code, 9009, is ≥ 255 and so satisfies the same retry condition), and would otherwise spin forever with nothing surfaced. After the cap, the tab prints a message with the last exit code and exits. This cap is a maintainer recommendation on an open decision, not settled — easily reverted to unbounded if preferred. |
 | `session.tmux` | Strongly recommended. Reconnect gives a *new shell* otherwise — scrollback and working directory are lost. tmux makes reconnection resume the actual session. |
 | `claude_sessions.enabled` | `true` makes Bosun generate its Claude Code plugin, watch session records, and restore sessions lost to a reboot, shutdown, logoff, or Terminal exit (ADR-021). Absent, whether the field or the whole `[claude_sessions]` table, means `false`: turning it on leads to a plugin the user installs into their own Claude Code configuration, so it is never on by default. `HostConfigTomlWriter` must round-trip this table (ADR-019). |
@@ -166,7 +169,18 @@ Reject the whole config, keep the previous one, and surface the error if any of:
 - `network_mode` explicitly `false` (Invariant I7 requires `--network-mode` on
   every mount; `null`/absent is not rejected — only an explicit `false`)
 - `idle_unmount_seconds` negative
-- `identity_file` path does not resolve to an existing file
+- `identity_file` path does not resolve to an existing file (`identity-file-not-found`). The
+  check is never made, and these two rules fire instead, for the following (bs-1jg; both look
+  at the path after `~` expansion):
+  - `identity-file-network-path` — the path starts with two separators of either kind
+    (`\\server\share\id`, `//server/share/id`, and the `\\?\` and `\\.\` long-path and device
+    prefixes), or with the NT object prefix `\??\` (`\??\UNC\server\share\id`). Looking for a
+    file on an unreachable share can block.
+  - `identity-file-on-mounted-drive` — the path begins with `<letter>:` for a letter a host
+    mounts (compared case-insensitively, either separator, drive-relative `Z:id` included). A
+    `mode = "none"` host mounts nothing, and a drive that fails the format rule below cannot be
+    mounted, so neither counts. The drive can hang while its host is unreachable, and a key
+    needed to make the mount cannot live on the mount.
 - a host value that reaches the `ssh` command line outside its allow-list (bs-6fj). These five
   values are placed into `ssh [-t] -i "<identity_file>" -p <port> -- <user>@<hostname> [tmux new -A -s <session>]`,
   which `cmd.exe` runs when `session.reconnect` is on. A value outside the allow-list is
@@ -214,10 +228,20 @@ Reject the whole config, keep the previous one, and surface the error if any of:
 - `global.failures_before_unmount` less than `1` — below `1` a mounted host is
   never unmounted on probe failure (Invariant I2). `1` is the boundary and is
   valid: it means unmount on the very next consecutive failure.
+- `global.failures_before_unmount` greater than `10` (rule
+  `failures-before-unmount-too-large`, bs-1jg). `10` is valid. The threshold times the
+  probe interval is how long a dead mount stays up, so a very large value defeats
+  Invariant I2 by waiting too long.
 - `global.probe_timeout_seconds` zero or negative
+- `global.probe_timeout_seconds` greater than `30` (rule `probe-timeout-too-large`, bs-1jg).
+  `30` is valid. Probes share one serial channel, so a long timeout stalls the probes of
+  every other host.
 - `global.rclone_rc_port` outside `1`–`65535`
 - `global.suspend_unmount_timeout_seconds` zero or negative — Invariant I8
   requires everything unmounted within this window before the machine sleeps.
+- `global.suspend_unmount_timeout_seconds` greater than `10` (rule
+  `suspend-unmount-timeout-too-large`, bs-1jg). `10` is valid. Windows allows about two
+  seconds for `PBT_APMSUSPEND`; a longer wait only blocks the `SystemEvents` thread.
 - a host key whose derived rclone remote name (`bosun-<key>`) rclone would reject
   (rule `invalid-rclone-remote-name`, bs-3ip). The rule is rclone's own config-name
   grammar, `configNameRe` in

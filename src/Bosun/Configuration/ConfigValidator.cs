@@ -54,6 +54,12 @@ public static class ConfigValidator
     private const int MinValidRcloneRcPort = 1;
     private const int MaxValidRcloneRcPort = 65535;
 
+    // bs-1jg: documented maximums for the three [global] timing values that feed a safety decision.
+    // Inclusive: the maximum itself is valid. See docs/CONFIG-SCHEMA.md "Validation rules".
+    private const int MaxFailuresBeforeUnmount = 10;
+    private const int MaxProbeTimeoutSeconds = 30;
+    private const int MaxSuspendUnmountTimeoutSeconds = 10;
+
     private const int MinValidHostPort = 1;
     private const int MaxValidHostPort = 65535;
 
@@ -86,7 +92,8 @@ public static class ConfigValidator
     /// <param name="config">The bound config to validate.</param>
     /// <param name="identityFileExists">
     /// Injected existence check for <c>identity_file</c>, called with the path after leading
-    /// <c>~</c> expansion. Defaults to a real <see cref="File.Exists(string)"/> check against the
+    /// <c>~</c> expansion. Never called for a UNC or device path or a path on a drive a host
+    /// mounts (bs-1jg): those are rejected from the string alone. Defaults to a real <see cref="File.Exists(string)"/> check against the
     /// current user's profile when null — production callers may omit it, but no test should:
     /// pass a fake so tests never depend on the developer's real <c>~/.ssh</c> contents.
     /// </param>
@@ -104,9 +111,10 @@ public static class ConfigValidator
         ValidateDuplicateDisplayNames(config.Hosts, errors);
         ValidateDriveCollisions(config.Hosts, errors);
 
+        var mountedDriveLetters = MountedDriveLetters(config.Hosts);
         foreach (var host in config.Hosts.Values)
         {
-            ValidateHost(host, identityFileExists, errors);
+            ValidateHost(host, identityFileExists, mountedDriveLetters, errors);
         }
 
         return errors.Count == 0 ? ConfigValidationResult.Valid : new ConfigValidationResult(errors);
@@ -173,11 +181,28 @@ public static class ConfigValidator
                 $"global.failures_before_unmount must be at least 1 (got {global.FailuresBeforeUnmount}) -- below 1 a mounted host is never unmounted on probe failure (Invariant I2)"));
         }
 
+        // bs-1jg: this many consecutive failures is the unmount latency, so a huge value defeats I2
+        // just as 0 does -- by waiting too long.
+        if (global.FailuresBeforeUnmount > MaxFailuresBeforeUnmount)
+        {
+            errors.Add(new ConfigValidationError(
+                "failures-before-unmount-too-large",
+                $"global.failures_before_unmount must be at most {MaxFailuresBeforeUnmount} (got {global.FailuresBeforeUnmount}) -- it multiplies the probe interval into the time a dead mount stays up before it is unmounted (Invariant I2)"));
+        }
+
         if (global.ProbeTimeoutSeconds <= 0)
         {
             errors.Add(new ConfigValidationError(
                 "invalid-probe-timeout",
                 $"global.probe_timeout_seconds must be positive (got {global.ProbeTimeoutSeconds})"));
+        }
+
+        // bs-1jg: probes run one at a time on a serial channel, so one slow probe delays every other host's.
+        if (global.ProbeTimeoutSeconds > MaxProbeTimeoutSeconds)
+        {
+            errors.Add(new ConfigValidationError(
+                "probe-timeout-too-large",
+                $"global.probe_timeout_seconds must be at most {MaxProbeTimeoutSeconds} (got {global.ProbeTimeoutSeconds}) -- probes share one serial channel, so a long timeout stalls the probes of every other host"));
         }
 
         if (global.RcloneRcPort is < MinValidRcloneRcPort or > MaxValidRcloneRcPort)
@@ -192,6 +217,14 @@ public static class ConfigValidator
             errors.Add(new ConfigValidationError(
                 "invalid-suspend-unmount-timeout",
                 $"global.suspend_unmount_timeout_seconds must be positive (got {global.SuspendUnmountTimeoutSeconds}) -- Invariant I8 requires unmounting before suspend within this window"));
+        }
+
+        // bs-1jg: the suspend handler runs on SystemEvents' single notification thread.
+        if (global.SuspendUnmountTimeoutSeconds > MaxSuspendUnmountTimeoutSeconds)
+        {
+            errors.Add(new ConfigValidationError(
+                "suspend-unmount-timeout-too-large",
+                $"global.suspend_unmount_timeout_seconds must be at most {MaxSuspendUnmountTimeoutSeconds} (got {global.SuspendUnmountTimeoutSeconds}) -- Windows allows about 2 seconds for PBT_APMSUSPEND, and a longer wait only blocks the SystemEvents thread"));
         }
     }
 
@@ -267,6 +300,7 @@ public static class ConfigValidator
     private static void ValidateHost(
         HostConfig host,
         Func<string, bool> identityFileExists,
+        IReadOnlySet<char> mountedDriveLetters,
         List<ConfigValidationError> errors)
     {
         ValidateRemoteName(host, errors);
@@ -319,12 +353,7 @@ public static class ConfigValidator
 
         ValidateSshCommandLineValues(host, errors);
 
-        if (!identityFileExists(ExpandHome(host.IdentityFile)))
-        {
-            errors.Add(new ConfigValidationError(
-                "identity-file-not-found",
-                $"hosts.{host.Key}: identity_file '{host.IdentityFile}' does not resolve to an existing file"));
-        }
+        ValidateIdentityFile(host, identityFileExists, mountedDriveLetters, errors);
 
         if (host.Probe.IntervalSeconds < 0)
         {
@@ -344,6 +373,80 @@ public static class ConfigValidator
                 "tmux-requires-session",
                 $"hosts.{host.Key}: session.tmux = true requires a non-empty session.tmux_session"));
         }
+    }
+
+    // bs-1jg: File.Exists on a UNC path, or on a drive that Bosun itself mounts, can block for a
+    // network timeout, or indefinitely when the mount's host has gone away -- the Explorer hang
+    // I1/I2 exist to prevent. So those two shapes are refused by looking at the string alone, and
+    // the existence check is never called for them.
+    //
+    // The checks run on the path AFTER ~ expansion (ExpandHome), because that is the path the file
+    // system would be asked about: the home directory can itself be a UNC share (a redirected
+    // profile) or sit on a mounted drive, and ExpandHome can turn a raw value that does not look
+    // like UNC into one (Path.Combine returns a rooted second argument unchanged, so a value of
+    // ~ followed by three backslashes and a server name expands to a UNC path). A raw value that
+    // starts with '~' can never match either shape itself, so testing the raw string as well adds
+    // nothing.
+    private static void ValidateIdentityFile(
+        HostConfig host,
+        Func<string, bool> identityFileExists,
+        IReadOnlySet<char> mountedDriveLetters,
+        List<ConfigValidationError> errors)
+    {
+        var path = ExpandHome(host.IdentityFile);
+
+        if (IsUncOrDevicePath(path))
+        {
+            errors.Add(new ConfigValidationError(
+                "identity-file-network-path",
+                $"hosts.{host.Key}: identity_file '{host.IdentityFile}' is a network (UNC) or device path -- Bosun does not look for it, because looking on an unreachable share can block; use a local path"));
+            return;
+        }
+
+        if (path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':'
+            && mountedDriveLetters.Contains(char.ToUpperInvariant(path[0])))
+        {
+            errors.Add(new ConfigValidationError(
+                "identity-file-on-mounted-drive",
+                $"hosts.{host.Key}: identity_file '{host.IdentityFile}' is on drive {char.ToUpperInvariant(path[0])}:, which a host mounts -- Bosun does not look for it, because a mounted drive can hang while its host is unreachable, and a key needed to make a mount cannot live on one; use a local path"));
+            return;
+        }
+
+        if (!identityFileExists(path))
+        {
+            errors.Add(new ConfigValidationError(
+                "identity-file-not-found",
+                $"hosts.{host.Key}: identity_file '{host.IdentityFile}' does not resolve to an existing file"));
+        }
+    }
+
+    // Two leading separators of either kind: two backslashes, two slashes, and the \\?\ and \\.\
+    // long-path / device prefixes (which begin with two backslashes). Windows also treats a mixed
+    // pair as UNC, so that is refused too. \??\ is the NT object-manager spelling of the same
+    // thing (\??\UNC\server\share, \??\C:\...): .NET treats it as an extended path and Windows passes
+    // it through unchanged, so it would reach File.Exists despite starting with one backslash.
+    private static bool IsUncOrDevicePath(string path) =>
+        (path.Length >= 2 && path[0] is '\\' or '/' && path[1] is '\\' or '/')
+        || path.StartsWith(@"\??\", StringComparison.Ordinal);
+
+    // Same population as drive-collision: a mode = "none" host mounts nothing, so its letter is
+    // never a live mount and a key on that letter is not at risk of a hang. Only a letter that
+    // passes the drive-letter format rule counts: any other value (C:, a lower-case letter) is
+    // already rejected as invalid-drive-letter, so no mount can happen on it, and counting it
+    // would pile a second, misleading error onto a key under C:\Users.
+    private static HashSet<char> MountedDriveLetters(IReadOnlyDictionary<string, HostConfig> hosts)
+    {
+        var letters = new HashSet<char>();
+        foreach (var host in hosts.Values)
+        {
+            var drive = host.Mount.Drive;
+            if (host.Mount.Mode != MountMode.None && drive is not null && DriveLetterPattern.IsMatch(drive))
+            {
+                letters.Add(char.ToUpperInvariant(drive[0]));
+            }
+        }
+
+        return letters;
     }
 
     // bs-6fj. See the comments above SafeNameCharactersPattern for why these are allow-lists that

@@ -76,6 +76,8 @@ public static class HostValidationFieldMapper
         "invalid-network-mode" => [HostFormFieldId.NetworkMode],
         "negative-idle-unmount-seconds" => [HostFormFieldId.IdleUnmountSeconds],
         "identity-file-not-found" => [HostFormFieldId.IdentityFile],
+        "identity-file-network-path" => [HostFormFieldId.IdentityFile],
+        "identity-file-on-mounted-drive" => [HostFormFieldId.IdentityFile],
         "negative-probe-interval" => [HostFormFieldId.ProbeIntervalSeconds],
         "tmux-requires-session" => [HostFormFieldId.TmuxSession],
         "invalid-hostname" => [HostFormFieldId.Hostname],
