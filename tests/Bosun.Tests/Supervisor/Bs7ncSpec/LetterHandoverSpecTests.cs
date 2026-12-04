@@ -158,6 +158,7 @@ public sealed class LetterHandoverSpecTests
         Assert.Equal(MountState.Ready, rig.Snapshot("beta").State);
         var mountsAtP = MountCallsAt(rig, "P:");
 
+        var betaDeepProbes = rig.Probe.PreMountProbeCalls.Count(k => k == "beta");
         rig.Probe.SetDefaultDeep(DeepProbeOutcome.Failed);
         rig.UnstickUnmountOnNextCall("P:");
         await rig.StepAsync(TimeSpan.FromSeconds(10));
@@ -165,7 +166,10 @@ public sealed class LetterHandoverSpecTests
         Assert.NotEqual(MountState.Draining, rig.Snapshot("alpha").State);
         Assert.NotEqual(MountState.Mounted, rig.Snapshot("beta").State);
         Assert.Equal(mountsAtP, MountCallsAt(rig, "P:"));
-        Assert.Contains("beta", rig.Probe.PreMountProbeCalls);
+
+        // The release did try: through the deep probe, which failed, so nothing was mounted.
+        Assert.True(rig.Probe.PreMountProbeCalls.Count(k => k == "beta") > betaDeepProbes,
+            "the held host was not given its mount attempt (deep probe) when the letter was freed");
         rig.AssertNoGuardViolations();
         rig.AssertNothingReachedMountingExceptFromReady();
     }
