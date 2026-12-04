@@ -162,10 +162,13 @@ public sealed class WtRestoreArgumentBuilderTests
     [Fact]
     public void Multiple_tabs_are_chained_with_bare_semicolons_and_one_leading_window_target()
     {
+        const string id1 = "11111111-1111-1111-1111-111111111111";
+        const string id2 = "22222222-2222-2222-2222-222222222222";
+        const string id3 = "33333333-3333-3333-3333-333333333333";
         var args = Build(
-            Tab(id: "id-1", cwd: @"C:\one"),
-            Tab(id: "id-2", cwd: @"C:\two", root: @"C:\Windows\System32\cmd.exe"),
-            Tab(id: "id-3", cwd: @"C:\three", root: null));
+            Tab(id: id1, cwd: @"C:\one"),
+            Tab(id: id2, cwd: @"C:\two", root: @"C:\Windows\System32\cmd.exe"),
+            Tab(id: id3, cwd: @"C:\three", root: null));
 
         Assert.Equal(["-w", "0", "new-tab"], args.Take(3));
         Assert.Single(args, "-w");
@@ -174,9 +177,9 @@ public sealed class WtRestoreArgumentBuilderTests
 
         var sepIndexes = Enumerable.Range(0, args.Count).Where(i => args[i] == ";").ToArray();
         Assert.All(sepIndexes, i => Assert.Equal("new-tab", args[i + 1]));
-        Assert.Equal("id-1", args[sepIndexes[0] - 1]);
-        Assert.Equal("id-2", args[sepIndexes[1] - 1]);
-        Assert.Equal("id-3", args[^1]);
+        Assert.Equal(id1, args[sepIndexes[0] - 1]);
+        Assert.Equal(id2, args[sepIndexes[1] - 1]);
+        Assert.Equal(id3, args[^1]);
     }
 
     [Theory]
@@ -185,9 +188,56 @@ public sealed class WtRestoreArgumentBuilderTests
     [InlineData("a b")]
     [InlineData("a\tb")]
     [InlineData(";")]
+    // bs-6dr: shell metacharacters with no whitespace or ';' passed the old check.
+    [InlineData("$(calc)")]
+    [InlineData("x|calc")]
+    [InlineData("x&calc")]
+    [InlineData("x`calc")]
+    [InlineData("x'calc")]
+    [InlineData("x\"calc")]
+    [InlineData("--dangerously-skip-permissions")]
+    // GUID-like but not the hyphenated "D" form Claude Code records.
+    [InlineData("{0a1b2c3d-1111-2222-3333-444455556666}")]
+    [InlineData("0a1b2c3d111122223333444455556666")]
+    [InlineData("0a1b2c3d-1111-2222-3333-44445555666")]
+    [InlineData("0a1b2c3d-1111-2222-3333-444455556666$(calc)")]
     public void Invalid_session_id_is_rejected(string id)
     {
         Assert.Throws<ArgumentException>(() => Build(Tab(id: id)));
+    }
+
+    [Theory]
+    [InlineData("0a1b2c3d-1111-2222-3333-444455556666")]
+    [InlineData("0A1B2C3D-1111-2222-3333-444455556666")]
+    public void A_hyphenated_guid_is_accepted_and_passed_on_unchanged(string id)
+    {
+        Assert.Equal(id, Build(Tab(id: id))[^1]);
+    }
+
+    [Theory]
+    [InlineData("-x")]
+    [InlineData("--help")]
+    [InlineData("  -p evil")]
+    public void A_title_starting_with_a_dash_is_replaced_by_the_folder_name(string title)
+    {
+        Assert.Equal("repo", TitleOf(Build(Tab(cwd: @"C:\work\repo", title: title))));
+    }
+
+    [Fact]
+    public void A_dash_later_in_the_title_is_kept()
+    {
+        Assert.Equal("fix - then ship", TitleOf(Build(Tab(title: "fix - then ship"))));
+    }
+
+    [Theory]
+    [InlineData("-")]
+    [InlineData("--help")]
+    [InlineData(null)]
+    public void A_folder_name_starting_with_a_dash_falls_back_to_a_fixed_title(string? title)
+    {
+        Assert.Equal(
+            WtRestoreArgumentBuilder.FallbackTitle,
+            TitleOf(Build(Tab(cwd: @"C:\work\-odd", title: title))));
     }
 
     [Fact]

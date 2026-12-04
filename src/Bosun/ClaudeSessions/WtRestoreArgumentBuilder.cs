@@ -93,7 +93,7 @@ public static class WtRestoreArgumentBuilder
         args.Add("-d");
         args.Add(EscapeSemicolons(tab.Cwd));
         args.Add("--title");
-        args.Add(EscapeSemicolons(string.IsNullOrWhiteSpace(tab.Title) ? FolderName(tab.Cwd) : tab.Title));
+        args.Add(EscapeSemicolons(TitleFor(tab)));
 
         AppendCommand(args, tab);
     }
@@ -140,16 +140,36 @@ public static class WtRestoreArgumentBuilder
             throw new ArgumentException("Session id is empty.", nameof(sessionId));
         }
 
-        // Session ids are GUID-like. Anything with whitespace or ';' would either split into two
-        // arguments inside a -Command string or become a wt.exe subcommand separator.
-        foreach (var c in sessionId)
+        // bs-6dr: the id is placed inside a -Command (pwsh) or /k (cmd) string, where $(), |, & or a
+        // quote would be run by the shell. Claude Code's session ids are GUIDs in the hyphenated "D"
+        // form, so that is the only form accepted: it cannot contain anything a shell or wt.exe would
+        // interpret. The id is passed on exactly as recorded, not re-formatted.
+        if (!Guid.TryParseExact(sessionId, "D", out _))
         {
-            if (char.IsWhiteSpace(c) || c == ';')
-            {
-                throw new ArgumentException($"Session id '{sessionId}' contains whitespace or ';'.", nameof(sessionId));
-            }
+            throw new ArgumentException(
+                $"Session id '{sessionId}' is not a GUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).", nameof(sessionId));
         }
     }
+
+    /// <summary>
+    /// The tab title: the recorded title, or the cwd's folder name when it is blank or starts with
+    /// <c>-</c> (bs-6dr), so wt.exe can never read it as an option. A folder name that itself starts
+    /// with <c>-</c> falls back to <see cref="FallbackTitle"/>.
+    /// </summary>
+    private static string TitleFor(ClaudeRestoreTab tab)
+    {
+        if (!string.IsNullOrWhiteSpace(tab.Title) && !StartsWithDash(tab.Title))
+        {
+            return tab.Title;
+        }
+
+        var folder = FolderName(tab.Cwd);
+        return StartsWithDash(folder) ? FallbackTitle : folder;
+    }
+
+    private static bool StartsWithDash(string value) => value.TrimStart().StartsWith('-');
+
+    internal const string FallbackTitle = "Claude Code";
 
     /// <summary>
     /// The cwd's folder name: the last path segment ignoring trailing separators. A drive root has
