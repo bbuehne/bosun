@@ -79,7 +79,8 @@ public sealed class RcloneProcessService(
     RcloneRcCredential credential,
     IRcPortGuard? portGuard = null,
     IRcloneExecutableResolver? executableResolver = null,
-    ISystemEventSource? systemEvents = null) : IHostedService, IAsyncDisposable, IRcloneProcessRestarter
+    ISystemEventSource? systemEvents = null,
+    Func<System.Collections.IDictionary>? environmentVariables = null) : IHostedService, IAsyncDisposable, IRcloneProcessRestarter
 {
     private readonly object _gate = new();
 
@@ -704,7 +705,9 @@ public sealed class RcloneProcessService(
         IRcloneProcessHandle handle;
         try
         {
-            handle = launcher.Start(BuildStartInfo(ResolveExecutable()));
+            var startInfo = BuildStartInfo(ResolveExecutable());
+            WarnAboutInheritedRcloneVariables(startInfo);
+            handle = launcher.Start(startInfo);
         }
         catch (RcloneExecutableNotFoundException ex)
         {
@@ -1009,6 +1012,44 @@ public sealed class RcloneProcessService(
     /// class remarks on <see cref="RcloneRcCredential"/> for why the SAME credential is reused
     /// across every restart rather than rotated per attempt.
     /// </remarks>
+    private string? _lastWarnedInheritedVariables;
+
+    /// <summary>
+    /// bs-947m (decision B, warn only): logs a warning naming -- never the values of -- the
+    /// <c>RCLONE_*</c> variables rcd will inherit that Bosun did not set, since any of them can change
+    /// how drives mount. Logged when the set changes, not on every restart. Reading the environment
+    /// must never stop rclone starting, so a failure here is logged and ignored.
+    /// </summary>
+    private void WarnAboutInheritedRcloneVariables(RcloneProcessStartInfo startInfo)
+    {
+        IReadOnlyList<string> names;
+        try
+        {
+            var environment = (environmentVariables ?? Environment.GetEnvironmentVariables)();
+            names = InheritedRcloneVariables.Find(environment, startInfo.EnvironmentVariables.Keys);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not check the environment for inherited RCLONE_* variables");
+            return;
+        }
+
+        var joined = string.Join(", ", names);
+        if (string.Equals(_lastWarnedInheritedVariables, joined, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _lastWarnedInheritedVariables = joined;
+        if (names.Count > 0)
+        {
+            logger.LogWarning(
+                "rclone will inherit {Count} RCLONE_* environment variable(s) that Bosun does not set or check, and they can change how drives are mounted: {Names}",
+                names.Count,
+                joined);
+        }
+    }
+
     private RcloneProcessStartInfo BuildStartInfo(string executablePath) => new()
     {
         ExecutablePath = executablePath,
