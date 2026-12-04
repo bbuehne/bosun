@@ -259,6 +259,7 @@ public sealed class ConfigValidatorHostValueTests
     [InlineData("~/.ssh/a\tb")]
     [InlineData("~/.ssh/a\0b")]
     [InlineData("~/.ssh/a\u007fb")]
+    [InlineData(@"C:\keys\id\")]
     public void IdentityFile_RejectedForms_FailWithTheirOwnRule(string path)
     {
         var result = Validate(h => h with { IdentityFile = path });

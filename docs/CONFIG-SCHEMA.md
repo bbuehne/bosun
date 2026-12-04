@@ -193,7 +193,8 @@ Reject the whole config, keep the previous one, and surface the error if any of:
     or absent value is not this rule's business: with `tmux = true` it is
     `tmux-requires-session` (below), and with `tmux = false` it is fine.
   - `invalid-identity-file-characters` — `identity_file` contains a double quote (`"`), `%`, `!`
-    or a control character (newline, tab, NUL, ...). The path is placed inside double quotes in a
+    or a control character (newline, tab, NUL, ...), or ends with a backslash (which would turn the
+    closing quote into a literal `\"`). The path is placed inside double quotes in a
     `cmd.exe` command line, where these are the characters that break out of the quotes or are
     expanded. Only a leading `~` is ever expanded (`ExpandHome`), so `%VAR%` was never supported.
     This rule is separate from `identity-file-not-found`; a path can trip both.

@@ -382,11 +382,14 @@ public static class ConfigValidator
 
         // The path is written inside double quotes into a cmd.exe command line. Only a leading '~'
         // is ever expanded (ExpandHome), so '%VAR%' was never supported and loses nothing here.
-        if (host.IdentityFile is not null && host.IdentityFile.Any(c => c is '"' or '%' or '!' || char.IsControl(c)))
+        // A trailing backslash would turn the closing quote into a literal \" when Windows splits
+        // the arguments, so -i would swallow the rest of the line.
+        if (host.IdentityFile is not null
+            && (host.IdentityFile.Any(c => c is '"' or '%' or '!' || char.IsControl(c)) || host.IdentityFile.EndsWith('\\')))
         {
             errors.Add(new ConfigValidationError(
                 "invalid-identity-file-characters",
-                $"hosts.{host.Key}: identity_file must not contain a double quote, '%', '!' or a control character (the path is placed inside a cmd.exe command line)"));
+                $"hosts.{host.Key}: identity_file must not contain a double quote, '%', '!' or a control character, or end with a backslash (the path is placed inside a cmd.exe command line)"));
         }
     }
 
