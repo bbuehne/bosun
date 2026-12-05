@@ -243,7 +243,9 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             _pendingSelfWriteText = writtenText;
         }
 
-        ConfigChanged?.Invoke(this, new ConfigChangedEventArgs(config));
+        // On HostConfigWriter's caller thread: the file is already written, so a throwing handler
+        // must not turn a successful save into a reported failure (bs-yyjw).
+        RaiseToEach(ConfigChanged, new ConfigChangedEventArgs(config), nameof(ConfigChanged));
     }
 
     /// <summary>
@@ -475,7 +477,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             SettleLocked(sequence);
         }
 
-        ConfigChanged?.Invoke(this, new ConfigChangedEventArgs(parsed));
+        RaiseToEach(ConfigChanged, new ConfigChangedEventArgs(parsed), nameof(ConfigChanged));
     }
 
     private void RetryOrSurface(int attempt, long sequence, IReadOnlyList<string> errors)
@@ -521,7 +523,34 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             SettleLocked(sequence);
         }
 
-        ConfigReloadFailed?.Invoke(this, failure);
+        RaiseToEach(ConfigReloadFailed, failure, nameof(ConfigReloadFailed));
+    }
+
+    /// <summary>
+    /// Delivers an event to each subscriber separately (bs-n80q). A plain multicast invoke stops at
+    /// the first handler that throws, so the subscribers after it (for example the health reporter)
+    /// would never hear of the change or the failure. Each handler's exception is logged and the
+    /// rest still run; nothing propagates to the raiser, which is a timer thread (bs-qgz4) or the
+    /// host editor's save (bs-yyjw). The outcome has always been recorded before this is called.
+    /// </summary>
+    private void RaiseToEach<TArgs>(EventHandler<TArgs>? handlers, TArgs args, string eventName)
+    {
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((EventHandler<TArgs>)handler).Invoke(this, args);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "A {EventName} handler threw for {ConfigPath}; the other handlers still ran", eventName, _path);
+            }
+        }
     }
 
     /// <summary>
