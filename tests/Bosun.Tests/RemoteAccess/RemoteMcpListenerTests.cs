@@ -380,6 +380,12 @@ public sealed class RemoteMcpListenerTests : IDisposable
         release.SetResult();
         await starting;
 
+        // The reload raised mid-start is queued behind the first start, and resumes on the thread
+        // pool once that start releases the listener -- possibly after 'await starting' returns.
+        // Wait (bounded) for it to finish before asserting (bs-tgqr). The first server is stopped
+        // before the second is created, so IsListening with two created means the second is up.
+        await WaitUntilAsync(() => _factory.Created.Count == 2 && _listener.IsListening);
+
         Assert.Equal(2, _factory.Created.Count);
         Assert.Equal(50002, _factory.Created[^1].Options.Port);
         Assert.True(_factory.Created[0].Server.Disposed);
@@ -444,6 +450,20 @@ public sealed class RemoteMcpListenerTests : IDisposable
     // ---------------------------------------------------------------------------------------------
     // fakes
     // ---------------------------------------------------------------------------------------------
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("The listener did not reach the expected state within 10 seconds.");
+            }
+
+            await Task.Delay(10);
+        }
+    }
 
     private sealed class FakeStore(BosunConfig initial) : IHostConfigStore
     {
