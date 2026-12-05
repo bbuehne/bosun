@@ -27,4 +27,14 @@
     <InternalsVisibleTo Include="Bosun.Remote.Tests" />
   </ItemGroup>
 
+  <!-- ADR-024 addendum 2026-12-04: the MCP layer runs on ASP.NET Core / Kestrel. -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.1" />
+  </ItemGroup>
+
 </Project>
