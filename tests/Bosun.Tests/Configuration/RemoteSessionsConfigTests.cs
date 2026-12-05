@@ -86,7 +86,7 @@ public sealed class RemoteSessionsConfigTests
     public void Parse_DevelopmentArea_BindsLiterally_PercentVarUnexpanded()
     {
         var config = ConfigParser.Parse(
-            "[remote_sessions]\nenabled = true\ndevelopment_area = \"%USERPROFILE%\\\\Development\"\n");
+            "[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = \"%USERPROFILE%\\\\Development\"\n");
 
         Assert.Equal(@"%USERPROFILE%\Development", config.RemoteSessions.DevelopmentArea);
     }
@@ -106,7 +106,7 @@ public sealed class RemoteSessionsConfigTests
         // Same as [claude_sessions] and [global]: Tomlyn ignores keys the schema does not name, and
         // the parser does not add an unknown-key check of its own. Pinned so a change is deliberate.
         var config = ConfigParser.Parse(
-            "[remote_sessions]\nenabled = true\ndevelopment_area = 'D:\\dev'\ndevelopmnt_area = 'oops'\n");
+            "[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = 'D:\\dev'\ndevelopmnt_area = 'oops'\n");
 
         Assert.True(config.RemoteSessions.Enabled);
         Assert.Equal(@"D:\dev", config.RemoteSessions.DevelopmentArea);
@@ -136,7 +136,7 @@ public sealed class RemoteSessionsConfigTests
 
         Assert.False(config.RemoteSessions.Enabled);
         Assert.Contains("# [remote_sessions]", text, StringComparison.Ordinal);
-        Assert.Contains("# development_area = \"%USERPROFILE%", text, StringComparison.Ordinal);
+        Assert.Contains("# development_area        = \"%USERPROFILE%", text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -156,7 +156,7 @@ public sealed class RemoteSessionsConfigTests
     [Fact]
     public void ResolveDevelopmentArea_ExpandsThroughTheInjectedExpander_AndLeavesTheModelLiteral()
     {
-        var config = new RemoteSessionsConfig { Enabled = true, DevelopmentArea = @"%USERPROFILE%\Development" };
+        var config = new RemoteSessionsConfig { Enabled = true, TunnelHostname = "bosun.example.com", AccessTeamDomain = "yourteam.cloudflareaccess.com", AccessAudience = "aud-tag", AllowedEmail = "you@example.com", DevelopmentArea = @"%USERPROFILE%\Development" };
 
         var resolved = config.ResolveDevelopmentArea(FakeExpand);
 
@@ -226,7 +226,7 @@ public sealed class RemoteSessionsConfigTests
     [Fact]
     public void ResolveDevelopmentArea_DoesNotCheckThatTheFolderExists()
     {
-        var config = new RemoteSessionsConfig { Enabled = true, DevelopmentArea = @"Z:\does\not\exist" };
+        var config = new RemoteSessionsConfig { Enabled = true, TunnelHostname = "bosun.example.com", AccessTeamDomain = "yourteam.cloudflareaccess.com", AccessAudience = "aud-tag", AllowedEmail = "you@example.com", DevelopmentArea = @"Z:\does\not\exist" };
 
         Assert.Equal(@"Z:\does\not\exist", config.ResolveDevelopmentArea(s => s));
     }
@@ -255,7 +255,7 @@ public sealed class RemoteSessionsConfigTests
     [Fact]
     public void Validate_EnabledWithoutDevelopmentArea_IsRejected_NoDefaultFolderIsGuessed()
     {
-        var config = ConfigParser.Parse("[remote_sessions]\nenabled = true\n\n" + OneHost);
+        var config = ConfigParser.Parse("[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\n\n" + OneHost);
 
         var result = Validate(config);
 
@@ -270,7 +270,7 @@ public sealed class RemoteSessionsConfigTests
     public void Validate_EnabledWithBlankDevelopmentArea_IsRejectedAsMissing(string blank)
     {
         var config = ConfigParser.Parse(
-            $"[remote_sessions]\nenabled = true\ndevelopment_area = \"{blank}\"\n\n{OneHost}");
+            $"[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = \"{blank}\"\n\n{OneHost}");
 
         var result = Validate(config);
 
@@ -341,7 +341,7 @@ public sealed class RemoteSessionsConfigTests
     public void Validate_PercentVarInTheArea_IsValid()
     {
         var config = ConfigParser.Parse(
-            "[remote_sessions]\nenabled = true\ndevelopment_area = \"%USERPROFILE%\\\\Development\"\n\n" + OneHost);
+            "[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = \"%USERPROFILE%\\\\Development\"\n\n" + OneHost);
 
         var result = Validate(config);
 
@@ -370,7 +370,7 @@ public sealed class RemoteSessionsConfigTests
     {
         // docs/CONFIG-SCHEMA.md: a config violating two rules reports both.
         var config = ConfigParser.Parse(
-            "[global]\nfailures_before_unmount = 0\n\n[remote_sessions]\nenabled = true\n\n" + OneHost);
+            "[global]\nfailures_before_unmount = 0\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\n\n" + OneHost);
 
         var result = Validate(config);
 
@@ -384,7 +384,7 @@ public sealed class RemoteSessionsConfigTests
     public void WriteThenParse_EnabledWithArea_SurvivesWithThePercentVarStillLiteral()
     {
         var original = ConfigParser.Parse(
-            "[remote_sessions]\nenabled = true\ndevelopment_area = \"%USERPROFILE%\\\\Development\"\n\n" + OneHost);
+            "[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = \"%USERPROFILE%\\\\Development\"\n\n" + OneHost);
 
         var text = HostConfigTomlWriter.Write(original);
         var roundTripped = ConfigParser.Parse(text, "round-tripped");
@@ -426,7 +426,7 @@ public sealed class RemoteSessionsConfigTests
         // host in the current model and serialize the whole thing. [remote_sessions] must ride along,
         // and must not disturb [claude_sessions].
         var current = ConfigParser.Parse(
-            "[claude_sessions]\nenabled = false\n\n[remote_sessions]\nenabled = true\ndevelopment_area = 'D:\\dev'\n\n" + OneHost);
+            "[claude_sessions]\nenabled = false\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = 'D:\\dev'\n\n" + OneHost);
         var edited = current with
         {
             Hosts = new Dictionary<string, HostConfig>
@@ -452,7 +452,7 @@ public sealed class RemoteSessionsConfigTests
     {
         Global = new GlobalConfig(),
         Hosts = new Dictionary<string, HostConfig>(),
-        RemoteSessions = new RemoteSessionsConfig { Enabled = true, DevelopmentArea = area },
+        RemoteSessions = new RemoteSessionsConfig { Enabled = true, TunnelHostname = "bosun.example.com", AccessTeamDomain = "yourteam.cloudflareaccess.com", AccessAudience = "aud-tag", AllowedEmail = "you@example.com", DevelopmentArea = area },
     };
 
     private static string ReadExampleConfig()

@@ -51,4 +51,8 @@
     <PackageReference Include="Tomlyn" Version="2.10.1" />
   </ItemGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\Bosun.Remote\Bosun.Remote.csproj" />
+  </ItemGroup>
+
 </Project>

@@ -103,10 +103,11 @@ public sealed record RemoteMcpServerOptions
         return errors;
     }
 
-    // A DNS name only: letters, digits, '-' and '.', not an IP address, no scheme, port or path.
+    // Public so Bosun's config validator applies the same host-name rule as Validate() rather than a copy
+    // of it (bs-4xw.21). A DNS name only: letters, digits, '-' and '.', not an IP address, no scheme, port or path.
     // IP literals and "localhost" are refused because pinning Host to a loopback name would defeat
     // the check that blocks DNS rebinding.
-    private static bool IsBareHostName(string? value, out string problem)
+    public static bool IsBareHostName(string? value, out string problem)
     {
         problem = "";
         if (string.IsNullOrWhiteSpace(value))

@@ -82,10 +82,17 @@ internal static class FirstRunConfigTemplate
 
             # Start and resume Claude Code sessions remotely, from a Claude chat (ADR-024). Off unless
             # you set it. When enabled, development_area is required. If the folder goes missing the
-            # remote tools stop working, but Bosun itself keeps running.
+            # remote tools stop working, but Bosun itself keeps running. The tunnel and Access settings
+            # are required too; the service token's secret never goes in this file.
             # [remote_sessions]
-            # enabled          = false
-            # development_area = "%USERPROFILE%\\Development"
+            # enabled                 = false
+            # development_area        = "%USERPROFILE%\\Development"
+            # listen_port             = 47821                          # loopback port cloudflared points at; this is the default
+            # tunnel_hostname         = "bosun.example.com"            # the public name of the tunnel
+            # access_team_domain      = "yourteam.cloudflareaccess.com"
+            # access_audience         = "<the Access application's AUD tag>"
+            # allowed_email           = "you@example.com"              # at least one of allowed_email ...
+            # service_token_client_id = "<CF-Access-Client-Id>"        # ... or service_token_client_id
 
 
             # An always-on box on the LAN. Persistent mount, quiet session.
