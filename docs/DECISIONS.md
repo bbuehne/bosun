@@ -3111,6 +3111,10 @@ win-x64. A plain console app was 70.1 MB; the same with ASP.NET Core and the SDK
 was 100.6 MB. About **30 MB** is added to `Bosun.exe` once `Bosun` references `Bosun.Remote`. The
 token library is not in that figure. Accepted.
 
+Measured on the real app (`bs-4xw.21`, 2026-12-04), once `Bosun` references `Bosun.Remote`: the
+same publish of `Bosun.exe` went from 63.1 MB to 75.0 MB, about **12 MB**, token library included.
+The scratch figure above overstated the cost.
+
 Scope of `bs-4xw.10`: the server, its origin checks and its tests, inside `Bosun.Remote`. The
 settings it needs (listening port, tunnel hostname, Access team domain, audience tag, the allowed
 identity) and starting it from Bosun are a separate issue, because they add configuration keys.
