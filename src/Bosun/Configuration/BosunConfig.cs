@@ -1,3 +1,5 @@
+using Bosun.Remote.Mcp;
+
 namespace Bosun.Configuration;
 
 /// <summary>
@@ -125,6 +127,37 @@ public sealed record RemoteSessionsConfig
     /// expanded.</summary>
     public string? DevelopmentArea { get; init; }
 
+    /// <summary>The default for <see cref="ListenPort"/>.</summary>
+    public const int DefaultListenPort = 47821;
+
+    /// <summary>The TCP port on <c>127.0.0.1</c> that the MCP listener binds and that
+    /// <c>cloudflared</c> points at (bs-4xw.21). Valid range 1 to 65535 when
+    /// <see cref="Enabled"/>. Written back only when it differs from <see cref="DefaultListenPort"/>.</summary>
+    public int ListenPort { get; init; } = DefaultListenPort;
+
+    /// <summary>The public host name of the tunnel, such as <c>bosun.example.com</c>: the only
+    /// <c>Host</c> header the listener accepts. Required when <see cref="Enabled"/>. Literal, as
+    /// written.</summary>
+    public string? TunnelHostname { get; init; }
+
+    /// <summary>The Cloudflare Zero Trust team domain, such as <c>yourteam.cloudflareaccess.com</c>.
+    /// Required when <see cref="Enabled"/>.</summary>
+    public string? AccessTeamDomain { get; init; }
+
+    /// <summary>The Access application's AUD tag. Required when <see cref="Enabled"/>.</summary>
+    public string? AccessAudience { get; init; }
+
+    /// <summary>The one email address a signed-in person token may carry. When
+    /// <see cref="Enabled"/>, this or <see cref="ServiceTokenClientId"/> must be set; a blank value
+    /// counts as not set.</summary>
+    public string? AllowedEmail { get; init; }
+
+    /// <summary>The Client ID of the one service token that may call (the
+    /// <c>CF-Access-Client-Id</c> value). When <see cref="Enabled"/>, this or
+    /// <see cref="AllowedEmail"/> must be set; a blank value counts as not set. Not a secret: the
+    /// secret half never goes in this file.</summary>
+    public string? ServiceTokenClientId { get; init; }
+
     /// <summary><see cref="DevelopmentArea"/> with <c>%VAR%</c> environment-variable tokens
     /// expanded, or <see langword="null"/> when no usable area is configured: the literal is null or
     /// blank, or it expands to a blank string (an unset variable can do that). Never returns an
@@ -144,6 +177,22 @@ public sealed record RemoteSessionsConfig
         var expanded = (expandEnvironmentVariables ?? Environment.ExpandEnvironmentVariables)(DevelopmentArea);
         return string.IsNullOrWhiteSpace(expanded) ? null : expanded;
     }
+
+    /// <summary>The listener settings (bs-4xw.21) as <see cref="RemoteMcpServerOptions"/>, with the
+    /// string values passed on exactly as written, except that a blank <see cref="AllowedEmail"/> or
+    /// <see cref="ServiceTokenClientId"/> becomes <see langword="null"/> (not set). The validator
+    /// builds the same options and runs <see cref="RemoteMcpServerOptions.Validate"/> on them, so a
+    /// config that validates always yields options the server accepts. Says nothing about
+    /// <see cref="Enabled"/>: the caller decides whether to listen.</summary>
+    public RemoteMcpServerOptions ToMcpServerOptions() => new()
+    {
+        Port = ListenPort,
+        TunnelHostname = TunnelHostname ?? "",
+        AccessTeamDomain = AccessTeamDomain ?? "",
+        AccessAudience = AccessAudience ?? "",
+        AllowedEmail = string.IsNullOrWhiteSpace(AllowedEmail) ? null : AllowedEmail,
+        AllowedServiceTokenClientId = string.IsNullOrWhiteSpace(ServiceTokenClientId) ? null : ServiceTokenClientId,
+    };
 }
 
 /// <summary>One <c>[hosts.&lt;key&gt;]</c> entry.</summary>

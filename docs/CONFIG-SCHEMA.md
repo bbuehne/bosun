@@ -99,8 +99,14 @@ Not per host: a Claude Code session is not tied to a configured SSH host.
 
 ```toml
 [remote_sessions]
-enabled          = false                        # start and resume Claude Code sessions remotely; ADR-024
-development_area = "%USERPROFILE%\\Development"  # required when enabled
+enabled                 = false                          # start and resume Claude Code sessions remotely; ADR-024
+development_area        = "%USERPROFILE%\\Development"  # required when enabled
+listen_port             = 47821                          # optional; loopback port cloudflared points at
+tunnel_hostname         = "bosun.example.com"            # required when enabled
+access_team_domain      = "yourteam.cloudflareaccess.com"  # required when enabled
+access_audience         = "<AUD tag>"                    # required when enabled
+allowed_email           = "you@example.com"              # one of these two is required when enabled
+service_token_client_id = "<CF-Access-Client-Id>"        #   (both may be set)
 ```
 
 Off when the table is absent. When `enabled = true`, a missing or blank `development_area` is a
@@ -110,8 +116,39 @@ has been renamed or deleted leaves the remote tools unavailable while the rest o
 Terminal profiles, reloads, host saves) keeps running. `%VAR%` tokens are kept literal and
 expanded at use, as `rclone_config_path` is. Kept separate from `[claude_sessions]`: restore acts only
 on the machine, these tools open a way in from outside. The table is bound, validated and written back
-by `HostConfigTomlWriter` (bs-4xw.6); nothing uses it yet. Expansion happens in one place,
+by `HostConfigTomlWriter` (bs-4xw.6). Expansion happens in one place,
 `RemoteSessionsConfig.ResolveDevelopmentArea`.
+
+The other keys configure the listener that a remote caller reaches through the Cloudflare Tunnel
+(ADR-024, bs-4xw.21). Every one of them is read as written: no trimming, no case change.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `listen_port` | integer, default `47821` | The TCP port Bosun listens on, on `127.0.0.1` only; `cloudflared` is pointed at it. Valid range `1`-`65535`. |
+| `tunnel_hostname` | string | The tunnel's public host name, such as `bosun.example.com`. It is the only `Host` header the listener accepts. A bare DNS name: no scheme, port or path, not an IP address, not `localhost`. |
+| `access_team_domain` | string | The Cloudflare Zero Trust team domain, such as `yourteam.cloudflareaccess.com`. A bare DNS name, as above. Bosun trusts tokens signed with the keys that domain publishes. |
+| `access_audience` | string | The Access application's AUD tag. A token must carry it. |
+| `allowed_email` | string, optional | The one email address a signed-in person may use. A blank value counts as not set. |
+| `service_token_client_id` | string, optional | The Client ID of the one service token that may call (the `CF-Access-Client-Id` value). A blank value counts as not set. It is an identifier, not a secret: the token's secret never goes in this file. |
+
+Bosun listens only while `enabled = true` and every setting above is valid. Nothing binds when
+`enabled` is `false`, whatever the other keys say.
+
+**Round trip.** The string keys are written back when set, exactly as written, and left out when
+absent (a blank string stays a blank string). `listen_port` is written back only when it is not
+`47821`, as `[session]`'s defaulted keys are: an explicit `listen_port = 47821` is read, but the
+file Bosun writes after a host edit leaves it out, and the meaning is the same. All of them are
+written while `enabled = false`, so switching the feature off keeps the setup.
+
+**Reloads.** Bosun starts or stops the listener to match `[remote_sessions]` each time
+`hosts.toml` reloads and the table has changed: switching `enabled` off stops it, and an edit to a
+running listener's settings restarts it. A host edit that leaves the table alone does nothing to it.
+
+**When the listener cannot start** (the development folder is unusable, the port is taken, or the
+server throws), nothing listens, the reason is logged, and Bosun shows the Degraded health issue
+`remote.listener-failed`. Mounts, Terminal profiles and everything else keep running. Bosun tries
+again the next time `hosts.toml` reloads successfully, and when Bosun restarts. The issue clears
+when a start succeeds or the feature is switched off.
 
 ## Unknown tables and keys
 
@@ -284,6 +321,23 @@ Reject the whole config, keep the previous one, and surface the error if any of:
   switches off only the remote tools; each tool checks the folder when it runs (bs-4xw.16). Nothing
   in `[remote_sessions]` is checked while `enabled` is `false`, so a stale path in a disabled table
   does not stop Bosun starting.
+- with `remote_sessions.enabled = true` (bs-4xw.21), each of these is an error; none is checked
+  while `enabled` is `false`:
+  - `listen_port` outside `1`-`65535` (rule `remote-sessions-listen-port-invalid`)
+  - `tunnel_hostname` missing or blank (`remote-sessions-tunnel-hostname-required`), or not a bare
+    public DNS host name (`remote-sessions-tunnel-hostname-invalid`)
+  - `access_team_domain` missing or blank (`remote-sessions-access-team-domain-required`), or not a
+    bare public DNS host name (`remote-sessions-access-team-domain-invalid`)
+  - `access_audience` missing or blank (`remote-sessions-access-audience-required`)
+  - neither `allowed_email` nor `service_token_client_id` set (`remote-sessions-identity-required`);
+    either one alone is enough
+  - `allowed_email` or `service_token_client_id` with leading or trailing whitespace
+    (`remote-sessions-allowed-email-invalid`, `remote-sessions-service-token-client-id-invalid`)
+  - any other problem the listener's own options check finds (`remote-sessions-options-invalid`).
+    The validator runs that check on the options the config would build, so a config that
+    validates always yields options the listener accepts.
+  Whether the port is free is not checked here: it is a runtime failure, reported as the
+  `remote.listener-failed` health issue.
 
 **Note on "duplicate host key":** this cannot actually reach `ConfigValidator`.
 Tomlyn rejects a TOML document that redefines a table (`[hosts.jump]` appearing

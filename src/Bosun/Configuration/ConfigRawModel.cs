@@ -39,6 +39,24 @@ internal sealed class RemoteSessionsConfigRaw
 
     [TomlPropertyName("development_area")]
     public string? DevelopmentArea { get; set; }
+
+    [TomlPropertyName("listen_port")]
+    public int? ListenPort { get; set; }
+
+    [TomlPropertyName("tunnel_hostname")]
+    public string? TunnelHostname { get; set; }
+
+    [TomlPropertyName("access_team_domain")]
+    public string? AccessTeamDomain { get; set; }
+
+    [TomlPropertyName("access_audience")]
+    public string? AccessAudience { get; set; }
+
+    [TomlPropertyName("allowed_email")]
+    public string? AllowedEmail { get; set; }
+
+    [TomlPropertyName("service_token_client_id")]
+    public string? ServiceTokenClientId { get; set; }
 }
 
 internal sealed class GlobalConfigRaw

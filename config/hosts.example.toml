@@ -31,9 +31,17 @@ start_with_windows              = true
 # When enabled, development_area is required: Bosun acts only inside it. If the folder goes missing
 # the remote tools stop working, but Bosun itself keeps running. %VAR% tokens are expanded when used.
 # Not per host.
+# With enabled = true, tunnel_hostname, access_team_domain, access_audience, and at least one of
+# allowed_email and service_token_client_id are required too. The service token's secret never goes here.
 # [remote_sessions]
-# enabled          = false
-# development_area = "%USERPROFILE%\\Development"
+# enabled                 = false
+# development_area        = "%USERPROFILE%\\Development"
+# listen_port             = 47821                          # loopback port cloudflared points at; this is the default
+# tunnel_hostname         = "bosun.example.com"            # the public name of the tunnel
+# access_team_domain      = "yourteam.cloudflareaccess.com"
+# access_audience         = "<the Access application's AUD tag>"
+# allowed_email           = "you@example.com"              # at least one of allowed_email ...
+# service_token_client_id = "<CF-Access-Client-Id>"        # ... or service_token_client_id
 
 
 # An always-on box on the LAN. Persistent mount, quiet session.

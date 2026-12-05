@@ -152,7 +152,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         // that the parser half-undoes). Each host edit is a rewrite, so drift compounds per save.
         var config = ConfigParser.Parse(RichBody) with
         {
-            RemoteSessions = new RemoteSessionsConfig { Enabled = true, DevelopmentArea = area },
+            RemoteSessions = new RemoteSessionsConfig { Enabled = true, TunnelHostname = "bosun.example.com", AccessTeamDomain = "yourteam.cloudflareaccess.com", AccessAudience = "aud-tag", AllowedEmail = "you@example.com", DevelopmentArea = area },
         };
 
         var first = HostConfigTomlWriter.Write(config);
@@ -170,7 +170,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         var name = SetProcessVariable(@"C:\SENTINEL-EXPANDED");
         var literal = $@"%{name}%\dev";
 
-        var parsed = ConfigParser.Parse($"[remote_sessions]\nenabled = true\ndevelopment_area = '{literal}'\n");
+        var parsed = ConfigParser.Parse($"[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = '{literal}'\n");
         var written = HostConfigTomlWriter.Write(parsed);
 
         Assert.Equal(literal, parsed.RemoteSessions.DevelopmentArea);
@@ -188,7 +188,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         // so its keys bind into that host, or [claude_sessions] overwritten. The existing suite checks
         // one renamed display name; this checks every section.
         var original = ConfigParser.Parse(
-            RichBody + "\n\n[remote_sessions]\nenabled = true\ndevelopment_area = 'D:\\dev'\n");
+            RichBody + "\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = 'D:\\dev'\n");
 
         var reparsed = ConfigParser.Parse(HostConfigTomlWriter.Write(original), "round-trip");
 
@@ -219,17 +219,17 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
     // ===================================================================================
 
     [Theory]
-    [InlineData("remote_sessions = { enabled = true, development_area = 'D:\\dev' }")]
-    [InlineData("remote_sessions.enabled = true\nremote_sessions.development_area = 'D:\\dev'")]
-    [InlineData("[remote_sessions]\nenabled = true\ndevelopment_area = \"D:\\\\dev\"")]
-    [InlineData("[remote_sessions]\nenabled = true\ndevelopment_area = '''D:\\dev'''")]
+    [InlineData("remote_sessions = { enabled = true, tunnel_hostname = 'bosun.example.com', access_team_domain = 'yourteam.cloudflareaccess.com', access_audience = 'aud-tag', allowed_email = 'you@example.com', development_area = 'D:\\dev' }")]
+    [InlineData("remote_sessions.enabled = true\nremote_sessions.tunnel_hostname = 'bosun.example.com'\nremote_sessions.access_team_domain = 'yourteam.cloudflareaccess.com'\nremote_sessions.access_audience = 'aud-tag'\nremote_sessions.allowed_email = 'you@example.com'\nremote_sessions.development_area = 'D:\\dev'")]
+    [InlineData("[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = \"D:\\\\dev\"")]
+    [InlineData("[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = '''D:\\dev'''")]
     public void Parse_EquivalentTomlSpellings_BindIdentically(string table)
     {
         // Bug class: binding that depends on the [table] header form (a text pre-pass, or a
         // hand-rolled section reader) rather than the TOML data model. All four are the same TOML.
         var config = ConfigParser.Parse(table + "\n");
 
-        Assert.Equal(new RemoteSessionsConfig { Enabled = true, DevelopmentArea = @"D:\dev" }, config.RemoteSessions);
+        Assert.Equal(new RemoteSessionsConfig { Enabled = true, TunnelHostname = "bosun.example.com", AccessTeamDomain = "yourteam.cloudflareaccess.com", AccessAudience = "aud-tag", AllowedEmail = "you@example.com", DevelopmentArea = @"D:\dev" }, config.RemoteSessions);
     }
 
     [Fact]
@@ -238,7 +238,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         // Bug class: a parser (or a future writer change) that only recognises [remote_sessions]
         // near the top. Users append new tables at the end of hosts.toml; that must still work and
         // must not leave the hosts disturbed.
-        var config = ConfigParser.Parse(RichBody + "\n\n[remote_sessions]\nenabled = true\ndevelopment_area = 'D:\\dev'\n");
+        var config = ConfigParser.Parse(RichBody + "\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = 'D:\\dev'\n");
 
         Assert.True(config.RemoteSessions.Enabled);
         Assert.Equal(@"D:\dev", config.RemoteSessions.DevelopmentArea);
@@ -477,7 +477,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         var dir = CreateTempDirectory();
         var config = ConfigParser.Parse(RichBody) with
         {
-            RemoteSessions = new RemoteSessionsConfig { Enabled = true, DevelopmentArea = dir },
+            RemoteSessions = new RemoteSessionsConfig { Enabled = true, TunnelHostname = "bosun.example.com", AccessTeamDomain = "yourteam.cloudflareaccess.com", AccessAudience = "aud-tag", AllowedEmail = "you@example.com", DevelopmentArea = dir },
         };
 
         var result = ConfigValidator.Validate(config, AlwaysExists);
@@ -504,7 +504,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         harness.Reload(
             RichBody.Replace("rclone_rc_port                      = 5599", "rclone_rc_port = 6000", StringComparison.Ordinal)
                     .Replace("display_name  = \"NAS\"", "display_name  = \"NAS changed\"", StringComparison.Ordinal)
-            + "\n\n[remote_sessions]\nenabled = true\n");
+            + "\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\n");
 
         Assert.Same(before, harness.Store.Current);
         Assert.Equal(0, changes);
@@ -525,7 +525,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         harness.Store.ConfigReloadFailed += (_, e) => failures.Add(e);
         var missing = MissingDirectory();
 
-        harness.Reload(RichBody + $"\n\n[remote_sessions]\nenabled = true\ndevelopment_area = '{missing}'\n");
+        harness.Reload(RichBody + $"\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = '{missing}'\n");
 
         Assert.Empty(failures);
         Assert.True(harness.Store.Current.RemoteSessions.Enabled);
@@ -543,7 +543,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         BosunConfig? changed = null;
         harness.Store.ConfigChanged += (_, e) => changed = e.Config;
 
-        harness.Reload(RichBody + $"\n\n[remote_sessions]\nenabled = true\ndevelopment_area = '%{name}%'\n");
+        harness.Reload(RichBody + $"\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = '%{name}%'\n");
 
         Assert.NotNull(changed);
         Assert.Same(changed, harness.Store.Current);
@@ -558,7 +558,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         // (any edit, even an unrelated one) is adopted, not rejected. A missing folder switches off
         // only the remote tools; it must not freeze the rest of the config.
         var dir = CreateTempDirectory();
-        var withArea = RichBody + $"\n\n[remote_sessions]\nenabled = true\ndevelopment_area = '{dir}'\n";
+        var withArea = RichBody + $"\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = '{dir}'\n";
         using var harness = StoreHarness.Load(withArea);
         var before = harness.Store.Current;
         Directory.Delete(dir);
@@ -583,10 +583,10 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         // Bug class: a store that latches after one validation failure. Fixing the file must work.
         var dir = CreateTempDirectory();
         using var harness = StoreHarness.Load(RichBody);
-        harness.Reload(RichBody + "\n\n[remote_sessions]\nenabled = true\n");
+        harness.Reload(RichBody + "\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\n");
         Assert.False(harness.Store.Current.RemoteSessions.Enabled);
 
-        harness.Reload(RichBody + $"\n\n[remote_sessions]\nenabled = true\ndevelopment_area = '{dir}'\n");
+        harness.Reload(RichBody + $"\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = '{dir}'\n");
 
         Assert.True(harness.Store.Current.RemoteSessions.Enabled);
         Assert.Equal(dir, harness.Store.Current.RemoteSessions.DevelopmentArea);
@@ -599,11 +599,11 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         // A validator that checked the area regardless of `enabled` would trap the user: they could
         // neither fix the folder (it is gone) nor switch the feature off.
         var dir = CreateTempDirectory();
-        var enabled = RichBody + $"\n\n[remote_sessions]\nenabled = true\ndevelopment_area = '{dir}'\n";
+        var enabled = RichBody + $"\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = '{dir}'\n";
         using var harness = StoreHarness.Load(enabled);
         Directory.Delete(dir);
 
-        harness.Reload(enabled.Replace("enabled = true\ndevelopment_area", "enabled = false\ndevelopment_area", StringComparison.Ordinal));
+        harness.Reload(enabled.Replace("enabled = true\ntunnel_hostname", "enabled = false\ntunnel_hostname", StringComparison.Ordinal));
 
         Assert.False(harness.Store.Current.RemoteSessions.Enabled);
         Assert.Equal(dir, harness.Store.Current.RemoteSessions.DevelopmentArea);
@@ -615,7 +615,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         // There is no previous config at startup, so the rule makes the first load fail
         // (HostConfigStore.Load: InvalidConfigException). A missing VALUE is still a config error
         // after bs-4xw.16; only a folder that does not exist is not (next test).
-        var reader = new FakeConfigFileReader { Content = RichBody + "\n\n[remote_sessions]\nenabled = true\n" };
+        var reader = new FakeConfigFileReader { Content = RichBody + "\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\n" };
         var watcher = new FakeConfigFileWatcher();
 
         var ex = Assert.Throws<InvalidConfigException>(
@@ -634,7 +634,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         var missing = MissingDirectory();
         var reader = new FakeConfigFileReader
         {
-            Content = RichBody + $"\n\n[remote_sessions]\nenabled = true\ndevelopment_area = '{missing}'\n",
+            Content = RichBody + $"\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = '{missing}'\n",
         };
         var watcher = new FakeConfigFileWatcher();
 
@@ -657,7 +657,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         // serializer. A host edit must carry [remote_sessions] through, with %VAR% unexpanded.
         var dir = CreateTempDirectory();
         var name = SetProcessVariable(dir);
-        var initial = RichBody + $"\n\n[remote_sessions]\nenabled = true\ndevelopment_area = '%{name}%'\n";
+        var initial = RichBody + $"\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = '%{name}%'\n";
         using var harness = StoreHarness.Load(initial);
         var configPath = Path.Combine(CreateTempDirectory(), "hosts.toml");
         File.WriteAllText(configPath, initial);
@@ -683,7 +683,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         // so the host save must succeed rather than be refused over a folder the host edit has
         // nothing to do with. The [remote_sessions] table rides along untouched.
         var dir = CreateTempDirectory();
-        var initial = RichBody + $"\n\n[remote_sessions]\nenabled = true\ndevelopment_area = '{dir}'\n";
+        var initial = RichBody + $"\n\n[remote_sessions]\nenabled = true\ntunnel_hostname = 'bosun.example.com'\naccess_team_domain = 'yourteam.cloudflareaccess.com'\naccess_audience = 'aud-tag'\nallowed_email = 'you@example.com'\ndevelopment_area = '{dir}'\n";
         using var harness = StoreHarness.Load(initial);
         var configPath = Path.Combine(CreateTempDirectory(), "hosts.toml");
         File.WriteAllText(configPath, initial);
@@ -706,7 +706,17 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
     {
         Global = new GlobalConfig(),
         Hosts = new Dictionary<string, HostConfig>(),
-        RemoteSessions = new RemoteSessionsConfig { Enabled = enabled, DevelopmentArea = area },
+        RemoteSessions = new RemoteSessionsConfig
+        {
+            Enabled = enabled,
+            DevelopmentArea = area,
+
+            // bs-4xw.21: a valid listener setup, so these tests keep isolating the development area rule.
+            TunnelHostname = "bosun.example.com",
+            AccessTeamDomain = "yourteam.cloudflareaccess.com",
+            AccessAudience = "aud-tag",
+            AllowedEmail = "you@example.com",
+        },
     };
 
     private string CreateTempDirectory()

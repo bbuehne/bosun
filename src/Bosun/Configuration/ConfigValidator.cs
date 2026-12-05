@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using Bosun.Rclone;
+using Bosun.Remote.Mcp;
 
 namespace Bosun.Configuration;
 
@@ -137,6 +138,93 @@ public static class ConfigValidator
             errors.Add(new ConfigValidationError(
                 "remote-sessions-development-area-required",
                 "remote_sessions.development_area is required when remote_sessions.enabled is true"));
+        }
+
+        if (remoteSessions.Enabled)
+        {
+            ValidateMcpListener(remoteSessions, errors);
+        }
+    }
+
+    // bs-4xw.21: the listener keys, checked only while enabled (an off table is never checked). Every
+    // problem RemoteMcpServerOptions.Validate() can report is covered by a rule here with a message
+    // that names the config key; the last step runs Validate() itself on the options the config would
+    // build, so a rule added to the options later cannot leave a config that validates but cannot
+    // start. Nothing here touches the network, the file system or the port: whether the port is free
+    // is a runtime matter reported through app health.
+    private static void ValidateMcpListener(RemoteSessionsConfig remoteSessions, List<ConfigValidationError> errors)
+    {
+        var before = errors.Count;
+
+        if (remoteSessions.ListenPort is < 1 or > 65535)
+        {
+            errors.Add(new ConfigValidationError(
+                "remote-sessions-listen-port-invalid",
+                $"remote_sessions.listen_port {remoteSessions.ListenPort} is not a valid TCP port (use 1 to 65535)"));
+        }
+
+        ValidateHostName(
+            remoteSessions.TunnelHostname, "tunnel_hostname", "remote-sessions-tunnel-hostname", errors);
+        ValidateHostName(
+            remoteSessions.AccessTeamDomain, "access_team_domain", "remote-sessions-access-team-domain", errors);
+
+        if (string.IsNullOrWhiteSpace(remoteSessions.AccessAudience))
+        {
+            errors.Add(new ConfigValidationError(
+                "remote-sessions-access-audience-required",
+                "remote_sessions.access_audience is required when remote_sessions.enabled is true " +
+                "(the Access application's AUD tag)"));
+        }
+
+        var hasEmail = !string.IsNullOrWhiteSpace(remoteSessions.AllowedEmail);
+        var hasServiceToken = !string.IsNullOrWhiteSpace(remoteSessions.ServiceTokenClientId);
+        if (!hasEmail && !hasServiceToken)
+        {
+            errors.Add(new ConfigValidationError(
+                "remote-sessions-identity-required",
+                "remote_sessions needs remote_sessions.allowed_email, remote_sessions.service_token_client_id, " +
+                "or both, when remote_sessions.enabled is true"));
+        }
+
+        if (hasEmail && remoteSessions.AllowedEmail!.Trim() != remoteSessions.AllowedEmail)
+        {
+            errors.Add(new ConfigValidationError(
+                "remote-sessions-allowed-email-invalid",
+                "remote_sessions.allowed_email has leading or trailing whitespace"));
+        }
+
+        if (hasServiceToken && remoteSessions.ServiceTokenClientId!.Trim() != remoteSessions.ServiceTokenClientId)
+        {
+            errors.Add(new ConfigValidationError(
+                "remote-sessions-service-token-client-id-invalid",
+                "remote_sessions.service_token_client_id has leading or trailing whitespace"));
+        }
+
+        if (errors.Count != before)
+        {
+            return;
+        }
+
+        var leftover = remoteSessions.ToMcpServerOptions().Validate();
+        if (leftover.Count > 0)
+        {
+            errors.Add(new ConfigValidationError(
+                "remote-sessions-options-invalid",
+                "remote_sessions cannot start the remote listener: " + string.Join(" ", leftover)));
+        }
+    }
+
+    private static void ValidateHostName(string? value, string key, string ruleBase, List<ConfigValidationError> errors)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            errors.Add(new ConfigValidationError(
+                ruleBase + "-required",
+                $"remote_sessions.{key} is required when remote_sessions.enabled is true"));
+        }
+        else if (!RemoteMcpServerOptions.IsBareHostName(value, out var problem))
+        {
+            errors.Add(new ConfigValidationError(ruleBase + "-invalid", $"remote_sessions.{key} {problem}"));
         }
     }
 

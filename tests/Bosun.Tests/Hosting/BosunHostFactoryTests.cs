@@ -115,6 +115,52 @@ public sealed class BosunHostFactoryTests : IDisposable
     }
 
     [Fact]
+    public void CreateHost_RegistersTheRemoteListener_AfterTheOrchestrator_AndOpensNothingUntilStarted()
+    {
+        // bs-4xw.21: the listener is a hosted service of its own. Registered after the orchestrator so the
+        // config is loaded before it starts and it stops first on the way out. Building the host and
+        // constructing the service must open no socket: only StartAsync with the feature on can do that,
+        // and this test never starts the host.
+        using var host = BosunHostFactory.CreateHost(new BosunHostOptions
+        {
+            LogDirectory = _logDirectory,
+            ConfigPath = Path.Combine(_logDirectory, "hosts.toml"),
+        });
+
+        var hosted = host.Services.GetServices<IHostedService>().ToList();
+
+        var orchestratorIndex = hosted.FindIndex(s => s is Bosun.Hosting.StartupOrchestrator);
+        var listenerIndex = hosted.FindIndex(s => s is Bosun.RemoteAccess.RemoteMcpListener);
+        Assert.True(orchestratorIndex >= 0);
+        Assert.True(listenerIndex > orchestratorIndex);
+        Assert.False(((Bosun.RemoteAccess.RemoteMcpListener)hosted[listenerIndex]).IsListening);
+        Assert.IsType<Bosun.RemoteAccess.RemoteMcpServerFactory>(
+            host.Services.GetRequiredService<Bosun.RemoteAccess.IRemoteMcpServerFactory>());
+    }
+
+    [Fact]
+    public async Task RemoteListener_WhenTheOrchestratorSawNoUsableConfig_StartsNothingAndDoesNotThrow()
+    {
+        // The host-factory accessor treats a config that never loaded as "nothing to read": starting the
+        // listener alone (not the orchestrator, which would spawn rclone) must be a quiet no-op.
+        using var host = BosunHostFactory.CreateHost(new BosunHostOptions
+        {
+            LogDirectory = _logDirectory,
+            ConfigPath = Path.Combine(_logDirectory, "hosts.toml"),
+        });
+        var listener = host.Services.GetServices<IHostedService>()
+            .OfType<Bosun.RemoteAccess.RemoteMcpListener>().Single();
+
+        await listener.StartAsync(CancellationToken.None);
+        await listener.StopAsync(CancellationToken.None);
+
+        Assert.False(listener.IsListening);
+        Assert.DoesNotContain(
+            host.Services.GetRequiredService<Bosun.Health.IAppHealth>().Current.Issues,
+            i => i.Code == Bosun.Health.HealthIssueCodes.RemoteListenerFailed);
+    }
+
+    [Fact]
     public void CreateHost_CreatesTheInjectedLogDirectory()
     {
         Assert.False(Directory.Exists(_logDirectory));

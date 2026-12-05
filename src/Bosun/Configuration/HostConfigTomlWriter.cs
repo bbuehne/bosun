@@ -92,6 +92,24 @@ internal static class HostConfigTomlWriter
         sb.Append("\n[remote_sessions]\n");
         AppendBool(sb, "enabled", remoteSessions.Enabled);
         AppendStringIfNotNull(sb, "development_area", remoteSessions.DevelopmentArea);
+
+        // bs-4xw.21: the listener keys follow the same rule. The string keys are written when set,
+        // literally (a blank string a user typed stays a blank string; an absent key stays absent).
+        // listen_port is written only when it differs from its documented default, as [session]'s
+        // defaulted keys are: the model holds a plain int, so "absent" and "explicitly 47821" are the
+        // same value by the time they reach this class, and re-parsing the omitted form gives the same
+        // config. Values are written even while enabled = false, so switching the feature off never
+        // throws away what the user set up.
+        if (remoteSessions.ListenPort != RemoteSessionsConfig.DefaultListenPort)
+        {
+            AppendInt(sb, "listen_port", remoteSessions.ListenPort);
+        }
+
+        AppendStringIfNotNull(sb, "tunnel_hostname", remoteSessions.TunnelHostname);
+        AppendStringIfNotNull(sb, "access_team_domain", remoteSessions.AccessTeamDomain);
+        AppendStringIfNotNull(sb, "access_audience", remoteSessions.AccessAudience);
+        AppendStringIfNotNull(sb, "allowed_email", remoteSessions.AllowedEmail);
+        AppendStringIfNotNull(sb, "service_token_client_id", remoteSessions.ServiceTokenClientId);
     }
 
     private static void WriteHost(StringBuilder sb, string key, HostConfig host)

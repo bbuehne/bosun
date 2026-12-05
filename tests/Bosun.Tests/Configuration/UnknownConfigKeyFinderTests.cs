@@ -318,6 +318,7 @@ public sealed class UnknownConfigKeyFinderTests
         // Every table the document describes is still there after the writer: nothing was dropped.
         Assert.Equal(original.RemoteSessions.Enabled, reparsed.RemoteSessions.Enabled);
         Assert.Equal(original.RemoteSessions.DevelopmentArea, reparsed.RemoteSessions.DevelopmentArea);
+        Assert.Equal(original.RemoteSessions, reparsed.RemoteSessions);
         Assert.Equal(original.ClaudeSessions.Enabled, reparsed.ClaudeSessions.Enabled);
     }
 

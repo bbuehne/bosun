@@ -61,6 +61,12 @@ public static class ConfigParser
             {
                 Enabled = raw.RemoteSessions?.Enabled ?? RemoteSessionsConfig.DefaultEnabled,
                 DevelopmentArea = raw.RemoteSessions?.DevelopmentArea,
+                ListenPort = raw.RemoteSessions?.ListenPort ?? RemoteSessionsConfig.DefaultListenPort,
+                TunnelHostname = raw.RemoteSessions?.TunnelHostname,
+                AccessTeamDomain = raw.RemoteSessions?.AccessTeamDomain,
+                AccessAudience = raw.RemoteSessions?.AccessAudience,
+                AllowedEmail = raw.RemoteSessions?.AllowedEmail,
+                ServiceTokenClientId = raw.RemoteSessions?.ServiceTokenClientId,
             },
             Hosts = hosts,
         };

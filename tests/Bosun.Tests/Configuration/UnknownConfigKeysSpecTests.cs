@@ -85,8 +85,14 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
 
     private const string RemoteSessions = """
         [remote_sessions]
-        enabled          = false
-        development_area = "%USERPROFILE%\\Development"
+        enabled                 = false
+        development_area        = "%USERPROFILE%\\Development"
+        listen_port             = 47821
+        tunnel_hostname         = "bosun.example.com"
+        access_team_domain      = "yourteam.cloudflareaccess.com"
+        access_audience         = "aud-tag"
+        allowed_email           = "you@example.com"
+        service_token_client_id = "client-id.access"
         """;
 
     /// <summary>Joins TOML fragments with newlines. A line placed directly after a fragment lands in
