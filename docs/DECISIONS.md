@@ -3115,6 +3115,35 @@ Scope of `bs-4xw.10`: the server, its origin checks and its tests, inside `Bosun
 settings it needs (listening port, tunnel hostname, Access team domain, audience tag, the allowed
 identity) and starting it from Bosun are a separate issue, because they add configuration keys.
 
+### Addendum (2026-12-04): the listener's settings and how Bosun starts it, maintainer decision A (`bs-4xw.21`)
+
+The keys are flat in `[remote_sessions]`: `listen_port` (default 47821), `tunnel_hostname`,
+`access_team_domain`, `access_audience`, `allowed_email` and `service_token_client_id`. Each one is
+documented in `docs/CONFIG-SCHEMA.md`. With `enabled = true`, the host name, team domain and
+audience are required, at least one identity is required, and the port must be 1 to 65535.
+`enabled = false` checks nothing and binds nothing. The validator reuses the options object's own
+host-name rule and runs its `Validate()` as a last step, so a config that validates always builds
+options the server accepts.
+
+Behaviour choices made while building it, recorded so they are not re-decided by accident:
+
+- A blank `allowed_email` or `service_token_client_id` counts as not set; a value with leading or
+  trailing whitespace is an error rather than silently trimmed.
+- `listen_port` is written back only when it is not the default, as `[session]`'s defaulted keys
+  are. An explicit `listen_port = 47821` in the file is read but not kept when Bosun rewrites it.
+- `RemoteMcpListener` is a hosted service of its own, registered after `StartupOrchestrator`. It is
+  independent of rclone and the supervisor. Any failure (unusable development area, port taken,
+  server exception) means nothing listens, the reason is logged, and the Degraded health issue
+  `remote.listener-failed` is shown. It never throws out of startup. It clears on a successful
+  start or when the feature is switched off.
+- **Reloads:** when a config reload changes the `[remote_sessions]` table, the running listener is
+  stopped and the new table applied (off means stopped). A reload that leaves the table as it was,
+  such as a host edit, does nothing. After a failed start the next successful reload tries again,
+  so a freed port does not need a Bosun restart. A new table that cannot start leaves the old
+  listener stopped rather than running on the old settings.
+- Cost measured on 2026-12-04, self-contained single-file win-x64 with compression: `Bosun.exe`
+  grew from 63.1 MB to 75.0 MB (about 12 MB) once `Bosun` referenced `Bosun.Remote`.
+
 ---
 
 ## ADR-025 — Mounts verify the SSH host key against the user's `known_hosts`

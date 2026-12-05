@@ -150,4 +150,13 @@ public static class HealthIssueCodes
     /// <c>WatchdogRestartNotice</c> in the new instance; cleared when the user dismisses it or after 24
     /// hours.</summary>
     public const string WatchdogRestarted = "watchdog.restarted";
+
+    // Remote sessions (ADR-024).
+
+    /// <summary><c>[remote_sessions] enabled = true</c>, but the loopback MCP listener did not start (the
+    /// development area is unusable, the port is taken, or the server threw), so nothing is listening
+    /// (bs-4xw.21). Degraded: the feature is optional and mounts are unaffected. Reported by
+    /// <c>RemoteMcpListener</c>; cleared by the next successful start and when the feature is switched
+    /// off. No repair action: the fix is to edit hosts.toml or free the port.</summary>
+    public const string RemoteListenerFailed = "remote.listener-failed";
 }

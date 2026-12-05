@@ -6,6 +6,7 @@ using Bosun.Health;
 using Bosun.Probe;
 using Bosun.Rclone;
 using Bosun.Rclone.Process;
+using Bosun.RemoteAccess;
 using Bosun.SessionMonitor;
 using Bosun.SessionMonitor.Interop;
 using Bosun.Supervisor;
@@ -360,6 +361,23 @@ public static class BosunHostFactory
                 sp.GetRequiredService<IWinFspDetector>(),
                 sp.GetRequiredService<ILogger<StartupOrchestrator>>()));
             builder.Services.AddHostedService(sp => sp.GetRequiredService<StartupOrchestrator>());
+
+            // bs-4xw.21 / ADR-024: the remote MCP listener, only when [remote_sessions] enabled = true.
+            // After the orchestrator so the config is already loaded (or known not to be) when it starts,
+            // and so it stops before the orchestrator tears down. Constructing it opens nothing: the
+            // server is built, and 127.0.0.1 bound, only from StartAsync with the feature on. Its
+            // failures are health issues and never abort the host. Inside this block because it reads
+            // the orchestrator's config outcome; tests that build a host without the orchestrator get
+            // no listener.
+            builder.Services.AddSingleton<IRemoteMcpServerFactory>(sp => new RemoteMcpServerFactory(
+                sp.GetRequiredService<ILoggerFactory>(), sp.GetRequiredService<TimeProvider>()));
+            builder.Services.AddHostedService(sp => new RemoteMcpListener(
+                () => sp.GetRequiredService<StartupOrchestrator>().Current.ConfigState == ConfigReadinessState.Invalid
+                    ? null
+                    : sp.GetRequiredService<IHostConfigStore>(),
+                sp.GetRequiredService<IRemoteMcpServerFactory>(),
+                sp.GetRequiredService<IAppHealthReporter>(),
+                sp.GetRequiredService<ILogger<RemoteMcpListener>>()));
 
             // bs-6to / ADR-020 Decision 3 + 7: the supervisor watchdog, the process restart it
             // asks for, and the bounded-shutdown guard. Registered AFTER the orchestrator on

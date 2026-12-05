@@ -88,6 +88,14 @@ public sealed class RepairActionPlanTests
     }
 
     [Fact]
+    public void A_remote_listener_that_did_not_start_offers_no_repair_buttons()
+    {
+        // bs-4xw.21: rclone and the mounts are not involved, and the fix is a config edit or a freed port.
+        Assert.Equal("remote.listener-failed", HealthIssueCodes.RemoteListenerFailed);
+        Assert.Empty(RepairActionPlan.ForIssue(HealthIssueCodes.RemoteListenerFailed));
+    }
+
+    [Fact]
     public void No_issue_means_no_buttons()
     {
         Assert.Empty(RepairActionPlan.ForIssue(null));
