@@ -2625,6 +2625,25 @@ a time anyway (`bs-6lu`), so combining due retries into one step (about 40-60 li
 remove only Bosun's own round trips. A retry step already queued on the channel before a suspend can still
 send one extra unmount for a host the batch left unconfirmed; that is part of this residual.
 
+*Clarifications (2026-12-06, `bs-mua.2`; the maintainer's decision: record the current behaviour, change
+nothing).* Four edge cases the bs-mua.1 independent tests found the text silent on. Each is pinned by a test.
+
+1. *A second suspend.* The comparison that decides whether a deadline is shortened uses the deadline in force,
+   including one an earlier suspend shortened. A host the first suspend swept, or shortened, and that is still
+   unconfirmed and not escalated, is not re-issued by a second suspend and its deadline does not move: first
+   arrival plus the budget is always earlier than second arrival plus the budget.
+2. *A `Draining` host left out of the batch* (its deadline was already sooner) is not verified by the batch's
+   `mount/listmounts`, which lists only the batch's drives. If its drive has gone, its own drain-retry timer
+   completes the drain.
+3. *Escalation against a stuck rcd.* A re-driven host escalates when the batch's request phase returns, not
+   at arrival plus the budget: nothing can escalate while the channel waits on rcd, and a forced unmount would
+   queue behind rcd's lock anyway (`bs-6lu`). "Aims the next check at the new deadline" holds only when the
+   request returns before that deadline.
+4. *Already-escalated hosts stay out of the batch, and that filter is needed.* Escalation is decided when a
+   drain step's unmount returns, so a step stuck in rcd when suspend arrives can escalate after arrival plus
+   the budget; the budget would then look like a shortened deadline, and without the filter the batch would
+   send that host an ordinary unmount on top of its forced one. `RunSuspendAsync` says so beside the filter.
+
 ### Amendment (2026-11-07, bs-5ga.3): a suspend preempts the post-mount VFS baseline sample
 
 *Maintainer decision B; option A (close as covered by the skip-when-pending check) was recommended and declined.*
