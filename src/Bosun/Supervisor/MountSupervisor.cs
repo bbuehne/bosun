@@ -852,6 +852,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // Taken BEFORE the sweep below: a host that this very call moves into Draining already
         // carries the suspend budget (DrainCause.Suspend) and must not be treated as "already
         // draining for an ordinary reason".
+        //
+        // bs-mua.2: the !DrainEscalated filter is needed, not redundant. Escalation is decided when a drain
+        // step's unmount RETURNS, so a step stuck in rcd when suspend arrived can escalate after arrival plus
+        // the budget; the budget would then read as a shortened deadline and, without this filter, the batch
+        // would send the host an ordinary unmount on top of its forced one. Pinned by
+        // EscalatedWhileSuspendWaitsSpecTests.
         var alreadyDraining = hosts.Values
             .Where(h => h.State == MountState.Draining && !h.DrainEscalated)
             .ToList();

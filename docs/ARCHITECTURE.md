@@ -589,12 +589,26 @@ right before building any UI.
    arrives — the instant `SuspendAsync` is *called*, not when the channel gets
    round to it; `bs-7d7`) instead of the ordinary 10 s `DrainConfirmTimeout`, which could fall
    after the machine has gone to sleep. The supervisor re-issues the unmount at
-   once and aims the next check at the new deadline. The change only ever
+   once, in the sweep's batch (below). If that request returns before the new
+   deadline, the next check is aimed at the deadline; if it returns after it (a
+   stuck rcd), the host escalates as soon as it returns, which can be well past
+   arrival plus the budget (`bs-mua.2`). The change only ever
    **shortens** a deadline: a drain whose ordinary deadline is already sooner than
    suspend arrival plus the budget keeps it (and is not re-issued: its own timer
    is already aimed at that deadline), and a second suspend never moves a
-   deadline later. A host already escalated is left alone (it is already on the
-   forced path). `bs-u4a` item 4.
+   deadline later. "Already sooner" means sooner than the deadline in force,
+   including one an earlier suspend shortened, so a second suspend re-issues
+   nothing to a host the first suspend swept or shortened and still unconfirmed:
+   that host's deadline (first arrival plus the budget) is always the earlier one
+   (`bs-mua.2`). A host left out of the batch this way is not verified by the
+   batch's `mount/listmounts` either, which lists only the batch's drives: if its
+   drive has gone, its own retry timer completes the drain (`bs-mua.2`).
+   A host already escalated is left alone (it is already on the
+   forced path). That check is needed, not redundant: escalation is decided when
+   a drain step's unmount returns, so a step stuck in rcd when suspend arrives
+   can escalate after arrival plus the budget, and without the check the batch
+   would send that host an ordinary unmount on top of its forced one
+   (`bs-mua.2`). `bs-u4a` item 4.
 
    **The re-issue is part of the sweep's batch** (`bs-mua.1`, the maintainer's
    decision of 2026-11-07; before it, these hosts were re-driven *after* the
