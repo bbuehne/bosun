@@ -959,6 +959,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // bs-7nc: the hours the machine slept are not time an unmount was stuck. A drain still unconfirmed at
         // the resume counts its stuck limit from now.
         var resumedUtc = timeProvider.GetUtcNow();
+        reconcileTimeoutRun = 0; // bs-92d: timeouts counted before the sleep are not stuck time either
         foreach (var draining in hosts.Values.Where(h => h.State == MountState.Draining && h.DrainEscalated))
         {
             draining.DrainEscalatedUtc = resumedUtc;
@@ -3181,19 +3182,20 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     // bs-7nc: a drain that stays stuck after its forced unmount gets ONE rclone restart
     // ------------------------------------------------------------------------------------------
 
-    /// <summary>When the last automatic stuck-drain restart was requested, for
-    /// <see cref="StuckDrainRestartMinInterval"/>. Channel thread only.</summary>
-    private DateTimeOffset? lastStuckDrainRestartUtc;
+    /// <summary>When the last AUTOMATIC rclone restart was requested, by either trigger (a stuck drain, bs-7nc;
+    /// rclone's mount calls stuck, bs-92d), for <see cref="StuckDrainRestartMinInterval"/>. Channel thread
+    /// only.</summary>
+    private DateTimeOffset? lastAutomaticRestartUtc;
 
     /// <summary>The detail of the stuck-drain health issue as last reported, or null when none is showing.
     /// Lets <see cref="RefreshStuckDrainIssue"/> skip a report that would change nothing. Channel thread
     /// only.</summary>
     private string? reportedStuckDrainDetail;
 
-    /// <summary>How the one automatic restart ended, for the health issue's wording: it was only REQUESTED
-    /// until the off-channel task reports back, and a restart that threw or did not report rclone healthy
-    /// must not be described as done. Channel thread only.</summary>
-    private enum StuckRestartOutcome
+    /// <summary>How an automatic restart ended, for a health issue's wording: it was only REQUESTED until the
+    /// off-channel task reports back, and a restart that threw or did not report rclone healthy must not be
+    /// described as done.</summary>
+    private enum AutomaticRestartOutcome
     {
         Requested,
         Healthy,
@@ -3201,11 +3203,24 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         Failed,
     }
 
-    private StuckRestartOutcome stuckRestartOutcome;
-    private string? stuckRestartFailure;
+    /// <summary>What one trigger knows about the automatic restart it last requested. Each trigger has its own
+    /// (<see cref="drainRestart"/>, <see cref="mountCallsRestart"/>) so an issue never describes the OTHER
+    /// trigger's restart. Channel thread only.</summary>
+    private sealed class AutomaticRestartRecord
+    {
+        public AutomaticRestartOutcome Outcome;
+        public string? Failure;
 
-    /// <summary>The off-channel task of the most recent automatic restart request, so a test can wait for it
-    /// to finish. Nothing in the product reads it: the task observes and logs its own failure.</summary>
+        /// <summary>Counts requests, so an outcome that arrives after a newer request is ignored.</summary>
+        public int Generation;
+    }
+
+    private readonly AutomaticRestartRecord drainRestart = new();
+    private readonly AutomaticRestartRecord mountCallsRestart = new();
+
+    /// <summary>The off-channel task of the most recent automatic restart request (either trigger), so a test
+    /// can wait for it to finish. Nothing in the product reads it: the task observes and logs its own
+    /// failure.</summary>
     internal Task? LastStuckDrainRestartTask { get; private set; }
 
     /// <summary>
@@ -3263,7 +3278,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         if (!host.DrainRestartServed)
         {
-            if (lastStuckDrainRestartUtc is { } last && now - last < StuckDrainRestartMinInterval)
+            if (lastAutomaticRestartUtc is { } last && now - last < StuckDrainRestartMinInterval)
             {
                 if (!host.DrainRestartHeldBackLogged)
                 {
@@ -3278,7 +3293,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             }
             else if (TryRequestStuckDrainRestart(host, now, escalatedUtc))
             {
-                lastStuckDrainRestartUtc = now;
+                lastAutomaticRestartUtc = now;
 
                 // One restart serves every drain under way: a second stuck host must not buy a second
                 // restart, and one that is still unconfirmed afterwards has had its one.
@@ -3297,22 +3312,11 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
     }
 
-    /// <summary>Fires the restart and returns whether it was requested. The restart runs OFF the channel, on
-    /// the thread pool, and is never awaited here: when rcd is healthy again the orchestrator calls
-    /// <see cref="OnRcloneRestartedAsync"/>, which waits for the channel, so a restart awaited from inside a
-    /// channel step would wait for the channel to wait for it. Its failure is observed and logged in the
-    /// task itself.</summary>
+    /// <summary>Requests the stuck-drain restart and returns whether it was requested. Logs, and returns false,
+    /// when rclone is not managed by this process.</summary>
     private bool TryRequestStuckDrainRestart(HostRuntime host, DateTimeOffset now, DateTimeOffset escalatedUtc)
     {
-        IRcloneProcessRestarter? restarter = null;
-        try
-        {
-            restarter = rcloneRestarter?.Invoke();
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Could not get the rclone restarter to restart rclone for a stuck drain of {HostKey}", host.Key);
-        }
+        var restarter = GetRestarterForAutomaticRestart($"a stuck drain of {host.Key}");
 
         if (restarter is null)
         {
@@ -3335,66 +3339,105 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             "reconnects persistent hosts once they pass a fresh probe. It will not restart rclone again for this drain",
             host.Key, host.Config.Mount.Drive, now - host.DrainStartedUtc!.Value, now - escalatedUtc, host.DrainReason);
 
+        LaunchAutomaticRestart(restarter, drainRestart, now, "a stuck drain", RefreshStuckDrainIssue);
+        return true;
+    }
+
+    /// <summary>The restarter for an automatic restart, or null when rclone is not managed by this process (or
+    /// the factory threw, which is logged). Shared by both triggers.</summary>
+    private IRcloneProcessRestarter? GetRestarterForAutomaticRestart(string forWhat)
+    {
+        try
+        {
+            return rcloneRestarter?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Could not get the rclone restarter to restart rclone for {Reason}", forWhat);
+            return null;
+        }
+    }
+
+    /// <summary>Fires an automatic restart: the one code path both triggers (a stuck drain, bs-7nc; rclone's
+    /// mount calls stuck, bs-92d) use. The restart runs OFF the channel, on the thread pool, and is never
+    /// awaited here: when rcd is healthy again the orchestrator calls <see cref="OnRcloneRestartedAsync"/>,
+    /// which waits for the channel, so a restart awaited from inside a channel step would wait for the channel
+    /// to wait for it. Its failure is observed and logged in the task itself; its outcome is posted back to
+    /// the channel, where <paramref name="refreshIssue"/> rewrites the issue's wording. The caller records
+    /// <see cref="lastAutomaticRestartUtc"/> and whatever it needs to know the restart is spent.</summary>
+    private void LaunchAutomaticRestart(
+        IRcloneProcessRestarter restarter,
+        AutomaticRestartRecord record,
+        DateTimeOffset now,
+        string forWhat,
+        Action refreshIssue)
+    {
         // Whatever mounts the restart drops are Bosun's own doing, not an rcd crash: say so before it
         // happens, as the Repair menu does, so they are not reported as unexpected unmounts.
         Volatile.Write(ref userRestartMarkExpiresTicks, (now + UserRestartMarkLifetime).UtcTicks);
 
-        stuckRestartOutcome = StuckRestartOutcome.Requested;
-        stuckRestartFailure = null;
+        record.Outcome = AutomaticRestartOutcome.Requested;
+        record.Failure = null;
+        var generation = ++record.Generation;
 
         LastStuckDrainRestartTask = Task.Run(async () =>
         {
-            StuckRestartOutcome outcome;
+            AutomaticRestartOutcome outcome;
             string? failure = null;
             try
             {
                 var healthy = await restarter.RestartAsync(CancellationToken.None).ConfigureAwait(false);
                 if (healthy)
                 {
-                    outcome = StuckRestartOutcome.Healthy;
-                    logger.LogInformation("Automatic rclone restart for a stuck drain finished and rclone is healthy");
+                    outcome = AutomaticRestartOutcome.Healthy;
+                    logger.LogInformation("Automatic rclone restart for {Reason} finished and rclone is healthy", forWhat);
                 }
                 else
                 {
-                    outcome = StuckRestartOutcome.NotHealthy;
+                    outcome = AutomaticRestartOutcome.NotHealthy;
                     logger.LogWarning(
-                        "Automatic rclone restart for a stuck drain finished but rclone did not become healthy; the health banner shows why");
+                        "Automatic rclone restart for {Reason} finished but rclone did not become healthy; the health banner shows why",
+                        forWhat);
                 }
             }
             catch (Exception ex)
             {
-                outcome = StuckRestartOutcome.Failed;
+                outcome = AutomaticRestartOutcome.Failed;
                 failure = ex.Message;
-                logger.LogError(ex, "Automatic rclone restart for a stuck drain failed");
+                logger.LogError(ex, "Automatic rclone restart for {Reason} failed", forWhat);
             }
 
             // The issue's wording is state of the channel, so the outcome is posted to it, not written here.
             Enqueue(_ =>
             {
-                stuckRestartOutcome = outcome;
-                stuckRestartFailure = failure;
-                RefreshStuckDrainIssue();
+                if (record.Generation == generation)
+                {
+                    record.Outcome = outcome;
+                    record.Failure = failure;
+                    refreshIssue();
+                }
+
                 return Task.CompletedTask;
             });
         });
-        return true;
     }
 
-    /// <summary>What the issue says about the automatic restart: only what is known. It was requested; it is
-    /// said to have finished healthy, not healthy, or failed only once the task has reported that.</summary>
+    /// <summary>What the stuck-drain issue says about the automatic restart: only what is known. It was
+    /// requested; it is said to have finished healthy, not healthy, or failed only once the task has reported
+    /// that.</summary>
     private string DescribeStuckRestart()
     {
         var checking = $"it keeps checking every {(int)DrainRetryInterval.TotalSeconds} seconds";
-        return stuckRestartOutcome switch
+        return drainRestart.Outcome switch
         {
-            StuckRestartOutcome.Healthy =>
+            AutomaticRestartOutcome.Healthy =>
                 $"Bosun asked rclone to restart once for this and rclone came back healthy. It will not ask again by itself; {checking}. " +
                 "If the drive is still there, use Restart rclone below.",
-            StuckRestartOutcome.NotHealthy =>
+            AutomaticRestartOutcome.NotHealthy =>
                 "Bosun asked rclone to restart once for this, but rclone did not report healthy afterwards. " +
                 $"It will not ask again by itself; {checking}. Use Restart rclone below.",
-            StuckRestartOutcome.Failed =>
-                $"Bosun asked rclone to restart once for this, but the restart failed ({stuckRestartFailure}). " +
+            AutomaticRestartOutcome.Failed =>
+                $"Bosun asked rclone to restart once for this, but the restart failed ({drainRestart.Failure}). " +
                 $"It will not ask again by itself; {checking}. Use Restart rclone below.",
             _ =>
                 $"Bosun has asked rclone to restart, once, and will not ask again by itself; {checking}. " +
@@ -3442,6 +3485,259 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             HealthIssueCodes.MountDrainStuck,
             HealthLevel.Degraded,
             stuck.Count == 1 ? "A drive could not be unmounted" : "Some drives could not be unmounted",
+            detail);
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // bs-92d: rclone's mount calls stuck with no drain under way gets ONE rclone restart
+    // ------------------------------------------------------------------------------------------
+
+    /// <summary>bs-92d (maintainer decision C, ADR-020's second amendment): how many CONSECUTIVE reconciliation
+    /// <c>mount/listmounts</c> calls must time out before Bosun treats rclone's mount calls as stuck: raises
+    /// <see cref="HealthIssueCodes.MountCallsStuck"/> and asks for one rclone restart. At the 30-second
+    /// reconciliation interval that is about a minute and a half. A constant, not a config key: it is a safety
+    /// backstop, not a tuning knob.</summary>
+    internal const int StuckMountCallsAfter = 3;
+
+    /// <summary>How many reconciliation <c>mount/listmounts</c> calls in a row have timed out. A success or any
+    /// other kind of failure sets it to 0, and so does a resume. Channel thread only.</summary>
+    private int reconcileTimeoutRun;
+
+    /// <summary>The episode is under way: the run reached <see cref="StuckMountCallsAfter"/> and no
+    /// <c>mount/listmounts</c> has succeeded since. Channel thread only.</summary>
+    private bool mountCallsStuck;
+
+    /// <summary>This episode's one automatic restart has been requested. Channel thread only.</summary>
+    private bool mountCallsRestartRequested;
+
+    /// <summary>Why this episode has no restart to describe, when it has none: the ten-minute limit, or no
+    /// restarter. Null once one is requested. Channel thread only.</summary>
+    private MountCallsRestartBlock? mountCallsRestartBlock;
+
+    private enum MountCallsRestartBlock
+    {
+        RequestedTooRecently,
+        NotManaged,
+    }
+
+    private string? reportedMountCallsDetail;
+
+    /// <summary>Called by <see cref="ReconcileAsync"/> when its <c>mount/listmounts</c> failed and no suspend
+    /// preempted it. Only a timeout counts towards the run, and not while any host is draining (bs-7nc's case): rcd refusing the connection (it is down, and
+    /// <c>RcloneProcessService</c> already reports that) or answering with an HTTP error is a different fault,
+    /// and ends the run without ending the episode.</summary>
+    private void NoteReconcileListMountsFailed(Exception failure)
+    {
+        if (MountingSuspended)
+        {
+            // Not counted, not raised: a suspended machine is not stuck (I8). The resume starts the count again.
+            return;
+        }
+
+        if (failure is not RcloneRcTimeoutException)
+        {
+            reconcileTimeoutRun = 0;
+            return;
+        }
+
+        // A drain that is stuck makes the reconciliation time out too, but that is bs-7nc's case, with its own
+        // two-minute wait and its own restart. This trigger is for mount calls stuck with NO drain under way, so
+        // it does not count while any host is draining: counting would only fire first and hold bs-7nc's
+        // restart back for ten minutes. The count starts again once no host is draining. An episode already
+        // under way keeps its issue and its spent restart until an answer ends it.
+        if (hosts.Values.Any(h => h.State == MountState.Draining))
+        {
+            reconcileTimeoutRun = 0;
+            return;
+        }
+
+        reconcileTimeoutRun++;
+        EvaluateStuckMountCalls();
+    }
+
+    /// <summary>Called by <see cref="ReconcileAsync"/> when <c>mount/listmounts</c> answered: the run is over and
+    /// so is the episode, with its issue and its spent restart.</summary>
+    private void NoteReconcileListMountsAnswered()
+    {
+        var run = reconcileTimeoutRun;
+        reconcileTimeoutRun = 0;
+        if (!mountCallsStuck)
+        {
+            return;
+        }
+
+        mountCallsStuck = false;
+        mountCallsRestartRequested = false;
+        mountCallsRestartBlock = null;
+        logger.LogInformation(
+            "rclone answers mount/listmounts again (after {Run} or more consecutive timeouts); the rclone.mount-calls-stuck " +
+            "health issue is cleared", run);
+        RefreshMountCallsStuckIssue();
+    }
+
+    /// <summary>
+    /// ADR-020's bs-92d amendment (the maintainer's decision C). <c>rclone rcd</c> runs every <c>mount/*</c> call
+    /// under one lock, and a call that hangs holds it; Bosun's own 10-second timeout does not release it. If
+    /// that happens with no host draining, bs-7nc's stuck-drain restart never fires, and the only sign is a
+    /// repeating log warning from the reconciliation. This is the check for it: <see cref="StuckMountCallsAfter"/>
+    /// consecutive reconciliation <c>mount/listmounts</c> timeouts.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>What it does.</b> Raises <see cref="HealthIssueCodes.MountCallsStuck"/> (Degraded: mounted drives keep
+    /// working, because <c>vfs/*</c> does not take the lock) and requests ONE rclone restart through the code
+    /// path bs-7nc uses (<see cref="LaunchAutomaticRestart"/>). It sends no rc call, awaits nothing and changes
+    /// no host state. Checked on every timeout from the third on, so a restart held back by the limit below is
+    /// requested on the first timeout after the limit lapses.
+    /// </para>
+    /// <para>
+    /// <b>One restart per episode, one per ten minutes, shared with bs-7nc.</b> The episode lasts until a
+    /// <c>mount/listmounts</c> succeeds. A restart that did not cure it is not repeated. No automatic restart
+    /// of either trigger is requested within <see cref="StuckDrainRestartMinInterval"/> of the last of either.
+    /// The manual Restart rclone is neither counted nor held back.
+    /// </para>
+    /// <para>
+    /// <b>Not while a suspend is pending or in force</b> (I8): <see cref="NoteReconcileListMountsFailed"/> does
+    /// not get here then.
+    /// </para>
+    /// </remarks>
+    private void EvaluateStuckMountCalls()
+    {
+        if (reconcileTimeoutRun < StuckMountCallsAfter)
+        {
+            return;
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var changed = false;
+
+        if (!mountCallsStuck)
+        {
+            mountCallsStuck = true;
+            changed = true;
+            logger.LogWarning(
+                "rclone has not answered mount/listmounts for {Run} reconciliation ticks in a row; its mount calls " +
+                "look stuck. Raising the rclone.mount-calls-stuck health issue. Mounted drives may still work",
+                reconcileTimeoutRun);
+        }
+
+        if (!mountCallsRestartRequested)
+        {
+            if (lastAutomaticRestartUtc is { } last && now - last < StuckDrainRestartMinInterval)
+            {
+                if (mountCallsRestartBlock != MountCallsRestartBlock.RequestedTooRecently)
+                {
+                    mountCallsRestartBlock = MountCallsRestartBlock.RequestedTooRecently;
+                    changed = true;
+                    logger.LogWarning(
+                        "rclone's mount calls are still stuck, but an automatic rclone restart was requested {SinceLast} ago; " +
+                        "not requesting another until {MinInterval} have passed",
+                        now - last, StuckDrainRestartMinInterval);
+                }
+            }
+            else if (TryRequestMountCallsRestart(now))
+            {
+                lastAutomaticRestartUtc = now;
+                mountCallsRestartRequested = true;
+                mountCallsRestartBlock = null;
+                changed = true;
+            }
+            else if (mountCallsRestartBlock != MountCallsRestartBlock.NotManaged)
+            {
+                mountCallsRestartBlock = MountCallsRestartBlock.NotManaged;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            RefreshMountCallsStuckIssue();
+        }
+    }
+
+    private bool TryRequestMountCallsRestart(DateTimeOffset now)
+    {
+        var restarter = GetRestarterForAutomaticRestart("rclone's stuck mount calls");
+        if (restarter is null)
+        {
+            // Logged once: this method is not reached again for the episode (the block is recorded by the caller).
+            if (mountCallsRestartBlock != MountCallsRestartBlock.NotManaged)
+            {
+                logger.LogWarning(
+                    "rclone's mount calls are still stuck, but rclone is not being managed by this process, so it cannot " +
+                    "be restarted automatically. Raising the health issue only");
+            }
+
+            return false;
+        }
+
+        logger.LogWarning(
+            "rclone has not answered mount/listmounts for {Run} reconciliation ticks in a row; requesting ONE automatic " +
+            "rclone restart. The restart drops every mount; Bosun reconnects persistent hosts once they pass a fresh " +
+            "probe. It will not restart rclone again for this episode",
+            reconcileTimeoutRun);
+
+        LaunchAutomaticRestart(restarter, mountCallsRestart, now, "stuck mount calls", RefreshMountCallsStuckIssue);
+        return true;
+    }
+
+    private string DescribeMountCallsRestart()
+    {
+        if (!mountCallsRestartRequested)
+        {
+            return mountCallsRestartBlock == MountCallsRestartBlock.NotManaged
+                ? "Bosun does not manage this rclone process, so it cannot restart it. Restart it yourself."
+                : "Bosun restarted rclone by itself less than ten minutes ago, so it waits before trying again. " +
+                  "You can use Restart rclone below now.";
+        }
+
+        return mountCallsRestart.Outcome switch
+        {
+            AutomaticRestartOutcome.Healthy =>
+                "Bosun asked rclone to restart once for this and rclone came back healthy. It will not ask again by itself. " +
+                "If this stays, use Restart rclone below.",
+            AutomaticRestartOutcome.NotHealthy =>
+                "Bosun asked rclone to restart once for this, but rclone did not report healthy afterwards. " +
+                "It will not ask again by itself. Use Restart rclone below.",
+            AutomaticRestartOutcome.Failed =>
+                $"Bosun asked rclone to restart once for this, but the restart failed ({mountCallsRestart.Failure}). " +
+                "It will not ask again by itself. Use Restart rclone below.",
+            _ =>
+                "Bosun has asked rclone to restart, once, and will not ask again by itself. " +
+                "If this stays, use Restart rclone below.",
+        };
+    }
+
+    /// <summary>Makes the <see cref="HealthIssueCodes.MountCallsStuck"/> issue say what is true now, or clears
+    /// it when the episode is over. Runs on the channel.</summary>
+    private void RefreshMountCallsStuckIssue()
+    {
+        if (!mountCallsStuck)
+        {
+            if (reportedMountCallsDetail is not null)
+            {
+                reportedMountCallsDetail = null;
+                health?.ClearIssue(HealthIssueCodes.MountCallsStuck);
+            }
+
+            return;
+        }
+
+        var detail =
+            $"rclone has not answered Bosun's last {StuckMountCallsAfter} checks of its mounts, which run every " +
+            $"{(int)ReconciliationInterval.TotalSeconds} seconds. Drives that are already mounted may still work, " +
+            $"but Bosun cannot mount, unmount or check them until rclone answers. {DescribeMountCallsRestart()}";
+
+        if (detail == reportedMountCallsDetail)
+        {
+            return;
+        }
+
+        reportedMountCallsDetail = detail;
+        health?.ReportIssue(
+            HealthIssueCodes.MountCallsStuck,
+            HealthLevel.Degraded,
+            "rclone is not answering mount requests",
             detail);
     }
 
@@ -4003,6 +4299,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 LogRepeatedRcFault(
                     ReconcileFaultSource, ex, "Reconciliation: mount/listmounts failed; skipping this tick",
                     "Reconciliation: mount/listmounts");
+                NoteReconcileListMountsFailed(ex);
             }
 
             return false;
@@ -4016,6 +4313,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
 
         logger.LogFaultRecovered(repeatingFaults, ReconcileFaultSource, "Reconciliation: mount/listmounts", "ticks");
+        NoteReconcileListMountsAnswered();
 
         var actual = new HashSet<string>(mounts.Select(m => m.MountPoint), MountPointComparer.Instance);
 

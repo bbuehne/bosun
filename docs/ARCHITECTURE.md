@@ -521,6 +521,21 @@ right before building any UI.
    host stays `Draining`, and leaves it for `Disabled` **only** when `mount/listmounts`
    confirms the drive gone, which after a restart is the next retry. The issue clears
    at that point.
+
+   **The same restart for rcd's mount calls stuck with no drain under way**
+   (`bs-92d`; the maintainer's decision of 2026-12-06, ADR-020's second amendment).
+   The mount lock (`bs-6lu`, below) can be held while no host is draining, so the
+   rule above never fires and mounted drives look fine. Then the reconciliation's
+   `mount/listmounts` times out on every tick. After **3 consecutive** such
+   timeouts the supervisor raises the Degraded `rclone.mount-calls-stuck` health
+   issue and asks for **one** restart through the same path. A failure that is not a
+   timeout resets the count; only a `mount/listmounts` that answers ends the episode
+   and clears the issue. It shares the 10-minute limit with the stuck-drain
+   restart (one record of the last automatic restart), restarts once per episode,
+   and does nothing while a suspend is pending or in force (rule 5, Invariant I8).
+   A timeout is not counted while any host is `Draining`: a stuck drain is the
+   rule above's case, with its own 2-minute wait and restart, and the count
+   starts again once no host is draining. No state or transition is added.
 5. On suspend, every host in `Mounted` or `Mounting` goes to `Draining`, then
    `Disabled`.
 
@@ -1056,6 +1071,15 @@ Every supervisor tick, compare intended state against `mount/listmounts`. Drift
 is expected — rclone can lose a mount, or a mount can survive a Bosun crash.
 Reconcile toward intended state; log every correction.
 
+When the comparison itself cannot be made, because `mount/listmounts` times out,
+the tick is skipped and the failure is logged as a repeating fault. Three
+consecutive timeouts mean rcd's mount lock is probably held by a hung call, and
+raise the `rclone.mount-calls-stuck` health issue and one automatic rclone restart
+(§4 rule 4, `bs-92d`), unless a host is draining, which is the stuck-drain case. A different failure (connection refused, an HTTP error) is
+rcd being down or broken, which `RcloneProcessService` health already reports; it
+resets the count but does not clear an issue that is showing. Only a successful
+`mount/listmounts` clears it.
+
 ## 5. Threading
 
 The supervisor loop is single-threaded and `async`. Per-host state transitions
@@ -1082,6 +1106,7 @@ token cancelled on the channel and discards its result there.
 | Host unreachable while mounted | Unmount within `interval × failures_before_unmount`. Explorer must not hang. |
 | Host stays TCP-reachable but the mount's SSH channel dies (sleep/resume, a network blip too brief to trip the shallow threshold) | Detected by the recurring deep probe, not the shallow one — the drain begins within `2 × mounted_deep_probe_interval_seconds + 2 × probe_timeout_seconds` (two consecutive failures, the fixed deep-probe failure threshold, each failing probe taking up to the timeout); 610 s with the defaults 300 and 5. See ADR-016 and its 2026-11-02 amendment. |
 | `rclone rcd` dies | Detect via health check, restart it, reconcile mounts from scratch. |
+| `rclone rcd` alive (answers `core/version`, `rc/noopauth`) but its mount calls hang, with no drain under way | Detected by 3 consecutive reconciliation `mount/listmounts` timeouts (not counted while any host is draining; that is the row below's case): the Degraded `rclone.mount-calls-stuck` health issue (banner leads with Restart rclone) and one automatic rclone restart, at most one per 10 minutes shared with the stuck-drain restart, never while suspended. Mounted drives keep working meanwhile (`vfs/*` takes no lock). See §4 rule 4 and ADR-020's `bs-92d` amendment. |
 | `rclone rcd` orphaned by a dead Bosun, still holding the rc port | Prevented by the Job Object; if one survives anyway (the few ms before assignment), the next launch kills it when its command line is exactly Bosun's own and it runs as the current user. Otherwise the port holder is reported by PID and image path. The fault text names the real cause (HTTP 401, exit code, port holder), never a generic "did not respond". See ADR-020 §1-2. |
 | WinFsp not installed | Detect at startup, show an actionable message, disable all mount features, leave terminal features working. |
 | Drive letter already in use | Refuse the mount, surface the conflict in the tray, do not silently pick another letter. rclone is what refuses (`mountpoint path already exists: P:`); the supervisor recognises that text (`DriveLetterInUseFailure`, `bs-7nc`) and the window reads "P: is already in use by something else on this PC. Free the letter or choose another drive for this host." It is an ordinary mount failure on the mount-retry ladder, so it retries and mounts once the letter is free. Bosun does not check the letter itself first: asking Windows about a disconnected `net use` letter can block. The wording is read from rclone's source, not observed. |

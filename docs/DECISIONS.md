@@ -1774,6 +1774,65 @@ true, not a way around it.
 
 *Not changed:* the `rc/noopauth` liveness check, the watchdog, and the manual Restart rclone repair.
 
+### Amendment (2026-12-06, bs-92d): rclone's mount calls stuck with no drain under way
+
+*Context.* The bs-7nc amendment covers a drain that stays stuck. It leaves a gap found while reading the code
+for bs-92d (an inference from the bs-mua and bs-5ga analysis; not reproduced). `rclone rcd` runs every
+`mount/*` call under one mutex (`bs-6lu`), and `core/version`, `rc/noopauth` and `vfs/*` do not take it. A
+handler that hangs holding it therefore leaves both liveness checks and every mounted drive working, while
+each `mount/listmounts` waits behind it. If no host is draining, bs-7nc has nothing to fire on. This can
+happen when the reconciliation's own orphan `mount/unmount` hangs, or when rcd keeps the lock after Bosun
+abandoned a call at its timeout (the handlers ignore their context). The reconciliation's `mount/listmounts`
+then times out on every tick (10 s each), and the only trace was the repeating-fault log warning
+(`LogRepeatedRcFault`). No health issue, no restart; drift was not corrected; it was fixed only when some host
+next needed a mount or unmount, which then hung the same way.
+
+*Decided by the maintainer (option C):* when the reconciliation's `mount/listmounts` times out on consecutive
+ticks, Bosun raises a Degraded health issue (the banner leads with Restart rclone) **and** requests one
+automatic rclone restart, with bs-7nc's limits.
+
+- *The trigger* is **3 consecutive timeouts** (`MountSupervisor.StuckMountCallsAfter`, a constant, not a config
+  key), about a minute and a half at the 30-second reconciliation interval. Only the reconciliation's call
+  counts (`ReconcileAsync`, which the periodic tick, the re-derivation after a resume or network change, and
+  the post-restart reconciliation all use); a drain's verification and the startup call do not. A timeout is an
+  `RcloneRcTimeoutException`. A failure that a suspend preempted does not count, and nothing counts while a
+  suspend is pending or in force, or while any host is draining (below).
+- *What ends or resets the count.* A `mount/listmounts` that answers resets it to 0 and ends the episode. A
+  failure that is **not** a timeout (connection refused, which means rcd is down and `RcloneProcessService`
+  already reports that; an HTTP error or an unusable response) also resets it to 0, because the run is of
+  consecutive *timeouts*, but it does **not** end the episode or clear the issue: only an answer does. So an
+  rcd that refuses connections while it is restarted and then times out again is still the same episode, and
+  is not restarted a second time. A resume resets the count to 0, as it restarts bs-7nc's two minutes: the
+  hours the machine slept, and the first calls after the network returns, are not stuck time.
+- *The episode* is one run of consecutive timeouts from the third until the next answer. In it Bosun requests
+  **one** restart. If rcd still times out afterwards, it is not restarted again: the issue stays and says so,
+  and a person acts.
+- *And one per 10 minutes, shared with bs-7nc.* The two triggers use one record of the last automatic restart
+  (`StuckDrainRestartMinInterval`), so a stuck-drain restart and a stuck-mount-calls restart within ten minutes
+  of each other cost one, in either order. The one held back keeps its issue, which says why, and is requested
+  on the first timeout (or, for a drain, the first 5-second retry) after the limit lapses, if it is still
+  stuck. The manual Restart rclone neither starts the ten minutes nor is held back by them. When no restarter
+  exists (rclone is not managed by this process) the issue is raised and the log says so once.
+- *Both triggers share one code path* for the request: the restart is marked as Bosun's own first (so the
+  mounts it drops are a repair, not an unexpected unmount), fired off the channel and never awaited there, and
+  its outcome (requested, healthy, not healthy, failed) is posted back to the channel to reword the issue. Each
+  issue keeps its own wording and its own record of its own restart. bs-7nc's behaviour is unchanged.
+- *The health issue* is `rclone.mount-calls-stuck`, **Degraded**: mounted drives keep working (`vfs/*` takes
+  no lock), what stops is mounting, unmounting and checking them. It says that, says what Bosun did about the
+  restart, and clears at the next successful `mount/listmounts`. The `rclone.` prefix puts Restart rclone
+  first in the banner (`RepairActionPlan`).
+- *A stuck drain is bs-7nc's job.* A drain that wedges rcd also makes the reconciliation time out, but the
+  maintainer's decision covers only mount calls stuck with **no drain under way**. So a timeout is **not
+  counted while any host is `Draining`**: the count is set to 0 instead, and the drain keeps bs-7nc's two
+  minutes after its forced unmount and bs-7nc's restart, unchanged. Counting it would only fire first and hold
+  that restart back for ten minutes. The count starts again once no host is draining. An episode already under
+  way keeps its issue and its spent restart until a `mount/listmounts` answers, whatever the hosts do.
+- *No state or transition is added*, and Invariants I1 and I2 are unaffected: the restart drops mounts, and
+  nothing remounts without a fresh probe.
+
+*Not changed:* the `rc/noopauth` liveness check, the watchdog, bs-7nc's stuck-drain restart and the manual
+Restart rclone repair.
+
 ---
 
 ## ADR-021 · Restore Claude Code sessions that Windows Terminal lost

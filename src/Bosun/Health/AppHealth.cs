@@ -125,6 +125,15 @@ public static class HealthIssueCodes
     /// shows the drive. The repair is Restart rclone.</summary>
     public const string MountDrainStuck = "mount.drain-stuck";
 
+    /// <summary>rclone has not answered the reconciliation's <c>mount/listmounts</c> for three ticks in a row
+    /// and no drain is under way to trigger the stuck-drain restart (ADR-020's bs-92d amendment). Degraded:
+    /// mounted drives keep working, because <c>vfs/*</c> does not take the mount lock; what stops is mounting,
+    /// unmounting and checking them. Bosun requests the one automatic rclone restart it allows itself. Cleared
+    /// by the next <c>mount/listmounts</c> that succeeds. The repair is Restart rclone, which the
+    /// <c>rclone.</c> prefix already puts first. Reported by <c>MountSupervisor</c> like
+    /// <see cref="MountDrainStuck"/>, not derived from the rclone process's health.</summary>
+    public const string MountCallsStuck = "rclone.mount-calls-stuck";
+
     // Supervisor loop.
     public const string SupervisorLoopStopped = "supervisor.loop-stopped";
 
