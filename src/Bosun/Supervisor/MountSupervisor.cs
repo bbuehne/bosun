@@ -4305,7 +4305,14 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// </summary>
     private async Task ApplyHostConfigChangeAsync(HostRuntime host, HostConfig newHostConfig, CancellationToken ct)
     {
-        var oldHostConfig = host.Config;
+        // bs-3fs: two "old" definitions while a drain holds a queued one. The mode transitions below
+        // are judged against the NEWEST definition the supervisor has been given (the queued
+        // PendingConfig, if any): that is the user's last act, and judging against the one the drain
+        // is still unmounting made "none, then back" look like no change and left the host disabled.
+        // Whether the live mount is affected is still judged against host.Config, the definition the
+        // drain is actually unmounting (see PendingConfig's remarks).
+        var liveHostConfig = host.Config;
+        var oldHostConfig = host.PendingConfig ?? liveHostConfig;
         var oldMode = oldHostConfig.Mount.Mode;
         var newMode = newHostConfig.Mount.Mode;
 
@@ -4363,8 +4370,11 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             // Covers both none -> none (nothing to do besides the Config swap -- an unreachable
             // combination of "mount fields changed" anyway, since ConfigValidator requires them
             // absent when mode = none) and none -> anything (begin supervising from Disabled,
-            // exactly as at startup).
-            host.Config = newHostConfig;
+            // exactly as at startup). bs-3fs: while a drain is still running (the none edit queued
+            // behind it), the new definition is queued in turn rather than swapped in, so the drain
+            // keeps unmounting the live mount point; the drain's completion applies it and, the host
+            // being administratively enabled again, re-enables it.
+            ApplyOrQueue(host, newHostConfig);
             if (newMode != MountMode.None)
             {
                 host.AdministrativelyEnabled = true;
@@ -4378,7 +4388,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
 
         // From here on, neither the old nor the new mode is "none".
-        var mountAffecting = IsMountAffectingChange(oldHostConfig, newHostConfig);
+        var mountAffecting = IsMountAffectingChange(liveHostConfig, newHostConfig);
 
         if (mountAffecting)
         {
@@ -4435,8 +4445,11 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
 
         // Not mount-affecting: no live mount depends on whatever changed, so it is always safe to
-        // apply the new definition immediately.
+        // apply the new definition immediately. bs-3fs: anything an earlier edit queued is now stale
+        // (this edit is newer and already matches the live mount), so it is dropped; left in place,
+        // the drain's completion would apply it over this one.
         host.Config = newHostConfig;
+        host.PendingConfig = null;
 
         if (newMode != oldMode)
         {
@@ -4511,6 +4524,23 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // COSMETIC / SESSION-ONLY: host.Config is already updated above; nothing else to do. These
         // fields already flow through their own Terminal-fragment rewrite path
         // (FragmentRewriteCoordinator), independently of the mount supervisor.
+    }
+
+    /// <summary>bs-3fs: applies <paramref name="newHostConfig"/> now if nothing is live, or queues it
+    /// as <see cref="HostRuntime.PendingConfig"/> while a drain is running, so the drain keeps
+    /// targeting the mount point it is actually unmounting and its completion applies the new one.
+    /// Draining only: a queued definition is applied by nothing but a drain's completion.</summary>
+    private static void ApplyOrQueue(HostRuntime host, HostConfig newHostConfig)
+    {
+        if (host.State == MountState.Draining)
+        {
+            host.PendingConfig = newHostConfig;
+        }
+        else
+        {
+            host.Config = newHostConfig;
+            host.PendingConfig = null;
+        }
     }
 
     /// <summary>TIER CHANGE, anything -&gt; none, for a host whose key still exists in config
