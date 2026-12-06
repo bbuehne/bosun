@@ -3523,7 +3523,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     private string? reportedMountCallsDetail;
 
     /// <summary>Called by <see cref="ReconcileAsync"/> when its <c>mount/listmounts</c> failed and no suspend
-    /// preempted it. Only a timeout counts towards the run: rcd refusing the connection (it is down, and
+    /// preempted it. Only a timeout counts towards the run, and not while any host is draining (bs-7nc's case): rcd refusing the connection (it is down, and
     /// <c>RcloneProcessService</c> already reports that) or answering with an HTTP error is a different fault,
     /// and ends the run without ending the episode.</summary>
     private void NoteReconcileListMountsFailed(Exception failure)
@@ -3535,6 +3535,17 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
 
         if (failure is not RcloneRcTimeoutException)
+        {
+            reconcileTimeoutRun = 0;
+            return;
+        }
+
+        // A drain that is stuck makes the reconciliation time out too, but that is bs-7nc's case, with its own
+        // two-minute wait and its own restart. This trigger is for mount calls stuck with NO drain under way, so
+        // it does not count while any host is draining: counting would only fire first and hold bs-7nc's
+        // restart back for ten minutes. The count starts again once no host is draining. An episode already
+        // under way keeps its issue and its spent restart until an answer ends it.
+        if (hosts.Values.Any(h => h.State == MountState.Draining))
         {
             reconcileTimeoutRun = 0;
             return;

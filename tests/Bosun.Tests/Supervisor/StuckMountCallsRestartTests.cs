@@ -46,6 +46,15 @@ public sealed class StuckMountCallsRestartTests
         }
     }
 
+    /// <summary>Advances in 5-second steps, the drain's retry cadence, so the drain's own timers run.</summary>
+    private static async Task AdvanceSecondsAsync(SupervisorHarness harness, int seconds)
+    {
+        for (var elapsed = 0; elapsed < seconds; elapsed += 5)
+        {
+            await harness.AdvanceAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
     private static Task RestartTaskAsync(SupervisorHarness harness) =>
         (harness.Supervisor.LastStuckDrainRestartTask ?? Task.CompletedTask)
             .WaitAsync(TimeSpan.FromSeconds(30)); // fails, not hangs, if the restart task never finishes
@@ -314,6 +323,71 @@ public sealed class StuckMountCallsRestartTests
     }
 
     // ------------------------------------------------------------------------------------------
+    // A stuck drain is bs-7nc's case, not this trigger's
+    // ------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Timeouts_are_not_counted_while_a_host_is_draining_and_bs7ncs_restart_fires_at_its_own_time()
+    {
+        var harness = Harness(HostFixtures.OnDemand("archive", drive: "Q:"));
+        await harness.StartAsync();
+        await harness.RunAsync(() => harness.Supervisor.RequestMountAsync("archive"));
+        harness.Rclone.MakeListMountsThrow(Timeout()); // the wedged lock: every mount call times out
+        await StartStuckDrainAsync(harness, "archive", "Q:");
+
+        // Four reconciliation ticks (120 s) with the host draining: more than 3 timeouts, nothing raised.
+        // bs-7nc's limit (the forced unmount at 10 s, plus two minutes) has not come.
+        await AdvanceSecondsAsync(harness, 120);
+        await RestartTaskAsync(harness);
+        Assert.Null(harness.MountCallsStuckIssue);
+        Assert.Equal(0, harness.Restarter.Calls);
+        Assert.Null(harness.StuckDrainIssue);
+
+        // bs-7nc's restart fires at its own time (130 s after the drain started: forced unmount at 10 s plus
+        // two minutes), is not held back, and the other issue still has not appeared.
+        await AdvanceSecondsAsync(harness, 10);
+        await RestartTaskAsync(harness);
+        Assert.Equal(1, harness.Restarter.Calls);
+        Assert.NotNull(harness.StuckDrainIssue);
+        Assert.DoesNotContain("too recently", harness.StuckDrainIssue!.Detail);
+        Assert.Null(harness.MountCallsStuckIssue);
+
+        await AdvanceSecondsAsync(harness, 20 * TickSeconds);
+        Assert.Null(harness.MountCallsStuckIssue);
+        Assert.Equal(1, harness.Restarter.Calls);
+    }
+
+    [Fact]
+    public async Task Once_the_drain_has_completed_three_more_timeouts_do_trigger()
+    {
+        var harness = Harness(HostFixtures.OnDemand("archive", drive: "Q:"));
+        await harness.StartAsync();
+        await harness.RunAsync(() => harness.Supervisor.RequestMountAsync("archive"));
+        harness.Rclone.MakeListMountsThrow(Timeout());
+        await StartStuckDrainAsync(harness, "archive", "Q:");
+        await AdvanceSecondsAsync(harness, 3 * TickSeconds);
+        Assert.Null(harness.MountCallsStuckIssue);
+
+        // The drain completes once rclone can say the drive is gone.
+        harness.Rclone.StopThrowingFromListMounts();
+        harness.Rclone.SimulateMountLost("Q:");
+        await harness.AdvanceAsync(TimeSpan.FromSeconds(5));
+        Assert.NotEqual(MountState.Draining, harness.Snapshot("archive").State);
+
+        // The count starts from nothing: two timeouts do nothing, the third triggers.
+        harness.Rclone.MakeListMountsThrow(Timeout());
+        await TicksAsync(harness, 2);
+        await RestartTaskAsync(harness);
+        Assert.Null(harness.MountCallsStuckIssue);
+        Assert.Equal(0, harness.Restarter.Calls);
+
+        await TicksAsync(harness, 1);
+        await RestartTaskAsync(harness);
+        Assert.NotNull(harness.MountCallsStuckIssue);
+        Assert.Equal(1, harness.Restarter.Calls);
+    }
+
+    // ------------------------------------------------------------------------------------------
     // Suspend (I8), preemption, no restarter
     // ------------------------------------------------------------------------------------------
 
@@ -373,6 +447,11 @@ public sealed class StuckMountCallsRestartTests
         if (suspend is not null)
         {
             await suspend.WaitAsync(PreemptionHarness.Guard);
+        }
+
+        if (!suspendArrives)
+        {
+            await h.Restarter.Started; // the restart begins on the thread pool; wait for it rather than race it
         }
 
         var raised = h.Health.Current.Issues.Any(i => i.Code == HealthIssueCodes.MountCallsStuck);
@@ -483,32 +562,24 @@ public sealed class StuckMountCallsRestartTests
         harness.Restarter.Throws = new InvalidOperationException("restart exploded");
         await harness.StartAsync();
         await harness.RunAsync(() => harness.Supervisor.RequestMountAsync("archive"));
-        await StartStuckDrainAsync(harness, "archive", "Q:");
-        for (var elapsed = 0; elapsed < 130; elapsed += 5)
-        {
-            await harness.AdvanceAsync(TimeSpan.FromSeconds(5));
-        }
-
-        await RestartTaskAsync(harness);
-        await harness.Supervisor.DrainAsync();
-        Assert.Contains("the restart failed", harness.StuckDrainIssue!.Detail);
-        Assert.Null(harness.MountCallsStuckIssue);
-
-        // Ten minutes later, mount calls wedge and that restart succeeds: the drain issue's wording is unchanged.
-        harness.Restarter.Throws = null;
-        for (var elapsed = 0; elapsed < 10 * 60; elapsed += 5)
-        {
-            await harness.AdvanceAsync(TimeSpan.FromSeconds(5));
-        }
-
         harness.Rclone.MakeListMountsThrow(Timeout());
         await TicksAsync(harness, 3);
         await RestartTaskAsync(harness);
         await harness.Supervisor.DrainAsync();
+        Assert.Contains("the restart failed", harness.MountCallsStuckIssue!.Detail);
+
+        // The episode is still running (nothing has answered) when a drain begins; it counts nothing, and
+        // bs-7nc's restart for it comes ten minutes after the first and succeeds.
+        harness.Restarter.Throws = null;
+        await StartStuckDrainAsync(harness, "archive", "Q:");
+        await AdvanceSecondsAsync(harness, 11 * 60 + 60);
+        await RestartTaskAsync(harness);
+        await harness.Supervisor.DrainAsync();
 
         Assert.Equal(2, harness.Restarter.Calls);
-        Assert.Contains("rclone came back healthy", harness.MountCallsStuckIssue!.Detail);
-        Assert.Contains("the restart failed", harness.StuckDrainIssue!.Detail);
+        Assert.Contains("rclone came back healthy", harness.StuckDrainIssue!.Detail);
+        Assert.Contains("the restart failed", harness.MountCallsStuckIssue!.Detail);
+        Assert.DoesNotContain("the restart failed", harness.StuckDrainIssue!.Detail);
     }
 
     [Fact]

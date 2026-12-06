@@ -1796,7 +1796,7 @@ automatic rclone restart, with bs-7nc's limits.
   counts (`ReconcileAsync`, which the periodic tick, the re-derivation after a resume or network change, and
   the post-restart reconciliation all use); a drain's verification and the startup call do not. A timeout is an
   `RcloneRcTimeoutException`. A failure that a suspend preempted does not count, and nothing counts while a
-  suspend is pending or in force.
+  suspend is pending or in force, or while any host is draining (below).
 - *What ends or resets the count.* A `mount/listmounts` that answers resets it to 0 and ends the episode. A
   failure that is **not** a timeout (connection refused, which means rcd is down and `RcloneProcessService`
   already reports that; an HTTP error or an unusable response) also resets it to 0, because the run is of
@@ -1821,10 +1821,12 @@ automatic rclone restart, with bs-7nc's limits.
   no lock), what stops is mounting, unmounting and checking them. It says that, says what Bosun did about the
   restart, and clears at the next successful `mount/listmounts`. The `rclone.` prefix puts Restart rclone
   first in the banner (`RepairActionPlan`).
-- *Overlap with bs-7nc.* A drain that wedges rcd also makes the reconciliation time out, so both issues can
-  show for one cause, and whichever reaches its limit first requests the restart (the mount-calls trigger
-  needs about 90 s of ticks; bs-7nc's needs 2 minutes after the forced unmount). The other is then held back
-  for ten minutes. Accepted: both statements are true, and one restart serves both.
+- *A stuck drain is bs-7nc's job.* A drain that wedges rcd also makes the reconciliation time out, but the
+  maintainer's decision covers only mount calls stuck with **no drain under way**. So a timeout is **not
+  counted while any host is `Draining`**: the count is set to 0 instead, and the drain keeps bs-7nc's two
+  minutes after its forced unmount and bs-7nc's restart, unchanged. Counting it would only fire first and hold
+  that restart back for ten minutes. The count starts again once no host is draining. An episode already under
+  way keeps its issue and its spent restart until a `mount/listmounts` answers, whatever the hosts do.
 - *No state or transition is added*, and Invariants I1 and I2 are unaffected: the restart drops mounts, and
   nothing remounts without a fresh probe.
 
