@@ -73,6 +73,10 @@ internal sealed class SupervisorHarness
     public HealthIssue? StuckDrainIssue =>
         Health.Current.Issues.SingleOrDefault(i => i.Code == HealthIssueCodes.MountDrainStuck);
 
+    /// <summary>The stuck-mount-calls issue (bs-92d), or null when none is showing.</summary>
+    public HealthIssue? MountCallsStuckIssue =>
+        Health.Current.Issues.SingleOrDefault(i => i.Code == HealthIssueCodes.MountCallsStuck);
+
     public HostMountSnapshot Snapshot(string hostKey) =>
         Supervisor.GetSnapshot().Single(h => h.HostKey == hostKey);
 }

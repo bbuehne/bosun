@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Bosun.Configuration;
+using Bosun.Health;
 using Bosun.Probe;
 using Bosun.Rclone;
 using Bosun.Supervisor;
@@ -378,7 +379,9 @@ internal sealed class PreemptionHarness
         Gate = new PreemptableProbe(Probe);
         RcloneFake = new FakeRcloneMountClient();
         Rclone = new HoldingRcloneClient(RcloneFake);
-        Supervisor = new MountSupervisor(new FakeHostConfigStore(config), Rclone, Gate, DriveTypes, Time, Log);
+        Health = new AppHealthService(Time, new AppHealthOptions { StartupGracePeriod = TimeSpan.Zero });
+        Supervisor = new MountSupervisor(
+            new FakeHostConfigStore(config), Rclone, Gate, DriveTypes, Time, Log, () => Restarter, Health);
     }
 
     public FakeTimeProvider Time { get; }
@@ -394,6 +397,11 @@ internal sealed class PreemptionHarness
     public FakeDriveTypeReader DriveTypes { get; } = new();
 
     public SignallingLogger Log { get; } = new();
+
+    /// <summary>The rclone restarts the supervisor asked for (bs-92d); no process is ever started.</summary>
+    public FakeRcloneRestarter Restarter { get; } = new();
+
+    public AppHealthService Health { get; }
 
     public MountSupervisor Supervisor { get; }
 
