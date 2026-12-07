@@ -108,7 +108,7 @@ public static class ConfigValidator
         var errors = new List<ConfigValidationError>();
 
         ValidateGlobal(config.Global, errors);
-        ValidateRemoteSessions(config.RemoteSessions, errors);
+        ValidateRemoteSessions(config.RemoteSessions, config.Global, errors);
         ValidateDuplicateDisplayNames(config.Hosts, errors);
         ValidateDriveCollisions(config.Hosts, errors);
 
@@ -131,7 +131,8 @@ public static class ConfigValidator
     // host save. A folder that goes missing must switch off only the remote tools; each remote tool
     // checks the folder when it runs. So this reads the literal value only: no %VAR% expansion and no
     // file-system access.
-    private static void ValidateRemoteSessions(RemoteSessionsConfig remoteSessions, List<ConfigValidationError> errors)
+    private static void ValidateRemoteSessions(
+        RemoteSessionsConfig remoteSessions, GlobalConfig global, List<ConfigValidationError> errors)
     {
         if (remoteSessions.Enabled && string.IsNullOrWhiteSpace(remoteSessions.DevelopmentArea))
         {
@@ -143,7 +144,26 @@ public static class ConfigValidator
         if (remoteSessions.Enabled)
         {
             ValidateMcpListener(remoteSessions, errors);
+            ValidateListenPortIsNotRclones(remoteSessions, global, errors);
         }
+    }
+
+    // bs-4xw.22: rclone rcd starts first and holds global.rclone_rc_port, so a listener on the same
+    // port can only fail at runtime (remote.listener-failed). Name the clash at load instead. Both
+    // listen on loopback, so equal numbers always collide. An out-of-range listen_port already has
+    // its own rule and is not reported twice.
+    private static void ValidateListenPortIsNotRclones(
+        RemoteSessionsConfig remoteSessions, GlobalConfig global, List<ConfigValidationError> errors)
+    {
+        if (remoteSessions.ListenPort is < 1 or > 65535 || remoteSessions.ListenPort != global.RcloneRcPort)
+        {
+            return;
+        }
+
+        errors.Add(new ConfigValidationError(
+            "remote-sessions-listen-port-clashes-rclone",
+            $"remote_sessions.listen_port {remoteSessions.ListenPort} is the same port as global.rclone_rc_port, " +
+            "which rclone already uses; pick a different port for one of them"));
     }
 
     // bs-4xw.21: the listener keys, checked only while enabled (an off table is never checked). Every
