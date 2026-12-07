@@ -46,6 +46,8 @@ internal sealed class FakeMountSupervisorSnapshotSource : IMountSupervisor
 
     public void NoteUserRequestedRcloneRestart() => throw new NotSupportedException();
 
+    public void NoteRcloneRestartFinished() => throw new NotSupportedException();
+
     public Task RepairAllAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
     public Task SetMountingAvailabilityAsync(MountingAvailability availability, CancellationToken cancellationToken = default) =>

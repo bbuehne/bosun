@@ -132,6 +132,8 @@ internal sealed class SupervisorSpy : IMountSupervisor
 
     public void NoteUserRequestedRcloneRestart() => Calls.Add(nameof(NoteUserRequestedRcloneRestart));
 
+    public void NoteRcloneRestartFinished() => Calls.Add(nameof(NoteRcloneRestartFinished));
+
     public Task RepairAllAsync(CancellationToken cancellationToken = default)
     {
         Calls.Add(nameof(RepairAllAsync));

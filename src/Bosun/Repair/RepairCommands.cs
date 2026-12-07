@@ -146,7 +146,17 @@ public sealed class RepairCommands
             // reaches the supervisor itself, and a crash restart does not come through here.
             supervisor.NoteUserRequestedRcloneRestart();
 
-            var healthy = await restarter.RestartAsync().ConfigureAwait(true);
+            bool healthy;
+            try
+            {
+                healthy = await restarter.RestartAsync().ConfigureAwait(true);
+            }
+            finally
+            {
+                // bs-zhj1: the mark is held for the whole restart; its expiry starts now, however it ended.
+                supervisor.NoteRcloneRestartFinished();
+            }
+
             if (healthy)
             {
                 logger?.LogInformation("Repair: rclone restarted and is healthy; every host is being reconciled from scratch");

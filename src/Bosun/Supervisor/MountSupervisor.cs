@@ -1195,21 +1195,67 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
     }, cancellationToken);
 
-    /// <summary>How long a <see cref="NoteUserRequestedRcloneRestart"/> mark stays valid if no
-    /// <see cref="OnRcloneRestartedAsync"/> consumes it (bs-z9e). A restart is bounded by the stop,
-    /// port-guard and 15 s health timeouts plus remote provisioning, so two minutes is generous; the
-    /// cost of longer is muting a real crash, so it is not longer.</summary>
+    /// <summary>How long the restart mark stays valid AFTER the restart has finished, if no
+    /// <see cref="OnRcloneRestartedAsync"/> consumes it first (bs-z9e; bs-zhj1). While a restart is still
+    /// running the mark has no expiry at all: a restart is normally over in well under a minute, but one that
+    /// waits behind another restart or provisions many remotes can run longer, and a drive it drops must not
+    /// be reported as an rcd crash because the clock ran out first. Two minutes after the restart returns is
+    /// generous for the healthy event and its reconciliation to arrive; the cost of longer is muting a real
+    /// crash, so it is not longer.</summary>
     internal static readonly TimeSpan UserRestartMarkLifetime = TimeSpan.FromMinutes(2);
 
-    /// <summary>UTC ticks at which the user-restart mark expires, or 0 for none. Written from the
-    /// caller's thread, read on the channel thread, hence Volatile.</summary>
+    /// <summary>UTC ticks at which the restart mark expires; 0 for none; <see cref="long.MaxValue"/> while a
+    /// restart is running (bs-zhj1). Written from callers' threads and the thread pool, read on the channel
+    /// thread, hence Volatile/Interlocked.</summary>
     private long userRestartMarkExpiresTicks;
+
+    /// <summary>Restarts announced by <see cref="NoteUserRequestedRcloneRestart"/> or
+    /// <see cref="LaunchAutomaticRestart"/> whose <see cref="NoteRcloneRestartFinished"/> has not yet come.
+    /// The mark's expiry starts only when the last of them finishes.</summary>
+    private int restartsInFlight;
 
     public void NoteUserRequestedRcloneRestart()
     {
-        Volatile.Write(ref userRestartMarkExpiresTicks, (timeProvider.GetUtcNow() + UserRestartMarkLifetime).UtcTicks);
+        OpenRestartMark();
         logger.LogInformation(
             "Rclone restart requested by the user; drives dropped by the reconciliation that follows are a repair, not an unexpected unmount");
+    }
+
+    public void NoteRcloneRestartFinished()
+    {
+        // Never below zero: a finish with no matching announce must not make a later pair of overlapping
+        // restarts count 0 -> 1 -> 0 and start the expiry while one of them is still running.
+        int inFlight, remaining;
+        do
+        {
+            inFlight = Volatile.Read(ref restartsInFlight);
+            if (inFlight == 0)
+            {
+                logger.LogDebug("Rclone restart finished with no restart announced; the restart mark is unchanged");
+                return;
+            }
+
+            remaining = inFlight - 1;
+        }
+        while (Interlocked.CompareExchange(ref restartsInFlight, remaining, inFlight) != inFlight);
+
+        if (remaining > 0)
+        {
+            return; // another restart is still running; the mark stays open for it
+        }
+
+        // Only a mark still open starts its expiry: one the reconciliation already consumed (0) stays consumed,
+        // so a later crash is Automatic again.
+        Interlocked.CompareExchange(
+            ref userRestartMarkExpiresTicks,
+            (timeProvider.GetUtcNow() + UserRestartMarkLifetime).UtcTicks,
+            long.MaxValue);
+    }
+
+    private void OpenRestartMark()
+    {
+        Interlocked.Increment(ref restartsInFlight);
+        Volatile.Write(ref userRestartMarkExpiresTicks, long.MaxValue);
     }
 
     private bool UserRestartMarkActive()
@@ -3375,8 +3421,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         Action refreshIssue)
     {
         // Whatever mounts the restart drops are Bosun's own doing, not an rcd crash: say so before it
-        // happens, as the Repair menu does, so they are not reported as unexpected unmounts.
-        Volatile.Write(ref userRestartMarkExpiresTicks, (now + UserRestartMarkLifetime).UtcTicks);
+        // happens, as the Repair menu does, so they are not reported as unexpected unmounts. The mark is held
+        // until the restart returns (the finally below), then for UserRestartMarkLifetime (bs-zhj1).
+        OpenRestartMark();
 
         record.Outcome = AutomaticRestartOutcome.Requested;
         record.Failure = null;
@@ -3407,6 +3454,11 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 outcome = AutomaticRestartOutcome.Failed;
                 failure = ex.Message;
                 logger.LogError(ex, "Automatic rclone restart for {Reason} failed", forWhat);
+            }
+            finally
+            {
+                // bs-zhj1: the mark's expiry starts now, however the restart ended.
+                NoteRcloneRestartFinished();
             }
 
             // The issue's wording is state of the channel, so the outcome is posted to it, not written here.

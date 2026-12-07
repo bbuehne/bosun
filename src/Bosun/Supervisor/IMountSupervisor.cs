@@ -208,13 +208,25 @@ public interface IMountSupervisor
     /// still logged and shown in the window), per the maintainer's decision in bs-p97.
     /// </summary>
     /// <remarks>
-    /// The mark is bounded two ways, so it can never mute a later crash: it is cleared by the first
-    /// <see cref="OnRcloneRestartedAsync"/> whose reconciliation completes, and it expires on the
-    /// supervisor's injected clock after <c>MountSupervisor.UserRestartMarkLifetime</c> (a restart that
-    /// never became healthy). Safe to call from any thread: it does not post to the command channel, so it
-    /// cannot be ordered after the restart it announces.
+    /// The mark has no time limit while the restart runs, and must be closed by
+    /// <see cref="NoteRcloneRestartFinished"/> when the restart returns, however it ends (bs-zhj1). It is
+    /// bounded two ways, so it can never mute a later crash: it is cleared by the first
+    /// <see cref="OnRcloneRestartedAsync"/> whose reconciliation completes, AT ANY TIME, including while the
+    /// restart is still running (a real restart reports healthy before it returns); and, if nothing clears it,
+    /// it expires on the supervisor's injected clock <c>MountSupervisor.UserRestartMarkLifetime</c> after the
+    /// restart finished (a restart that never became healthy). Safe to call from any thread: it does not post to
+    /// the command channel, so it cannot be ordered after the restart it announces.
     /// </remarks>
     void NoteUserRequestedRcloneRestart();
+
+    /// <summary>
+    /// Call when a restart announced by <see cref="NoteUserRequestedRcloneRestart"/> has returned, in a
+    /// <c>finally</c> so it runs whether the restart succeeded, failed or threw (bs-zhj1). Starts the mark's
+    /// <c>UserRestartMarkLifetime</c> expiry, unless a reconciliation has already consumed it or another
+    /// restart is still running. Calls must pair with announcements; an extra finish is ignored. Safe to call
+    /// from any thread.
+    /// </summary>
+    void NoteRcloneRestartFinished();
 
     /// <summary>
     /// Gates whether ANY host may enter <see cref="MountState.Mounting"/> (bs-yvw.1). Set by
