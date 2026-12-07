@@ -1,3 +1,4 @@
+using Bosun.Rclone;
 using Bosun.Configuration;
 using Bosun.Supervisor;
 using Bosun.Tests.Supervisor.Support;
@@ -83,7 +84,8 @@ public sealed class UserRcloneRestartTests
     {
         var harness = Harness();
         await harness.StartAsync();
-        harness.Supervisor.NoteUserRequestedRcloneRestart(); // the restart then never became healthy
+        harness.Supervisor.NoteUserRequestedRcloneRestart();
+        harness.Supervisor.NoteRcloneRestartFinished(); // the restart returned, but never became healthy
 
         await harness.AdvanceAsync(MountSupervisor.UserRestartMarkLifetime + TimeSpan.FromSeconds(1));
         Assert.Empty(DrainStarts(harness));
@@ -101,6 +103,7 @@ public sealed class UserRcloneRestartTests
         var harness = Harness();
         await harness.StartAsync();
         harness.Supervisor.NoteUserRequestedRcloneRestart();
+        harness.Supervisor.NoteRcloneRestartFinished();
 
         await harness.AdvanceAsync(MountSupervisor.UserRestartMarkLifetime - TimeSpan.FromSeconds(1));
         harness.Rclone.SimulateMountLost("P:");
@@ -122,5 +125,105 @@ public sealed class UserRcloneRestartTests
         var entry = Assert.Single(DrainStarts(harness));
         Assert.Equal(DrainCause.Repair, entry.DrainCause);
         Assert.False(Toasts(entry));
+    }
+
+    // bs-zhj1: the mark is held for the whole restart, however long it takes.
+    [Fact]
+    public async Task The_mark_is_held_past_its_lifetime_while_the_restart_is_still_running()
+    {
+        var harness = Harness();
+        await harness.StartAsync();
+        harness.Supervisor.NoteUserRequestedRcloneRestart(); // no NoteRcloneRestartFinished yet
+
+        await harness.AdvanceAsync(MountSupervisor.UserRestartMarkLifetime * 3);
+        harness.Rclone.SimulateMountLost("P:");
+        await harness.RunAsync(() => harness.Supervisor.OnRcloneRestartedAsync());
+
+        var entry = Assert.Single(DrainStarts(harness));
+        Assert.Equal(DrainCause.Repair, entry.DrainCause);
+        Assert.False(Toasts(entry));
+    }
+
+    [Fact]
+    public async Task Finishing_after_the_reconciliation_consumed_the_mark_does_not_reopen_it()
+    {
+        var harness = Harness();
+        await harness.StartAsync();
+        harness.Supervisor.NoteUserRequestedRcloneRestart();
+        await harness.RunAsync(() => harness.Supervisor.OnRcloneRestartedAsync()); // consumes it; nothing lost yet
+        harness.Supervisor.NoteRcloneRestartFinished();
+
+        harness.Rclone.SimulateMountLost("P:"); // a later, real crash inside what would have been the lifetime
+        await harness.RunAsync(() => harness.Supervisor.OnRcloneRestartedAsync());
+
+        var entry = Assert.Single(DrainStarts(harness));
+        Assert.Equal(DrainCause.Automatic, entry.DrainCause);
+        Assert.True(Toasts(entry));
+    }
+
+    [Fact]
+    public async Task With_two_restarts_running_the_first_to_finish_does_not_start_the_expiry()
+    {
+        var harness = Harness();
+        await harness.StartAsync();
+        harness.Supervisor.NoteUserRequestedRcloneRestart();
+        harness.Supervisor.NoteUserRequestedRcloneRestart();
+        harness.Supervisor.NoteRcloneRestartFinished(); // one still running
+
+        await harness.AdvanceAsync(MountSupervisor.UserRestartMarkLifetime * 2);
+        harness.Rclone.SimulateMountLost("P:");
+        await harness.RunAsync(() => harness.Supervisor.OnRcloneRestartedAsync());
+
+        Assert.Equal(DrainCause.Repair, Assert.Single(DrainStarts(harness)).DrainCause);
+    }
+
+    [Fact]
+    public async Task A_slow_automatic_restart_still_drops_its_drives_as_a_repair()
+    {
+        var harness = Harness();
+        await harness.StartAsync();
+        harness.Restarter.Gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Rclone.MakeListMountsThrow(new RcloneRcTimeoutException("mount/listmounts", TimeSpan.FromSeconds(10)));
+        for (var i = 0; i < 3; i++)
+        {
+            await harness.AdvanceAsync(TimeSpan.FromSeconds(30)); // bs-92d: three timeouts request a restart
+        }
+
+        await harness.Restarter.Started;
+
+        // rcd is down for three minutes while the restart runs, then answers with the mount gone; the
+        // restart has still not returned.
+        harness.Rclone.MakeListMountsThrow(new HttpRequestException("connection refused"));
+        for (var i = 0; i < 6; i++)
+        {
+            await harness.AdvanceAsync(TimeSpan.FromSeconds(30));
+        }
+
+        harness.Rclone.StopThrowingFromListMounts();
+        harness.Rclone.SimulateMountLost("P:");
+        await harness.AdvanceAsync(TimeSpan.FromSeconds(30));
+
+        var entry = Assert.Single(DrainStarts(harness));
+        Assert.Equal(DrainCause.Repair, entry.DrainCause);
+        Assert.False(Toasts(entry));
+        harness.Restarter.Gate.SetResult(true);
+        await harness.Supervisor.LastStuckDrainRestartTask!.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
+    public async Task An_unmatched_finish_does_not_let_a_later_overlapping_pair_start_the_expiry_early()
+    {
+        var harness = Harness();
+        await harness.StartAsync();
+        harness.Supervisor.NoteRcloneRestartFinished(); // no restart announced: ignored
+        harness.Supervisor.NoteUserRequestedRcloneRestart();
+        harness.Supervisor.NoteUserRequestedRcloneRestart();
+        harness.Supervisor.NoteRcloneRestartFinished(); // one of the two still running
+
+        await harness.AdvanceAsync(MountSupervisor.UserRestartMarkLifetime * 2);
+        harness.Rclone.SimulateMountLost("P:");
+        await harness.RunAsync(() => harness.Supervisor.OnRcloneRestartedAsync());
+
+        Assert.Equal(DrainCause.Repair, Assert.Single(DrainStarts(harness)).DrainCause);
     }
 }

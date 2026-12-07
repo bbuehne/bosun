@@ -348,8 +348,13 @@ is shown) for two things:
   `MountFailure` (an attempt that never reached `Mounted`). Decided 2026-11-01 (bs-p97).
   Also silent: drives dropped by the reconciliation after a user "Restart rclone" (bs-z9e).
   `RepairCommands` calls `IMountSupervisor.NoteUserRequestedRcloneRestart` just before the
-  restart; the next completed post-restart reconciliation (or 2 minutes, whichever is first)
-  records those drains as `Repair`. A crash restart never sets the mark, so it still toasts.
+  restart and `NoteRcloneRestartFinished` when it returns, however it ends. While the mark is
+  held, those drains are recorded as `Repair`. It ends at the first completed post-restart
+  reconciliation, whenever that comes (a real restart reports healthy before it returns), or,
+  failing that, 2 minutes after the restart finished. It has no time limit while the restart is
+  still running (bs-zhj1: a slow restart must not outlast it). Bosun's own automatic
+  restarts (bs-7nc, bs-92d) set and close the same mark. A crash restart never sets it, so it
+  still toasts.
 - **Bosun entering a Faulted state** (`DegradedStateNotifier`, bs-ww9.1.1; ADR-012's channel
   table). One balloon, titled "Bosun" with the issue's title as text, when a Faulted issue
   code newly appears on `IAppHealth`. Degraded issues never toast. A code that stays Faulted

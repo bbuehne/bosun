@@ -107,7 +107,22 @@ public sealed class RepairCommandsTests
 
         await h.Commands.RestartRcloneAsync();
 
-        Assert.Equal(["note-user-rclone-restart", "rclone-restart"], h.Supervisor.Events);
+        // bs-zhj1: and closes the mark once the restart has returned.
+        Assert.Equal(["note-user-rclone-restart", "rclone-restart", "note-rclone-restart-finished"], h.Supervisor.Events);
+    }
+
+    // bs-zhj1: a mark left open would mute every later rcd crash, so it is closed however the restart ends.
+    [Fact]
+    public async Task Restart_rclone_closes_the_supervisor_mark_even_when_the_restart_throws()
+    {
+        var h = new Harness();
+        h.Rclone.Throws = new InvalidOperationException("boom");
+
+        await h.Commands.RestartRcloneAsync();
+
+        Assert.Equal(1, h.Supervisor.UserRcloneRestartNotes);
+        Assert.Equal(1, h.Supervisor.RcloneRestartFinishedNotes);
+        Assert.Single(h.Prompt.Errors);
     }
 
     [Fact]

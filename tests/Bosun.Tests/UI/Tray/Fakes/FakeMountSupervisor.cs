@@ -70,6 +70,14 @@ internal sealed class FakeMountSupervisor : IMountSupervisor
         Events.Add("note-user-rclone-restart");
     }
 
+    public int RcloneRestartFinishedNotes { get; private set; }
+
+    public void NoteRcloneRestartFinished()
+    {
+        RcloneRestartFinishedNotes++;
+        Events.Add("note-rclone-restart-finished");
+    }
+
     public int RepairAllCalls { get; private set; }
 
     /// <summary>When set, <see cref="RepairAllAsync"/> returns this task instead of completing -- lets a

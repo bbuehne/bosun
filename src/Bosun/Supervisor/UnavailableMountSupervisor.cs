@@ -61,6 +61,10 @@ public sealed class UnavailableMountSupervisor : IMountSupervisor
     {
     }
 
+    public void NoteRcloneRestartFinished()
+    {
+    }
+
     public Task SetMountingAvailabilityAsync(MountingAvailability availability, CancellationToken cancellationToken = default) =>
         Task.CompletedTask;
 

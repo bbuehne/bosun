@@ -58,6 +58,10 @@ internal sealed class FakeDeleteSupervisor : IMountSupervisor
     {
     }
 
+    public void NoteRcloneRestartFinished()
+    {
+    }
+
     public Task RepairAllAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 
     public Task SetMountingAvailabilityAsync(MountingAvailability availability, CancellationToken cancellationToken = default) =>
