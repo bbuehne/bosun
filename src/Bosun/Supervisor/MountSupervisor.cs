@@ -58,8 +58,9 @@ namespace Bosun.Supervisor;
 /// <see cref="CancellationTokenSource.CancelAsync"/> on the recurring tick in flight. That is ALL it
 /// does -- it touches no host, no timer, no counter and no state, so the single-writer discipline
 /// above still holds. Only the five recurring timer callbacks are preemptible (see
-/// <see cref="RunTickAsync"/>), plus the post-mount VFS baseline sample (bs-5ga.3,
-/// <see cref="SampleBaselineAfterMountAsync"/>); commands, drains and the probe of an enable are not.
+/// <see cref="RunTickAsync"/>), plus the post-mount VFS baseline sample (bs-5ga.3, and since bs-5ga.4
+/// the one startup adoption takes; <see cref="SampleBaselineAfterMountAsync"/>); commands, drains and
+/// the probe of an enable are not.
 /// </para>
 /// </remarks>
 public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAsyncDisposable
@@ -210,8 +211,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// <summary>
     /// ADR-023 amendment (bs-5ga.3): the cancellation source of the post-mount VFS baseline sample
     /// that is in flight right now, or null. The sample is the tail of a mount COMMAND (or of an idle
-    /// tick that began the mount), so it has no tick source of its own that <see cref="runningTick"/>
-    /// could name. It is the one other thing a suspend cancels, and the only mechanism for it:
+    /// tick that began the mount, or, since bs-5ga.4, of startup adoption), so it has no tick source of
+    /// its own that <see cref="runningTick"/> could name. It is the one other thing a suspend cancels,
+    /// and the only mechanism for it:
     /// <see cref="SampleBaselineAfterMountAsync"/> publishes the source here and unpublishes it before
     /// disposing it, and <see cref="PreemptRunningTick"/> cancels it beside <see cref="runningTick"/>.
     /// Accessed only through <see cref="Interlocked"/>/<see cref="Volatile"/>, for the same reason as
@@ -4193,7 +4195,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 ArmMountedProbeTimer(host);
                 ArmMountedDeepProbeTimer(host);
                 ArmIdleUnmountTimer(host);
-                await SampleVfsActivityAsync(host, ct).ConfigureAwait(false);
+                // bs-5ga.4: the same preemptible baseline a fresh mount takes. A suspend arriving
+                // during startup must not wait on a hung vfs/list or vfs/stats (Invariant I8).
+                await SampleBaselineAfterMountAsync(host, ct).ConfigureAwait(false);
             }
             else
             {
