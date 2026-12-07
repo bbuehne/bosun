@@ -2728,6 +2728,16 @@ rclone no longer lists (orphans), are drains: decision 4 already says they are n
 suspend does not cancel them. (The reconciliation tick's own `mount/listmounts` call stays preemptible, decision
 2, and a preempted one acts on nothing; it is the unmounts after it that finish.) This closes `bs-5ga` item 4.
 
+### Amendment (2026-12-06, bs-5ga.4): startup adoption's sample is preempted the same way
+
+*Maintainer decision A (fix it); option B (record it as a residual) was offered and declined.* When startup
+adopts a mount that survived a crash (ARCHITECTURE §6), it takes one VFS sample of the adopted host to set the
+activity baseline. That sample used to run with no preemption token, so a suspend arriving during startup
+adoption could wait up to one probe timeout for a hung `vfs/list` or `vfs/stats`. It now goes through the same
+path as the post-mount baseline above: skipped if a suspend is already pending, cancelled if one arrives while it
+is in flight, and a cancelled sample is "no baseline taken", not a failed poll. The adopted host stays `Mounted`
+and the suspend, queued behind startup, drains it with `DrainCause.Suspend`. Nothing else about adoption changes.
+
 ---
 
 ## ADR-024 · Start and resume Claude Code sessions remotely, from a Claude conversation

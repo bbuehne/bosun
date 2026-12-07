@@ -704,7 +704,8 @@ right before building any UI.
    keeps or gets the ADR-022 record (rule 9a), and a persistent host mounts on
    resume by its tier. A deep-probe *failure* still routes as in rule 2. A
    `mount/mount` already sent is never cancelled; the mount completes and the
-   suspend drains it as above. The post-mount VFS baseline sample (rule 7) is skipped
+   suspend drains it as above. The post-mount VFS baseline sample (rule 7), and the
+   one startup adoption takes of an adopted mount (§6, `bs-5ga.4`), is skipped
    if a suspend is already pending, and is cancelled if one arrives while its
    `vfs/list` or `vfs/stats` call is in flight (ADR-023 amendment, `bs-5ga.3`): the
    host stays `Mounted` with no baseline taken, and the suspend drains it. A cancelled
