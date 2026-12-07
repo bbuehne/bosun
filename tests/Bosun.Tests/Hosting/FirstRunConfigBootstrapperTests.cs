@@ -110,6 +110,7 @@ public sealed class FirstRunConfigBootstrapperTests : IDisposable
         Assert.Equal(GlobalConfig.DefaultFailuresBeforeUnmount, parsed.Global.FailuresBeforeUnmount);
         Assert.Equal(GlobalConfig.DefaultBackoffSeconds, parsed.Global.BackoffSeconds);
         Assert.Equal(GlobalConfig.DefaultMountedProbeIntervalSeconds, parsed.Global.MountedProbeIntervalSeconds);
+        Assert.Equal(GlobalConfig.DefaultMountedDeepProbeIntervalSeconds, parsed.Global.MountedDeepProbeIntervalSeconds);
         Assert.Equal(GlobalConfig.DefaultSuspendUnmountTimeoutSeconds, parsed.Global.SuspendUnmountTimeoutSeconds);
         Assert.Equal(GlobalConfig.DefaultStartWithWindows, parsed.Global.StartWithWindows);
     }
@@ -120,6 +121,54 @@ public sealed class FirstRunConfigBootstrapperTests : IDisposable
     /// <see cref="FirstRunConfigBootstrapper"/>, not part of the public seam, but worth testing
     /// directly rather than only indirectly through a written file.
     /// </summary>
+    [Fact]
+    public void FirstRunTemplate_GlobalBlockWritesEveryKeyTheExampleConfigDoes()
+    {
+        // bs-6v89: a default is invisible. A key the example config shows but the first-run file leaves out
+        // is a setting a new user cannot see exists. Both files must write the same [global] keys.
+        var template = GlobalKeys(FirstRunConfigTemplateContentForTests());
+        var example = GlobalKeys(ReadExampleConfig());
+
+        Assert.Equal(example.Order(StringComparer.Ordinal), template.Order(StringComparer.Ordinal));
+    }
+
+    // The active (uncommented) keys of the [global] table. Both files keep [global] flat, one key per line.
+    private static List<string> GlobalKeys(string toml)
+    {
+        var keys = new List<string>();
+        var inGlobal = false;
+        foreach (var raw in toml.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.StartsWith('['))
+            {
+                inGlobal = line == "[global]";
+                continue;
+            }
+
+            var equals = line.IndexOf('=', StringComparison.Ordinal);
+            if (inGlobal && equals > 0 && !line.StartsWith('#'))
+            {
+                keys.Add(line[..equals].Trim());
+            }
+        }
+
+        Assert.NotEmpty(keys);
+        return keys;
+    }
+
+    private static string ReadExampleConfig()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "config", "hosts.example.toml")))
+        {
+            dir = dir.Parent;
+        }
+
+        Assert.NotNull(dir);
+        return File.ReadAllText(Path.Combine(dir.FullName, "config", "hosts.example.toml"));
+    }
+
     [Fact]
     public void FirstRunTemplate_HasNoUnknownKeys()
     {

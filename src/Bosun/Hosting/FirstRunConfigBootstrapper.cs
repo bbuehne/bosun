@@ -72,6 +72,7 @@ internal static class FirstRunConfigTemplate
             failures_before_unmount         = {{GlobalConfig.DefaultFailuresBeforeUnmount}}
             backoff_seconds                 = [{{backoffSeconds}}]
             mounted_probe_interval_seconds  = {{GlobalConfig.DefaultMountedProbeIntervalSeconds}}
+            mounted_deep_probe_interval_seconds = {{GlobalConfig.DefaultMountedDeepProbeIntervalSeconds}}
             suspend_unmount_timeout_seconds = {{GlobalConfig.DefaultSuspendUnmountTimeoutSeconds}}
             start_with_windows              = {{startWithWindows}}
 
