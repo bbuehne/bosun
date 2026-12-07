@@ -40,6 +40,16 @@ namespace Bosun.Tests.Supervisor.Support;
 /// layout, this fails loudly. It never quietly reports "not cancelled".
 /// <see cref="TokenLineageSelfTests"/> pins the behaviour on the runtime in use.
 /// </para>
+/// <para>
+/// <b>What it cannot see (bs-bps).</b> Only links made with
+/// <see cref="CancellationTokenSource.CreateLinkedTokenSource(CancellationToken[])"/> are followed. A plain
+/// <see cref="CancellationTokenSource"/> is a root, so a link wired by hand, such as
+/// <c>token.Register(() => cts.Cancel())</c>, is invisible: a negative check through it would pass
+/// vacuously, the very failure this helper exists to prevent. As of 2026-12-07 no path that builds a held
+/// call's token does that: the supervisor and the rc client link only through <c>CreateLinkedTokenSource</c>
+/// (the supervisor's one <c>Register</c> completes a command's task, not a source). If a change ever wires a
+/// link by hand, switch it to <c>CreateLinkedTokenSource</c>, or extend this walk to follow it.
+/// </para>
 /// </remarks>
 internal static class TokenLineage
 {
