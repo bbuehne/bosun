@@ -324,6 +324,10 @@ Reject the whole config, keep the previous one, and surface the error if any of:
 - with `remote_sessions.enabled = true` (bs-4xw.21), each of these is an error; none is checked
   while `enabled` is `false`:
   - `listen_port` outside `1`-`65535` (rule `remote-sessions-listen-port-invalid`)
+  - `listen_port` equal to `global.rclone_rc_port` (rule `remote-sessions-listen-port-clashes-rclone`,
+    bs-4xw.22): rclone's control server starts first and holds that port, so the listener could
+    only fail at runtime. Not reported when `listen_port` is already out of range: that has its
+    own rule, and the clash would only repeat it
   - `tunnel_hostname` missing or blank (`remote-sessions-tunnel-hostname-required`), or not a bare
     public DNS host name (`remote-sessions-tunnel-hostname-invalid`)
   - `access_team_domain` missing or blank (`remote-sessions-access-team-domain-required`), or not a

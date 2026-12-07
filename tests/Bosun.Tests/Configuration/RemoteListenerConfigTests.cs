@@ -150,6 +150,40 @@ public sealed class RemoteListenerConfigTests
         Assert.Empty(Rules(ValidEnabled() with { ListenPort = port }));
     }
 
+    // bs-4xw.22: rcd starts first and holds global.rclone_rc_port.
+    [Fact]
+    public void Validate_EnabledWithListenPortEqualToRcloneRcPort_IsRejected()
+    {
+        var config = Wrap(ValidEnabled() with { ListenPort = 6000 }) with { Global = new GlobalConfig { RcloneRcPort = 6000 } };
+
+        var errors = ConfigValidator.Validate(config, AlwaysExists).Errors;
+
+        var error = Assert.Single(errors);
+        Assert.Equal("remote-sessions-listen-port-clashes-rclone", error.Rule);
+        Assert.Contains("remote_sessions.listen_port 6000", error.Message, StringComparison.Ordinal);
+        Assert.Contains("global.rclone_rc_port", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Validate_EnabledWithListenPortSetToTheDefaultRcloneRcPort_IsRejected()
+    {
+        Assert.Equal(
+            ["remote-sessions-listen-port-clashes-rclone"],
+            Rules(ValidEnabled() with { ListenPort = GlobalConfig.DefaultRcloneRcPort }));
+    }
+
+    [Fact]
+    public void Validate_DisabledWithListenPortEqualToRcloneRcPort_IsNotChecked()
+    {
+        Assert.Empty(Rules(new RemoteSessionsConfig { Enabled = false, ListenPort = GlobalConfig.DefaultRcloneRcPort }));
+    }
+
+    [Fact]
+    public void Validate_EnabledWithListenPortNextToRcloneRcPort_IsValid()
+    {
+        Assert.Empty(Rules(ValidEnabled() with { ListenPort = GlobalConfig.DefaultRcloneRcPort + 1 }));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
