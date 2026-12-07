@@ -2738,6 +2738,27 @@ path as the post-mount baseline above: skipped if a suspend is already pending, 
 is in flight, and a cancelled sample is "no baseline taken", not a failed poll. The adopted host stays `Mounted`
 and the suspend, queued behind startup, drains it with `DrainCause.Suspend`. Nothing else about adoption changes.
 
+### Amendment (2026-12-06, bs-bx06): the reconciliation tick skips while suspended
+
+*Maintainer decision A (skip); option B (keep it and record the delay as a residual) was offered and declined.*
+Decision 6 (D5) made only the idle-probe ticks skip while `suspended`; the reconciliation tick went on calling
+`mount/listmounts` every 30 seconds, and `core/version` when a remount record was waiting. It now does the same
+as D5: while `suspended` (from the suspend action until the resume) a reconciliation tick does no rc I/O and logs
+one Information line. The timer is periodic, so there is nothing to re-arm; the first tick after the resume runs
+as usual. The tick's drop of expired remount records still runs first (it costs no call), though in practice it
+finds none: ADR-022's second amendment clears every record's deadline at the suspend. While a suspend is only *pending*,
+decision 2 already applies (the tick is preempted).
+
+*Why.* On the real machine timers do not fire while it sleeps, so this matters in two short windows: between the
+suspend action and the sleep, and between waking and the resume. In the second, a `mount/listmounts` into a stuck
+rcd sits ahead of the resume on the channel for up to its 10-second call timeout, delaying the remounts. Little
+is lost by skipping: Bosun mounts nothing while suspended, a drain still under way verifies against
+`mount/listmounts` on its own timer, and the remount-record sweep the `core/version` call would enable is gated
+by `MountingSuspended` anyway. `bs-92d`'s stuck-mount-calls count already ignores this window. The one thing
+given up: a mount made outside Bosun during the suspended window is not removed until the resume's
+re-derivation reconciles (or, if rcd does not answer it, the first tick after the resume). Bosun never makes such
+a mount, so this is accepted.
+
 ---
 
 ## ADR-024 · Start and resume Claude Code sessions remotely, from a Claude conversation

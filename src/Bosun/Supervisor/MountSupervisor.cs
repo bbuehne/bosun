@@ -4248,6 +4248,18 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // Before the core/version check below: an expired record must not cost a call, nor mount.
         DropExpiredRemountRecords("reconciliation tick");
 
+        // ADR-023 amendment (bs-bx06): like the idle probe (D5), the tick does no rc I/O while the system
+        // is suspended. Nothing can be mounted, a drain still under way verifies itself, and a
+        // mount/listmounts into a stuck rcd in the gap between waking and the resume would hold the
+        // resume up for its call timeout. The timer is periodic; the first tick after resume runs.
+        if (suspended)
+        {
+            logger.LogInformation(
+                "Reconciliation tick skipped: the system is suspended; it runs again after resume " +
+                "(ADR-023, Invariant I8)");
+            return;
+        }
+
         // ADR-023: a tick that starts after a suspend arrived does no I/O at all, and one a suspend
         // interrupts discards what it was told. The timer is periodic, so there is nothing to re-arm.
         if (TickPreempted(preemption, "reconciliation", "all hosts"))
