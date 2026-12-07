@@ -706,6 +706,34 @@ public sealed class SuspendPreemptionTests
     }
 
     /// <summary>
+    /// <b>Protects:</b> the ADR-023 amendment bs-bx06: while suspended the reconciliation tick makes no rc
+    /// call (no <c>mount/listmounts</c>, no <c>core/version</c>), and after resume it runs again.
+    /// <b>Catches:</b> a reconciliation tick that keeps calling rclone through the suspended window, and a skip
+    /// that outlives the resume.
+    /// </summary>
+    [Fact]
+    public async Task The_reconciliation_tick_makes_no_rc_call_while_suspended_and_runs_again_after_resume()
+    {
+        var h = new PreemptionHarness(Config(HostFixtures.Persistent("prod", probeIntervalSeconds: 30, drive: "P:")));
+        await h.StartAsync();
+        Assert.Equal(MountState.Mounted, h.State("prod"));
+        await h.SuspendAsync();
+        var listMounts = h.RcloneFake.ListMountsCallCount;
+        var versions = h.RcloneFake.GetVersionCallCount;
+
+        await h.AdvanceAsync(TimeSpan.FromMinutes(15));
+
+        Assert.Equal(listMounts, h.RcloneFake.ListMountsCallCount);
+        Assert.Equal(versions, h.RcloneFake.GetVersionCallCount);
+        Assert.True(h.InformationLines("Reconciliation tick skipped") >= 1);
+
+        await h.ResumeAsync();
+        var afterResume = h.RcloneFake.ListMountsCallCount;
+        await h.AdvanceAsync(TimeSpan.FromSeconds(31));
+        Assert.True(h.RcloneFake.ListMountsCallCount > afterResume, "the reconciliation tick did not run after resume");
+    }
+
+    /// <summary>
     /// <b>Protects:</b> a tick preempted by a suspend discards even a SUCCESSFUL probe: an Unreachable
     /// persistent host whose idle probe comes back Success just as the suspend arrives stays
     /// Unreachable, with its backoff untouched, and its timer is re-armed (it fires again, and skips).
