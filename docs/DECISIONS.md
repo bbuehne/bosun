@@ -3212,6 +3212,11 @@ The dependencies, all in `Bosun.Remote`:
 - The ASP.NET Core shared framework (`Microsoft.AspNetCore.App` framework reference).
 - `Microsoft.IdentityModel.JsonWebTokens`, to verify the Cloudflare Access token's signature and
   claims. Signature checking for a request that comes from the internet is not written by hand.
+- `Microsoft.Bcl.Cryptography` 10.0.16, referenced directly only to raise the version the token
+  library brings in (`bs-pfhs`, 2026-12-11). JsonWebTokens 8.25.0, the latest, depends on 10.0.2,
+  which advisory GHSA-jhxf-6qff-p2jg (a .NET denial of service, published 2026-12-10) covers up to
+  10.0.15. NuGet's audit treats that as an error, so without the pin nothing builds. Drop the
+  reference once a JsonWebTokens release depends on a patched version.
 - Tests only: `Microsoft.AspNetCore.TestHost`, so the server is exercised in process without a
   network.
 
