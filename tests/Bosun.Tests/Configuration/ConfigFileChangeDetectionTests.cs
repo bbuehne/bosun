@@ -101,7 +101,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
 
         public string BackupPath => ConfigPath + ".bak";
 
-        public static Rig Start(string directory, string initialToml = Base)
+        public static Rig Start(string directory, string initialToml = Base, Func<string, bool>? writerIdentityFileExists = null)
         {
             Directory.CreateDirectory(directory);
             var configPath = Path.Combine(directory, "hosts.toml");
@@ -117,7 +117,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
             var rig = new Rig
             {
                 Store = store,
-                Writer = new HostConfigWriter(configPath, store, AlwaysExists, writerTime),
+                Writer = new HostConfigWriter(configPath, store, writerIdentityFileExists ?? AlwaysExists, writerTime),
                 Reader = reader,
                 Watcher = watcher,
                 Time = time,
@@ -403,6 +403,123 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("first", "P:")));
         AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("second", "Q:")));
         AssertSucceeded(await rig.Writer.DeleteHostAsync("first"));
+    }
+
+    // -- an outside edit that lands and is reloaded WHILE a write is being prepared ---------------------
+
+    /// <summary>
+    /// Holds a write inside validation. <see cref="HostConfigWriter"/> calls its <c>identityFileExists</c>
+    /// callback while validating the candidate, after it has built that candidate from the settled
+    /// snapshot and before it writes a byte, so blocking the first call there parks the write exactly
+    /// where an outside edit can land and be reloaded behind its back, deterministically and with no
+    /// sleeps.
+    /// </summary>
+    private sealed class ValidationHold : IDisposable
+    {
+        private readonly ManualResetEventSlim _entered = new(false);
+        private readonly ManualResetEventSlim _release = new(false);
+        private int _armed;
+
+        public bool Callback(string _)
+        {
+            if (Interlocked.Exchange(ref _armed, 0) == 1)
+            {
+                _entered.Set();
+                _release.Wait(TimeSpan.FromSeconds(30));
+            }
+
+            return true;
+        }
+
+        /// <summary>The next call to the callback blocks until <see cref="Release"/>.</summary>
+        public void Arm() => Volatile.Write(ref _armed, 1);
+
+        public void WaitUntilEntered() =>
+            Assert.True(_entered.Wait(TimeSpan.FromSeconds(30)), "the write never reached validation");
+
+        public void Release() => _release.Set();
+
+        public void Dispose()
+        {
+            _release.Set();
+            _entered.Dispose();
+            _release.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// The write is built from the settled snapshot (the config and the text it was loaded from). An outside
+    /// edit lands and is reloaded while the write is parked in validation: the store now holds the edit and
+    /// the disk matches the store, so a last look that compared the disk with the store's CURRENT text would
+    /// pass, and the candidate built from the OLD configuration would erase the edit. The last look compares
+    /// with the snapshot's text, so the save is refused and the edit stays.
+    /// </summary>
+    [Fact]
+    public async Task SaveHostAsync_WhenAnOutsideEditLandsAndIsReloadedWhileItIsBeingValidated_RefusesAndKeepsTheEdit()
+    {
+        using var hold = new ValidationHold();
+        using var rig = Rig.Start(_directory, writerIdentityFileExists: hold.Callback);
+        hold.Arm();
+
+        var save = Task.Run(() => rig.Writer.SaveHostAsync(NewHost()));
+        hold.WaitUntilEntered();
+
+        var outside = Base.Replace("nas.example.internal", "nas-outside.example.internal", StringComparison.Ordinal);
+        rig.ExternalEdit(outside);
+        Assert.Equal("nas-outside.example.internal", rig.Store.Current.Hosts["nas"].Hostname); // reloaded
+        Assert.Single(rig.Changes);
+
+        hold.Release();
+        var result = await save.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.False(result.Succeeded);
+        Assert.Empty(result.ValidationErrors);
+        Assert.StartsWith("Nothing was saved. ", result.Error, StringComparison.Ordinal);
+        Assert.Contains("changed outside Bosun", result.Error, StringComparison.Ordinal);
+        Assert.Equal(outside, File.ReadAllText(rig.ConfigPath));
+        Assert.Equal(new[] { rig.ConfigPath }, FilesIn(_directory)); // no .bak, no temp file
+        Assert.Single(rig.Changes);                                  // and nothing was adopted
+
+        // The store already has the edit, so no reload is pending and the retry needs no waiting; it is built
+        // from the edit.
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        var written = ConfigParser.Parse(File.ReadAllText(rig.ConfigPath), "x");
+        Assert.Equal("nas-outside.example.internal", written.Hosts["nas"].Hostname);
+        Assert.Contains("added", written.Hosts.Keys);
+    }
+
+    /// <summary>The same for a delete. It validates the candidate through the same callback; the
+    /// host that stays ("other") is what gets validated, so the setup saves one first.</summary>
+    [Fact]
+    public async Task DeleteHostAsync_WhenAnOutsideEditLandsAndIsReloadedWhileItIsBeingValidated_RefusesAndKeepsTheEdit()
+    {
+        using var hold = new ValidationHold();
+        using var rig = Rig.Start(_directory, writerIdentityFileExists: hold.Callback);
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("other", "Q:")));
+        var backupBefore = File.ReadAllBytes(rig.BackupPath);
+        var changesBefore = rig.Changes.Count;
+        hold.Arm();
+
+        var delete = Task.Run(() => rig.Writer.DeleteHostAsync("nas"));
+        hold.WaitUntilEntered();
+
+        var outside = File.ReadAllText(rig.ConfigPath)
+            .Replace("nas.example.internal", "nas-outside.example.internal", StringComparison.Ordinal);
+        Assert.NotEqual(File.ReadAllText(rig.ConfigPath), outside);
+        rig.ExternalEdit(outside);
+        Assert.Equal("nas-outside.example.internal", rig.Store.Current.Hosts["nas"].Hostname); // reloaded
+        Assert.Equal(changesBefore + 1, rig.Changes.Count);
+
+        hold.Release();
+        var result = await delete.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("changed outside Bosun", result.Error, StringComparison.Ordinal);
+        Assert.Equal(outside, File.ReadAllText(rig.ConfigPath));
+        Assert.Equal(backupBefore, File.ReadAllBytes(rig.BackupPath)); // no new backup
+        Assert.Equal(new[] { rig.ConfigPath, rig.BackupPath }, FilesIn(_directory));
+        Assert.Equal(changesBefore + 1, rig.Changes.Count);
+        Assert.Contains("nas", rig.Store.Current.Hosts.Keys);
     }
 
     // -- criterion 4: one backup --------------------------------------------------------------------

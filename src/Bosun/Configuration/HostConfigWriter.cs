@@ -68,7 +68,11 @@ namespace Bosun.Configuration;
 /// file's directory entry used to raise no event at all, and a watcher can drop events. So the writer
 /// also compares the file on disk with the exact text <see cref="HostConfigStore.Current"/> was built
 /// from, once before it builds anything and again just before it replaces the file (after the slow
-/// steps, so the window it cannot close is the few instructions between that look and the rename). Any
+/// steps, so the window it cannot close is the few instructions between that look and the rename). The
+/// configuration it builds from and that text are one snapshot taken under the store's lock, and the
+/// last look compares the disk with the snapshot's text, not with whatever the store has loaded by then:
+/// an outside edit that lands and is reloaded while the save is being validated and written must refuse
+/// the save, not slip past because the store has caught up. Any
 /// difference -- changed, missing, or unreadable -- is refused like the other two: nothing is written, no
 /// <c>.bak</c>, and the message says what was found. The store also starts a reload when this finds a
 /// difference, so the user's next save is judged against what the file now says.
@@ -139,19 +143,20 @@ public sealed class HostConfigWriter : IHostConfigWriter
     {
         ArgumentNullException.ThrowIfNull(host);
 
-        if (await RefuseIfFileCannotBeRewrittenAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
+        var settled = await SettleAsync(cancellationToken).ConfigureAwait(false);
+        if (settled.Refusal is { } refusal)
         {
             return refusal;
         }
 
-        var current = _store.Current;
+        var current = settled.Config;
         var hosts = new Dictionary<string, HostConfig>(current.Hosts, StringComparer.Ordinal)
         {
             [host.Key] = host,
         };
         var candidate = current with { Hosts = hosts };
 
-        return await WriteAsync(candidate, cancellationToken).ConfigureAwait(false);
+        return await WriteAsync(candidate, settled.LoadedText, cancellationToken).ConfigureAwait(false);
     }
 
     /// <remarks>
@@ -164,12 +169,13 @@ public sealed class HostConfigWriter : IHostConfigWriter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(hostKey);
 
-        if (await RefuseIfFileCannotBeRewrittenAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
+        var settled = await SettleAsync(cancellationToken).ConfigureAwait(false);
+        if (settled.Refusal is { } refusal)
         {
             return refusal;
         }
 
-        var current = _store.Current;
+        var current = settled.Config;
         if (!current.Hosts.ContainsKey(hostKey))
         {
             return HostConfigWriteResult.Failed($"host '{hostKey}' is not configured");
@@ -179,19 +185,34 @@ public sealed class HostConfigWriter : IHostConfigWriter
         hosts.Remove(hostKey);
         var candidate = current with { Hosts = hosts };
 
-        return await WriteAsync(candidate, cancellationToken).ConfigureAwait(false);
+        return await WriteAsync(candidate, settled.LoadedText, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>What <see cref="SettleAsync"/> hands back: either a refusal, or the configuration to build
+    /// the write from together with the exact text of the file that configuration was loaded from
+    /// (bs-425x). Both are one snapshot, taken under the store's lock.</summary>
+    private sealed record Settled(HostConfigWriteResult? Refusal, BosunConfig Config, string LoadedText);
+
     /// <summary>
-    /// Returns the refusal to hand back when a write built from <see cref="HostConfigStore.Current"/>
-    /// would lose something the file says, or <see langword="null"/> when it is safe (bs-kj5, bs-0vp; see
-    /// the class remarks). Writes nothing and creates no backup. A failed last reload is reported first:
-    /// the file is then not what <see cref="HostConfigStore.Current"/> was built from, so its unknown keys
+    /// Waits for the store to settle and returns the snapshot to build a write from, with the refusal to
+    /// hand back when a write built from it would lose something the file says (bs-kj5, bs-0vp, bs-425x;
+    /// see the class remarks). Writes nothing and creates no backup. A failed last reload is reported
+    /// first: the file is then not what the snapshot's configuration was built from, so its unknown keys
     /// are not the file's either.
+    /// <para>
+    /// <b>Build from the snapshot, not from <see cref="HostConfigStore.Current"/>.</b> Reading
+    /// <c>Current</c> later could pair a configuration from before an outside edit with a last look that
+    /// compares the disk against the text after it, and so let the edit be overwritten (bs-425x).
+    /// </para>
     /// </summary>
-    private async Task<HostConfigWriteResult?> RefuseIfFileCannotBeRewrittenAsync(CancellationToken cancellationToken)
+    private async Task<Settled> SettleAsync(CancellationToken cancellationToken)
     {
         var state = await _store.WaitForSettledStateAsync(cancellationToken).ConfigureAwait(false);
+        return new Settled(RefusalFor(state), state.Config, state.LoadedText);
+    }
+
+    private HostConfigWriteResult? RefusalFor(HostConfigStore.SettledConfigFile state)
+    {
         if (state.Failure is not null)
         {
             return HostConfigWriteResult.Failed(DescribeRefusal(_path, state.Failure));
@@ -228,8 +249,9 @@ public sealed class HostConfigWriter : IHostConfigWriter
             $"Nothing was saved. '{path}' could not be read to check that it is unchanged ({drift.Detail}). " +
             "Close whatever has it open, then save again.",
         _ =>
-            $"Nothing was saved. '{path}' was changed outside Bosun after Bosun last read it, and saving now " +
-            "would overwrite that change. Bosun is reading it again; save again in a moment.",
+            $"Nothing was saved. '{path}' was changed outside Bosun after Bosun read the version this save is " +
+            "based on, and saving now would overwrite that change. Bosun is loading the new version; save " +
+            "again in a moment and the save will be built from it.",
     };
 
     /// <summary>The text the host editor shows when a save or delete is refused because the file has
@@ -245,7 +267,7 @@ public sealed class HostConfigWriter : IHostConfigWriter
                $"that edit.{errors} Fix the file, then save again.";
     }
 
-    private async Task<HostConfigWriteResult> WriteAsync(BosunConfig candidate, CancellationToken cancellationToken)
+    private async Task<HostConfigWriteResult> WriteAsync(BosunConfig candidate, string builtFromText, CancellationToken cancellationToken)
     {
         // ADR-019 Decision 3 / IHostConfigWriter's remarks: validate BEFORE writing a byte. The
         // exact same gate HostConfigStore uses at load time, so nothing this method writes can be
@@ -260,7 +282,7 @@ public sealed class HostConfigWriter : IHostConfigWriter
 
         try
         {
-            if (await AtomicWriteAsync(text, cancellationToken).ConfigureAwait(false) is { } refusal)
+            if (await AtomicWriteAsync(text, builtFromText, cancellationToken).ConfigureAwait(false) is { } refusal)
             {
                 return refusal;
             }
@@ -321,7 +343,7 @@ public sealed class HostConfigWriter : IHostConfigWriter
     /// <see cref="WriteAsync"/> reports as "could not write".
     /// </para>
     /// </remarks>
-    private async Task<HostConfigWriteResult?> AtomicWriteAsync(string text, CancellationToken cancellationToken)
+    private async Task<HostConfigWriteResult?> AtomicWriteAsync(string text, string builtFromText, CancellationToken cancellationToken)
     {
         var fullPath = Path.GetFullPath(_path);
         var directory = Path.GetDirectoryName(fullPath)
@@ -344,8 +366,10 @@ public sealed class HostConfigWriter : IHostConfigWriter
             }
 
             // The last look before the file is replaced (bs-425x): everything above took time, and the
-            // answer RefuseIfFileCannotBeRewrittenAsync got was from before it.
-            if (_store.FindDiskDrift() is { } drift)
+            // answer SettleAsync got was from before it. Compared with the text the candidate was built
+            // from, not with what the store holds by now: an outside edit that has been reloaded since
+            // makes the two agree, but the candidate was built without it.
+            if (_store.FindDiskDrift(builtFromText) is { } drift)
             {
                 return HostConfigWriteResult.Failed(DescribeDriftRefusal(_path, drift));
             }

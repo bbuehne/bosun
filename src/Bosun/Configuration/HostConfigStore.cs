@@ -293,6 +293,13 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     /// afterwards and the whole step repeats if a reload began or finished while it ran. A failed last
     /// reload is answered without a read: the file is known to differ from what is loaded.
     /// </para>
+    /// <para>
+    /// <b>One snapshot.</b> The answer carries <see cref="SettledConfigFile.Config"/> and
+    /// <see cref="SettledConfigFile.LoadedText"/> taken under the same lock as the failure and the unknown
+    /// keys, so all four describe one load. The writer builds its candidate from that config and gives the
+    /// text to <see cref="FindDiskDrift"/>; reading <see cref="Current"/> separately, later, could pair a
+    /// config from before an outside edit with a disk check against the text after it.
+    /// </para>
     /// </remarks>
     internal async Task<SettledConfigFile> WaitForSettledStateAsync(CancellationToken cancellationToken)
     {
@@ -304,7 +311,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             {
                 if (_disposed)
                 {
-                    return new SettledConfigFile(_lastFailure, _unknownKeys, null);
+                    return SnapshotLocked(null);
                 }
 
                 if (_reloadInFlight)
@@ -314,7 +321,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
                 }
                 else if (_lastFailure is not null)
                 {
-                    return new SettledConfigFile(_lastFailure, _unknownKeys, null);
+                    return SnapshotLocked(null);
                 }
                 else
                 {
@@ -331,12 +338,12 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
 
             var drift = ReadDrift(loadedText);
 
-            IReadOnlyList<UnknownConfigKey> unknownKeys;
+            SettledConfigFile settled;
             lock (_gate)
             {
                 if (_disposed)
                 {
-                    return new SettledConfigFile(_lastFailure, _unknownKeys, null);
+                    return SnapshotLocked(null);
                 }
 
                 if (_reloadInFlight || _lastFailure is not null || !ReferenceEquals(loadedText, _loadedText))
@@ -344,36 +351,51 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
                     continue; // a reload began or finished while the file was being read: judge again
                 }
 
-                if (drift is null)
-                {
-                    return new SettledConfigFile(null, _unknownKeys, null);
-                }
-
-                unknownKeys = _unknownKeys;
+                settled = SnapshotLocked(drift);
             }
 
-            OnFileChanged();
-            return new SettledConfigFile(null, unknownKeys, drift);
+            if (drift is not null)
+            {
+                OnFileChanged();
+            }
+
+            return settled;
         }
     }
 
+    /// <summary>The settled answer for the state as it is now. Caller holds <see cref="_gate"/>.</summary>
+    private SettledConfigFile SnapshotLocked(DiskDrift? drift) =>
+        new(_lastFailure, _unknownKeys, drift, _current, _loadedText);
+
     /// <summary>
-    /// Reads the file now and says whether it is still the text <see cref="Current"/> was built from
-    /// (bs-425x), or <see langword="null"/> when it is. For the writer's last look just before it
-    /// replaces the file, after the slow steps (validate, serialise, write and flush the temp file)
-    /// have run and the answer from <see cref="WaitForSettledStateAsync"/> may be stale. On a
-    /// difference it also starts a reload, as <see cref="WaitForSettledStateAsync"/> does.
+    /// Reads the file now and says whether it is still <paramref name="builtFromText"/> (bs-425x), or
+    /// <see langword="null"/> when it is. <paramref name="builtFromText"/> is the
+    /// <see cref="SettledConfigFile.LoadedText"/> of the snapshot the writer built its candidate from,
+    /// NOT whatever the store has loaded by now: an outside edit that landed and was reloaded since
+    /// makes the disk match the store again, yet the candidate was built without it. For the writer's
+    /// last look just before it replaces the file, after the slow steps (validate, serialise, write and
+    /// flush the temp file). When the file differs from what the store itself has loaded it also starts
+    /// a reload, as <see cref="WaitForSettledStateAsync"/> does; when the store already has it, there is
+    /// nothing to wait for.
     /// </summary>
-    internal DiskDrift? FindDiskDrift()
+    internal DiskDrift? FindDiskDrift(string builtFromText)
     {
-        string loadedText;
-        lock (_gate)
+        ArgumentNullException.ThrowIfNull(builtFromText);
+
+        var drift = ReadDrift(builtFromText);
+        if (drift is null)
         {
-            loadedText = _loadedText;
+            return null;
         }
 
-        var drift = ReadDrift(loadedText);
-        if (drift is not null)
+        bool storeAlreadyHasIt;
+        lock (_gate)
+        {
+            storeAlreadyHasIt = drift.Kind == DiskDriftKind.Changed
+                && string.Equals(drift.DiskText, _loadedText, StringComparison.Ordinal);
+        }
+
+        if (!storeAlreadyHasIt)
         {
             OnFileChanged();
         }
@@ -386,24 +408,29 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         try
         {
             var onDisk = _reader.ReadAllText(_path);
-            return string.Equals(onDisk, loadedText, StringComparison.Ordinal) ? null : new DiskDrift(DiskDriftKind.Changed, null);
+            return string.Equals(onDisk, loadedText, StringComparison.Ordinal) ? null : new DiskDrift(DiskDriftKind.Changed, null, onDisk);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new DiskDrift(DiskDriftKind.Missing, null);
+            return new DiskDrift(DiskDriftKind.Missing, null, null);
         }
         catch (Exception ex)
         {
-            return new DiskDrift(DiskDriftKind.Unreadable, $"{ex.GetType().Name}: {ex.Message}");
+            return new DiskDrift(DiskDriftKind.Unreadable, $"{ex.GetType().Name}: {ex.Message}", null);
         }
     }
 
     /// <summary>What <see cref="WaitForSettledStateAsync"/> reports: the failure of the file's last reload,
     /// if it failed, the unknown tables and keys of the file <see cref="Current"/> was built from, and, when
     /// the file on disk is not the one <see cref="Current"/> was built from although no reload is pending or
-    /// has failed, how it differs (bs-425x).</summary>
+    /// has failed, how it differs (bs-425x). <paramref name="Config"/> and <paramref name="LoadedText"/> are
+    /// <see cref="Current"/> and the text it was built from, read under the same lock as the rest.</summary>
     internal sealed record SettledConfigFile(
-        ConfigReloadFailedEventArgs? Failure, IReadOnlyList<UnknownConfigKey> UnknownKeys, DiskDrift? Drift);
+        ConfigReloadFailedEventArgs? Failure,
+        IReadOnlyList<UnknownConfigKey> UnknownKeys,
+        DiskDrift? Drift,
+        BosunConfig Config,
+        string LoadedText);
 
     /// <summary>How the file on disk differs from the text <see cref="Current"/> was built from.</summary>
     internal enum DiskDriftKind
@@ -419,8 +446,9 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     }
 
     /// <summary>A difference found by <see cref="FindDiskDrift"/> or <see cref="WaitForSettledStateAsync"/>.
-    /// <paramref name="Detail"/> is the read error for <see cref="DiskDriftKind.Unreadable"/>.</summary>
-    internal sealed record DiskDrift(DiskDriftKind Kind, string? Detail);
+    /// <paramref name="Detail"/> is the read error for <see cref="DiskDriftKind.Unreadable"/>;
+    /// <paramref name="DiskText"/> is what was read for <see cref="DiskDriftKind.Changed"/>.</summary>
+    internal sealed record DiskDrift(DiskDriftKind Kind, string? Detail, string? DiskText);
 
     /// <summary>Marks the reload started by notification <paramref name="sequence"/> as having
     /// reached an outcome and wakes waiters -- unless a newer notification has arrived since, whose

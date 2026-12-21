@@ -1518,7 +1518,8 @@ commonest way of saving a file, writing a temp file and renaming it over the ori
 (0 of 10 observed, 10 of 10 with the flag). An outside edit was then never loaded, and the next host-editor
 save rebuilt the file from the stale model and erased it. Bosun's own saves are renames too, so the
 one-shot "pending self-write text" was never consumed, and a later in-place edit followed by an undo back
-to that text was taken for Bosun's echo and ignored. Decided by the maintainer: keep one `hosts.toml.bak`.
+to that text was taken for Bosun's echo and ignored. Decision: keep one `hosts.toml.bak` beside the file,
+holding the previous content, replaced on each save.
 
 - **Watcher.** `FileName` is added, and `Deleted` is reported (a rename away or a delete is also "go
   check"). The filter is the file's exact name, so the writer's temp files and `hosts.toml.bak` raise
@@ -1535,7 +1536,11 @@ to that text was taken for Bosun's echo and ignored. Decided by the maintainer: 
   validating, serialising and flushing take time. A difference, whether changed, missing or unreadable,
   refuses the save or delete: nothing is written, no `.bak`. A missing file is not re-created from the
   model, since that would undo a deliberate delete. The store also starts a reload when it finds a
-  difference, so the retry is judged against the file as it now is. The refusal comes after the failed
+  difference, so the retry is judged against the file as it now is. The configuration the write is
+  built from and the text it was loaded from are one snapshot taken under the store's lock, and the
+  last look compares the disk with that text, not with whatever the store holds by then: an outside
+  edit that lands and is reloaded while the write is being validated and flushed refuses the save,
+  and the edit stays on disk. The refusal comes after the failed
   reload refusal and before the unknown-keys one, because unknown keys describe the loaded text, which is
   then not the file's. This closes every writer path (`SaveHostAsync`, `DeleteHostAsync`); there is no
   other writer. What it still cannot close is the few instructions between the last look and the rename.
