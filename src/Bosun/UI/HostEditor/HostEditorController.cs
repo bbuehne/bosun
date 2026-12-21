@@ -439,7 +439,9 @@ public sealed class HostEditorController
             };
         }
 
-        var result = await _writer.SaveHostAsync(build.Host!, cancellationToken).ConfigureAwait(false);
+        // A new host may never replace an existing one, whatever the short-name field now says (bs-2yxh).
+        var mode = model.IsNewHost ? HostSaveMode.Add : HostSaveMode.Update;
+        var result = await _writer.SaveHostAsync(build.Host!, mode, cancellationToken).ConfigureAwait(false);
         if (result.Succeeded)
         {
             return HostEditorSaveResult.Ok();

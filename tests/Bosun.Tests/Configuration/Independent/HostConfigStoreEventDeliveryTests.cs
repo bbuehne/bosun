@@ -622,7 +622,7 @@ public sealed class HostConfigStoreEventDeliveryTests : IDisposable
 
         w.Reader.Content = File.ReadAllText(w.ConfigPath);
         w.Watcher.RaiseChanged();
-        var second = w.Writer.SaveHostAsync(WriterHarness.NewHost("second-host", "Q:"));
+        var second = w.Writer.SaveHostAsync(WriterHarness.NewHost("second-host", "Q:"), HostSaveMode.Add);
         Assert.False(second.IsCompleted, "test precondition: the first save's catch-up is pending, so the second save must wait");
 
         w.Time.Advance(w.Options.DebounceDelay);
@@ -811,7 +811,7 @@ public sealed class HostConfigStoreEventDeliveryTests : IDisposable
 
         public Task<HostConfigWriteResult> RunAsync(string op) => op switch
         {
-            "save" => Writer.SaveHostAsync(NewHost(NewHostKey, "P:")),
+            "save" => Writer.SaveHostAsync(NewHost(NewHostKey, "P:"), HostSaveMode.Add),
             "delete" => Writer.DeleteHostAsync("spare"),
             _ => throw new ArgumentOutOfRangeException(nameof(op), op, null),
         };

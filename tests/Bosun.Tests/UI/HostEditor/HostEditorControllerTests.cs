@@ -479,6 +479,42 @@ public sealed class HostEditorControllerTests
         Assert.Equal("disk full", result.GeneralError);
     }
 
+    [Fact]
+    public async Task SaveAsync_NewHost_AsksTheWriterToAdd()
+    {
+        var (controller, writer, _) = CreateSut();
+
+        await controller.SaveAsync(ValidModel());
+
+        Assert.Equal([HostSaveMode.Add], writer.SaveModes);
+    }
+
+    [Fact]
+    public async Task SaveAsync_EditOfAnExistingHost_AsksTheWriterToUpdate()
+    {
+        var (controller, writer, _) = CreateSut();
+        var model = ValidModel();
+        model.IsNewHost = false;
+
+        await controller.SaveAsync(model);
+
+        Assert.Equal([HostSaveMode.Update], writer.SaveModes);
+    }
+
+    [Fact]
+    public async Task SaveAsync_WriterRefusesADuplicateKey_ShowsTheErrorOnTheShortNameField()
+    {
+        var (controller, writer, _) = CreateSut();
+        writer.SaveResult = HostConfigWriteResult.Invalid([HostConfigWriter.DuplicateHostKeyError("new-host")]);
+
+        var result = await controller.SaveAsync(ValidModel());
+
+        Assert.False(result.Succeeded);
+        var error = Assert.Single(result.FieldErrors);
+        Assert.Equal(HostFormFieldId.Key, error.Field);
+        Assert.Contains("already exists", error.Message);
+    }
+
     // ------------------------------------------------------------------------------------------
     // DeleteAsync
     // ------------------------------------------------------------------------------------------

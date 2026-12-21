@@ -1161,7 +1161,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         var toml = Toml(NasTop, NasMount, "drve = \"M:\"", NasProbe);
         using var rig = WriterRig.Start(_tempDirectory, toml);
 
-        var result = await rig.Writer.SaveHostAsync(NewHost());
+        var result = await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Add);
 
         Assert.False(result.Succeeded);
         Assert.Equal(
@@ -1198,10 +1198,10 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         // caught: the refusal is latched and never released.
         var toml = Toml(NasTop, NasMount, "drve = \"M:\"", NasProbe);
         using var rig = WriterRig.Start(_tempDirectory, toml);
-        Assert.False((await rig.Writer.SaveHostAsync(NewHost())).Succeeded);
+        Assert.False((await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Add)).Succeeded);
 
         rig.HandEdit(CleanNas);
-        var result = await rig.Writer.SaveHostAsync(NewHost());
+        var result = await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Add);
 
         Assert.True(result.Succeeded, result.Error);
         Assert.True(rig.Store.Current.Hosts.ContainsKey("added"));
@@ -1219,7 +1219,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         rig.Reader.Content = edited;
         rig.Watcher.RaiseChanged();
 
-        var save = rig.Writer.SaveHostAsync(NewHost());
+        var save = rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Add);
         rig.Time.Advance(rig.Options.DebounceDelay);
         var result = await save.WaitAsync(FakeTimeDriver.HangGuard);
 
@@ -1239,7 +1239,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         rig.Reader.Content = CleanNas;
         rig.Watcher.RaiseChanged();
 
-        var save = rig.Writer.SaveHostAsync(NewHost());
+        var save = rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Add);
         rig.Time.Advance(rig.Options.DebounceDelay);
         var result = await save.WaitAsync(FakeTimeDriver.HangGuard);
 
@@ -1257,7 +1257,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         const string broken = "this is = [not toml";
         rig.HandEdit(broken);
 
-        var result = await rig.Writer.SaveHostAsync(NewHost());
+        var result = await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Add);
 
         Assert.False(result.Succeeded);
         Assert.NotNull(result.Error);
@@ -1273,7 +1273,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         // key or table the finder does not know (the user's next save would then be refused forever).
         using var rig = WriterRig.Start(_tempDirectory, CleanEverything);
 
-        var result = await rig.Writer.SaveHostAsync(NewHost());
+        var result = await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Add);
         Assert.True(result.Succeeded, result.Error);
         AssertNoUnknowns(rig.Store.UnknownKeys);
 
@@ -1285,7 +1285,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         rig.Watcher.RaiseChanged();
         rig.Time.Advance(rig.Options.DebounceDelay);
         AssertNoUnknowns(rig.Store.UnknownKeys);
-        Assert.True((await rig.Writer.SaveHostAsync(NewHost("another") with { Mount = NewHost().Mount with { Drive = "Q:" }, DisplayName = "Another" })).Succeeded);
+        Assert.True((await rig.Writer.SaveHostAsync(NewHost("another") with { Mount = NewHost().Mount with { Drive = "Q:" }, DisplayName = "Another" }, HostSaveMode.Add)).Succeeded);
     }
 
     [Fact]
@@ -1295,13 +1295,13 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         // self-write's emptying of the list) swallows a genuine hand edit made right after, so a
         // second save deletes the new key.
         using var rig = WriterRig.Start(_tempDirectory, CleanNas);
-        Assert.True((await rig.Writer.SaveHostAsync(NewHost())).Succeeded);
+        Assert.True((await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Add)).Succeeded);
 
         var edited = "verbose = true\n" + File.ReadAllText(rig.ConfigPath);
         rig.HandEdit(edited);
         AssertSingleUnknown(rig.Store.UnknownKeys, "verbose", 1);
 
-        var result = await rig.Writer.SaveHostAsync(NewHost("another") with { Mount = NewHost().Mount with { Drive = "Q:" }, DisplayName = "Another" });
+        var result = await rig.Writer.SaveHostAsync(NewHost("another") with { Mount = NewHost().Mount with { Drive = "Q:" }, DisplayName = "Another" }, HostSaveMode.Add);
         Assert.False(result.Succeeded);
         Assert.Contains(Shown("verbose", 1), result.Error, StringComparison.Ordinal);
         rig.AssertNothingWritten(edited);
@@ -1436,7 +1436,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         var path = Path.Combine(_tempDirectory, "hosts.toml");
         File.WriteAllText(path, CleanNas);
         var writer = new HostConfigWriter(path, rig.Store, AlwaysExists, new RecordingDelayTimeProvider());
-        var result = await writer.SaveHostAsync(NewHost());
+        var result = await writer.SaveHostAsync(NewHost(), HostSaveMode.Add);
 
         Assert.False(result.Succeeded);
         Assert.Equal(CleanNas, File.ReadAllText(path));

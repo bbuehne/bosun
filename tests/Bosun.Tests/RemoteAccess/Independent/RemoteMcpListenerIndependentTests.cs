@@ -570,7 +570,7 @@ public sealed class RemoteMcpListenerIndependentTests : IDisposable
         var configPath = Path.Combine(_tempRoot, "hosts.toml");
         File.WriteAllText(configPath, initial);
         var writer = new HostConfigWriter(configPath, harness.Store, _ => true, new RecordingDelayTimeProvider());
-        var result = await writer.SaveHostAsync(harness.Store.Current.Hosts["jump"] with { DisplayName = "Jump edited" });
+        var result = await writer.SaveHostAsync(harness.Store.Current.Hosts["jump"] with { DisplayName = "Jump edited" }, HostSaveMode.Update);
         Assert.True(result.Succeeded, $"Error='{result.Error}'; [{string.Join("; ", result.ValidationErrors)}]");
         harness.Reload(File.ReadAllText(configPath));
         Assert.Equal("Jump edited", harness.Store.Current.Hosts["jump"].DisplayName);

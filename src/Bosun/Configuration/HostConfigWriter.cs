@@ -84,6 +84,10 @@ public sealed class HostConfigWriter : IHostConfigWriter
     private readonly Func<string, bool>? _identityFileExists;
     private readonly TimeProvider _timeProvider;
 
+    // Serialises every read-modify-write of the file (bs-2yxh). Without it two saves can both read the
+    // same Current, both pass the duplicate-key check of HostSaveMode.Add, and the later rename wins.
+    private readonly SemaphoreSlim _writeGate = new(1, 1);
+
     /// <param name="path">Path to <c>hosts.toml</c> -- must be the same path
     /// <paramref name="store"/> was loaded from and watches.</param>
     /// <param name="store">The store this writer coordinates with to avoid the two-writer hazard
@@ -111,16 +115,42 @@ public sealed class HostConfigWriter : IHostConfigWriter
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    public async Task<HostConfigWriteResult> SaveHostAsync(HostConfig host, CancellationToken cancellationToken = default)
+    public async Task<HostConfigWriteResult> SaveHostAsync(
+        HostConfig host, HostSaveMode mode, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(host);
+        if (!Enum.IsDefined(mode))
+        {
+            throw new ArgumentOutOfRangeException(nameof(mode), mode, "Say whether this is an add or an update.");
+        }
 
+        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await SaveHostLockedAsync(host, mode, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    private async Task<HostConfigWriteResult> SaveHostLockedAsync(
+        HostConfig host, HostSaveMode mode, CancellationToken cancellationToken)
+    {
         if (await RefuseIfFileCannotBeRewrittenAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
         {
             return refusal;
         }
 
+        // Read after the gate and the settle wait: this is the configuration the write will replace.
+        // Keys compare ordinally, exactly as the loader's dictionary and HostKeyPromptWindow do.
         var current = _store.Current;
+        if (mode == HostSaveMode.Add && current.Hosts.ContainsKey(host.Key))
+        {
+            return HostConfigWriteResult.Invalid([DuplicateHostKeyError(host.Key)]);
+        }
+
         var hosts = new Dictionary<string, HostConfig>(current.Hosts, StringComparer.Ordinal)
         {
             [host.Key] = host,
@@ -129,6 +159,13 @@ public sealed class HostConfigWriter : IHostConfigWriter
 
         return await WriteAsync(candidate, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>The refusal for adding a host whose key is taken (bs-2yxh). Worded with the
+    /// <c>hosts.&lt;key&gt;:</c> prefix every per-host rule uses, so the host editor maps it onto the
+    /// short-name field.</summary>
+    internal static ConfigValidationError DuplicateHostKeyError(string hostKey) => new(
+        "duplicate-host-key",
+        $"hosts.{hostKey}: a host with the short name '{hostKey}' already exists -- choose a different short name");
 
     /// <remarks>
     /// See the class remarks: this method trusts the caller has already drained the host if it
@@ -140,6 +177,19 @@ public sealed class HostConfigWriter : IHostConfigWriter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(hostKey);
 
+        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await DeleteHostLockedAsync(hostKey, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    private async Task<HostConfigWriteResult> DeleteHostLockedAsync(string hostKey, CancellationToken cancellationToken)
+    {
         if (await RefuseIfFileCannotBeRewrittenAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
         {
             return refusal;
