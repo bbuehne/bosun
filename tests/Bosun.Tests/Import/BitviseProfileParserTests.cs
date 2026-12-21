@@ -120,14 +120,14 @@ public sealed class BitviseProfileParserTests
         var data = BuildProfile(
             "Tunnelier 9.51",
             "127.0.0.1",
-            "traininggrounds.local",
-            "bbuehne");
+            "homeserver.local",
+            "exampleuser");
 
         var result = _parser.Parse(data);
 
         Assert.True(result.Succeeded);
-        Assert.Equal("traininggrounds.local", result.Hostname);
-        Assert.Equal("bbuehne", result.Username);
+        Assert.Equal("homeserver.local", result.Hostname);
+        Assert.Equal("exampleuser", result.Username);
         Assert.Equal(22, result.Port); // nothing found to identify a port -> default
     }
 
@@ -142,26 +142,26 @@ public sealed class BitviseProfileParserTests
             "localforward-user",
             "127.0.0.1",
             "another-local-user",
-            "www.lucid-forge.com",
+            "www.example.com",
             "ubuntu");
 
         var result = _parser.Parse(data);
 
         Assert.True(result.Succeeded);
-        Assert.Equal("www.lucid-forge.com", result.Hostname);
+        Assert.Equal("www.example.com", result.Hostname);
         Assert.Equal("ubuntu", result.Username);
     }
 
     [Fact]
     public void Parse_RecognizesIPv4Hostnames()
     {
-        var data = BuildProfile("Tunnelier 7.16", "127.0.0.1", "root", "192.168.0.70", "bbuehne");
+        var data = BuildProfile("Tunnelier 7.16", "127.0.0.1", "root", "192.0.2.70", "exampleuser");
 
         var result = _parser.Parse(data);
 
         Assert.True(result.Succeeded);
-        Assert.Equal("192.168.0.70", result.Hostname);
-        Assert.Equal("bbuehne", result.Username);
+        Assert.Equal("192.0.2.70", result.Hostname);
+        Assert.Equal("exampleuser", result.Username);
     }
 
     [Fact]
@@ -170,14 +170,14 @@ public sealed class BitviseProfileParserTests
         using var stream = new MemoryStream();
         WriteString(stream, "Tunnelier 9.51");
         WriteString(stream, "127.0.0.1");
-        WriteString(stream, "mccharm.com");
+        WriteString(stream, "example.net");
         WriteString(stream, "ubuntu");
         WriteInt32BigEndian(stream, 2222); // immediately follows the username's bytes
 
         var result = _parser.Parse(stream.ToArray());
 
         Assert.True(result.Succeeded);
-        Assert.Equal("mccharm.com", result.Hostname);
+        Assert.Equal("example.net", result.Hostname);
         Assert.Equal("ubuntu", result.Username);
         Assert.Equal(2222, result.Port);
     }
@@ -186,8 +186,8 @@ public sealed class BitviseProfileParserTests
     public void Parse_DoesNotTreatAnOutOfRangeIntAfterUsername_AsAPort()
     {
         using var stream = new MemoryStream();
-        WriteString(stream, "traininggrounds.local");
-        WriteString(stream, "bbuehne");
+        WriteString(stream, "homeserver.local");
+        WriteString(stream, "exampleuser");
         WriteInt32BigEndian(stream, 99999); // not a valid TCP port
 
         var result = _parser.Parse(stream.ToArray());
@@ -199,7 +199,7 @@ public sealed class BitviseProfileParserTests
     [Fact]
     public void Parse_DetectsVersionHeader_WhenPresent()
     {
-        var data = BuildProfile("Tunnelier 9.51", "127.0.0.1", "root", "mccharm.com", "ubuntu");
+        var data = BuildProfile("Tunnelier 9.51", "127.0.0.1", "root", "example.net", "ubuntu");
 
         var result = _parser.Parse(data);
 
@@ -222,7 +222,7 @@ public sealed class BitviseProfileParserTests
     public void Parse_Fails_WhenNoStringsLookLikeAHostname()
     {
         // No dots anywhere -- nothing here should ever be mistaken for a hostname.
-        var data = BuildProfile("Tunnelier 9.51", "root", "bbuehne", "somekeyname");
+        var data = BuildProfile("Tunnelier 9.51", "root", "exampleuser", "somekeyname");
 
         var result = _parser.Parse(data);
 
@@ -290,13 +290,13 @@ public sealed class BitviseProfileParserTests
         // real, well-formed record. The byte-at-a-time fallback scan must still find it.
         using var stream = new MemoryStream();
         stream.Write([0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02, 0x03]);
-        WriteString(stream, "traininggrounds.local");
-        WriteString(stream, "bbuehne");
+        WriteString(stream, "homeserver.local");
+        WriteString(stream, "exampleuser");
 
         var result = _parser.Parse(stream.ToArray());
 
         Assert.True(result.Succeeded);
-        Assert.Equal("traininggrounds.local", result.Hostname);
+        Assert.Equal("homeserver.local", result.Hostname);
     }
 
     [Fact]
@@ -307,13 +307,13 @@ public sealed class BitviseProfileParserTests
         var nonAsciiBytes = new byte[] { 0xFF, 0xFE, 0x00, 0x01 };
         WriteInt32BigEndian(stream, nonAsciiBytes.Length);
         stream.Write(nonAsciiBytes);
-        WriteString(stream, "traininggrounds.local");
-        WriteString(stream, "bbuehne");
+        WriteString(stream, "homeserver.local");
+        WriteString(stream, "exampleuser");
 
         var result = _parser.Parse(stream.ToArray());
 
         Assert.True(result.Succeeded);
-        Assert.Equal("traininggrounds.local", result.Hostname);
+        Assert.Equal("homeserver.local", result.Hostname);
     }
 
     [Fact]

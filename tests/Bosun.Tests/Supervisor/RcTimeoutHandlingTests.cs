@@ -86,20 +86,20 @@ public sealed class RcTimeoutHandlingTests
     {
         // 2026-09-28: a Mounted host hit its deep-probe failure threshold (2) and went Draining;
         // the unmount over the dead SSH channel then timed out and supervision went silent.
-        var traininggrounds = HostFixtures.Persistent("traininggrounds", drive: "T:");
+        var homeserver = HostFixtures.Persistent("homeserver", drive: "T:");
         var other = HostFixtures.OnDemand("other", drive: "R:");
-        var harness = new SupervisorHarness(HostFixtures.Build(HostFixtures.Global(), traininggrounds, other));
+        var harness = new SupervisorHarness(HostFixtures.Build(HostFixtures.Global(), homeserver, other));
         await harness.StartAsync();
-        Assert.Equal(MountState.Mounted, harness.Snapshot("traininggrounds").State);
+        Assert.Equal(MountState.Mounted, harness.Snapshot("homeserver").State);
 
         harness.Rclone.MakeUnmountThrow(RcTimeout());
-        harness.Probe.EnqueueDeep("traininggrounds", DeepProbeOutcome.Failed);
-        harness.Probe.EnqueueDeep("traininggrounds", DeepProbeOutcome.Failed);
+        harness.Probe.EnqueueDeep("homeserver", DeepProbeOutcome.Failed);
+        harness.Probe.EnqueueDeep("homeserver", DeepProbeOutcome.Failed);
 
         await harness.AdvanceAsync(TimeSpan.FromSeconds(300)); // first deep-probe failure
         await harness.AdvanceAsync(TimeSpan.FromSeconds(300)); // second: threshold -> Draining -> unmount times out
 
-        Assert.Equal(MountState.Draining, harness.Snapshot("traininggrounds").State);
+        Assert.Equal(MountState.Draining, harness.Snapshot("homeserver").State);
         Assert.Contains(harness.Log.Entries, e => e.Message.Contains("mount/unmount call failed", StringComparison.Ordinal));
 
         await harness.RunAsync(() => harness.Supervisor.RequestMountAsync("other"));
@@ -107,7 +107,7 @@ public sealed class RcTimeoutHandlingTests
 
         harness.Rclone.StopThrowingFromUnmount();
         await harness.AdvanceAsync(TimeSpan.FromSeconds(5));
-        Assert.NotEqual(MountState.Draining, harness.Snapshot("traininggrounds").State);
+        Assert.NotEqual(MountState.Draining, harness.Snapshot("homeserver").State);
     }
 
     [Fact]

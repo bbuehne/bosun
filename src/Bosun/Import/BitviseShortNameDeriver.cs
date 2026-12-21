@@ -5,8 +5,8 @@ namespace Bosun.Import;
 
 /// <summary>
 /// Derives a new host's short name (the TOML key / ssh-config alias, ADR-013) from an imported
-/// Bitvise/Tunnelier profile's file name (bs-ww9.9, ADR-019): "TrainingGrounds.tlp" becomes
-/// "traininggrounds", because that is usually what the profile's ssh-config alias is called too.
+/// Bitvise/Tunnelier profile's file name (bs-ww9.9, ADR-019): "HomeServer.tlp" becomes
+/// "homeserver", because that is usually what the profile's ssh-config alias is called too.
 /// </summary>
 /// <remarks>
 /// Pure and deliberately separate from the file dialog -- this only ever sees a file name, never a
