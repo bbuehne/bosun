@@ -13,6 +13,10 @@ internal sealed class FakeSystemEventSource : ISystemEventSource
 
     public bool Disposed { get; private set; }
 
+    /// <summary>Whether anything is still subscribed to any of the four events (bs-k4yc: a teardown
+    /// that must leave no handler behind).</summary>
+    public bool HasSubscribers => Suspend is not null || Resume is not null || NetworkAddressChanged is not null || SessionLock is not null;
+
     public event EventHandler? Suspend;
     public event EventHandler? Resume;
     public event EventHandler? NetworkAddressChanged;

@@ -82,6 +82,38 @@ namespace Bosun.Hosting;
 /// BEFORE issuing the very first command (<see cref="IMountSupervisor.StartAsync"/>) rather than
 /// after.
 /// </para>
+/// <para>
+/// <b>The startup window (bs-k4yc).</b> <see cref="IMountSupervisor.StartAsync"/> probes every
+/// enabled host in turn, up to <c>global.probe_timeout_seconds</c> (5 s by default) for each
+/// unreachable one, and holds the supervisor's single command channel the whole time. This class used
+/// to subscribe to rclone's status, to config reloads and to system events only AFTER it returned, so
+/// anything that happened meanwhile was lost: an rcd that recovered (the mounting gate stayed shut and
+/// no remote was ever provisioned), a <c>hosts.toml</c> edit (never applied), a suspend (nothing
+/// unmounted, Invariant I8). Now:
+/// </para>
+/// <list type="bullet">
+/// <item><b>Rclone status</b> is subscribed to before rcd is started. While this class's own
+/// sequence is provisioning, an event only counts itself (<c>rcloneEpoch</c>); the sequence hands
+/// over, in the same step that queues the supervisor's start, to a reconcile loop that acts on
+/// rclone's CURRENT status, one pass at a time (<see cref="RunRcloneReconcileLoopAsync"/>). Provisioning,
+/// readiness and the banner follow at once, during the supervisor's start. The mounting gate and the
+/// supervisor reconcile are commands on the supervisor's channel, so they take effect when the start
+/// finishes: a change in either direction is queued behind it, in order, and the last one queued is
+/// the one for the latest status.</item>
+/// <item><b>Config reloads</b> are subscribed to before the supervisor's start is queued, which makes
+/// every ordering of a reload and the start safe (see <see cref="MountSupervisor"/>'s start and
+/// config-change handling).</item>
+/// <item><b>System events</b> are subscribed to before the start is queued, but the source is
+/// started only AFTER it is, so an event can only ever be queued behind the start, never ahead of it
+/// (a suspend ahead of the start would run against an empty host set, and the start would then adopt
+/// surviving mounts nothing would drain). A suspend that arrives during the start closes the I8
+/// gate at once (<see cref="IMountSupervisor.SuspendAsync"/> does that on the caller's thread), so
+/// nothing mounts from then on; what is already up is drained as soon as the start gives the channel
+/// back. The one thing that cannot be closed is the time that takes: see ADR-012's amendment.</item>
+/// <item>A start that is <b>cancelled</b> detaches everything it attached; one that is stopped
+/// (<see cref="StopAsync"/>) tears down what was attached and, under <c>lifecycleGate</c>, attaches
+/// nothing afterwards.</item>
+/// </list>
 /// </remarks>
 public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
 {
@@ -105,8 +137,44 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
     private Task? supervisorLoopTask;
     private readonly IAppHealthReporter? health;
     private StartupReadiness current = StartupReadiness.Initial;
-    private bool stopped;
+    private volatile bool stopped;
     private bool autostartTabsAttempted;
+
+    // ----------------------------------------------------------------------------------------
+    // bs-k4yc: the startup window. See the class remarks ("The startup window") for the design.
+    // ----------------------------------------------------------------------------------------
+
+    /// <summary>Makes "stopped" and "attach a runtime subscription" mutually exclusive: a
+    /// subscription is either made before <see cref="StopAsync"/> sets <see cref="stopped"/> (and is
+    /// then visible to its teardown) or not made at all. Without it, a shutdown arriving while the
+    /// supervisor's start is still running would find nothing to dispose, and the subscriptions
+    /// made afterwards would live for the rest of the process (SystemEvents' event is static).</summary>
+    private readonly object lifecycleGate = new();
+
+    /// <summary>Guards the rclone bookkeeping below. Never held across an <see langword="await"/>;
+    /// the only calls made under it are the supervisor's enqueue-only methods.
+    /// Lock order, where both are needed: <c>readinessGate</c> then <c>rcloneSync</c>, never the
+    /// reverse.</summary>
+    private readonly object rcloneSync = new();
+
+    /// <summary>Incremented by every <see cref="RcloneProcessService.StatusChanged"/>.</summary>
+    private long rcloneEpoch;
+
+    /// <summary>Every epoch up to and including this one is reflected in readiness, remotes and the
+    /// mounting gate. The reconcile loop runs while this is behind <see cref="rcloneEpoch"/>.</summary>
+    private long rcloneReconciledEpoch;
+
+    /// <summary>True from before rclone is started until the supervisor's start has been queued:
+    /// the initial sequence owns every reaction to rclone's status, and an event only counts itself
+    /// (<see cref="rcloneEpoch"/>) so the sequence can notice it.</summary>
+    private bool rcloneStartupHolds;
+
+    private bool rcloneLoopRunning;
+    private TaskCompletionSource? rcloneIdle;
+
+    /// <summary>Cancelled when <see cref="StopAsync"/> begins; stops the rclone reconcile loop and any
+    /// supervisor command it has queued.</summary>
+    private readonly CancellationTokenSource shutdownCts = new();
 
     /// <summary>Set once, in step 2 of <see cref="RunSequenceAsync"/>, and read afterwards by
     /// every later push of <see cref="MountingAvailability"/> (bs-yvw.1) -- WinFsp presence is
@@ -164,8 +232,18 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             // See the class remarks: StartAsync must never throw. Whatever readiness had already
-            // been published for earlier, successful steps is left standing.
+            // been published for earlier, successful steps is left standing -- including the
+            // runtime subscriptions: the supervisor may be running by now, and taking its suspend
+            // handling away would be worse than leaving it in place (Invariant I8).
             logger.LogCritical(ex, "Unexpected failure in the startup sequence; continuing with whatever succeeded so far");
+        }
+        catch (Exception)
+        {
+            // Startup was cancelled (the host is giving up), so nothing is going to run Bosun:
+            // detach what the sequence attached before it got this far (bs-k4yc), and let the
+            // cancellation reach the host.
+            DetachRuntimeSubscriptions();
+            throw;
         }
     }
 
@@ -178,42 +256,40 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         // mountSupervisor.StopAsync/rcloneProcessService.StopAsync would post to a channel/await a
         // loop task that the FIRST call already tore down, and nothing would ever be there to
         // dequeue or complete it -- a real, reachable deadlock, not a theoretical one.
-        if (stopped)
+        lock (lifecycleGate)
         {
-            logger.LogDebug("StopAsync called again after already stopping; ignoring");
-            return;
-        }
+            if (stopped)
+            {
+                logger.LogDebug("StopAsync called again after already stopping; ignoring");
+                return;
+            }
 
-        stopped = true;
+            // Under the same lock the sequence takes to attach a subscription, so none is attached
+            // after this point (bs-k4yc): a shutdown that arrives while the supervisor's start is
+            // still running tears down everything attached before it and nothing after.
+            stopped = true;
+        }
 
         // bs-6to: from here "rclone is not running" and "the supervisor loop has stopped" are the
         // shutdown itself, not faults. Said first, before anything below stops either of them, so
         // the banner never flashes a Faulted state on a normal exit.
         health?.BeginShutdown();
 
-        // Unsubscribes from ISystemEventSource's events, then from the real static
-        // SystemEvents/NetworkChange classes underneath it (bs-ohk). Torn down first, before
-        // anything else here: SystemEvents holds its subscriber via a STATIC event (see
-        // Win32SystemEventSource's remarks), so leaving this subscribed would leak the adapter --
-        // and everything it references, including this orchestrator -- for the remaining lifetime
-        // of the process even though Bosun believes it has shut down.
-        systemEventAdapter?.Dispose();
-        systemEventSource?.Dispose();
+        // Stops the rclone reconcile loop (and any supervisor command it has queued) before the
+        // supervisor is stopped under it.
+        shutdownCts.Cancel();
 
-        // Unsubscribes from IHostConfigStore.ConfigChanged -- harmless to skip (the process is
-        // exiting either way) but cheap and symmetric with every other subscription torn down here.
+        // Unsubscribes from ISystemEventSource's events, then from the real static
+        // SystemEvents/NetworkChange classes underneath it (bs-ohk); from IHostConfigStore's
+        // ConfigChanged; and from rclone's StatusChanged. Torn down first, before anything else
+        // here: SystemEvents holds its subscriber via a STATIC event (see Win32SystemEventSource's
+        // remarks), so leaving this subscribed would leak the adapter -- and everything it
+        // references, including this orchestrator -- for the remaining lifetime of the process even
+        // though Bosun believes it has shut down.
+        DetachRuntimeSubscriptions();
+
         fragmentRewriteCoordinator?.Dispose();
         configReloadHealth?.Dispose();
-
-        if (configStore is not null)
-        {
-            configStore.ConfigChanged -= OnConfigStoreChanged;
-        }
-
-        if (rcloneProcessService is not null)
-        {
-            rcloneProcessService.StatusChanged -= OnRcloneProcessStatusChanged;
-        }
 
         if (mountSupervisor is not null)
         {
@@ -277,7 +353,40 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         supervisorLoopCts?.Dispose();
+        shutdownCts.Dispose();
         return ValueTask.CompletedTask;
+    }
+
+    /// <summary>
+    /// Removes every subscription the startup sequence attaches for the running application: the
+    /// system-event adapter and its source, the config-change handler and the rclone-status handler.
+    /// Idempotent, and safe to call whether or not each was ever attached. Used by
+    /// <see cref="StopAsync"/> and by a start that is cancelled partway (bs-k4yc).
+    /// </summary>
+    private void DetachRuntimeSubscriptions()
+    {
+        SystemEventSupervisorAdapter? adapter;
+        ISystemEventSource? source;
+        lock (lifecycleGate)
+        {
+            adapter = systemEventAdapter;
+            source = systemEventSource;
+            systemEventAdapter = null;
+            systemEventSource = null;
+        }
+
+        adapter?.Dispose();
+        source?.Dispose();
+
+        if (configStore is not null)
+        {
+            configStore.ConfigChanged -= OnConfigStoreChanged;
+        }
+
+        if (rcloneProcessService is not null)
+        {
+            rcloneProcessService.StatusChanged -= OnRcloneProcessStatusChanged;
+        }
     }
 
     // ------------------------------------------------------------------------------------------
@@ -405,7 +514,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         {
             remoteProvisioner = services.GetRequiredService<IRcloneRemoteProvisioner>();
             provisioningFailures = await ProvisionAllRemotesAsync(configStore!.Current, ct).ConfigureAwait(false);
-            PublishReadiness(Current with { ProvisioningFailuresByHost = provisioningFailures });
+            UpdateReadiness(c => c with { ProvisioningFailuresByHost = provisioningFailures });
         }
 
         // Steps 5 + 6: adopt-or-clear (inside IMountSupervisor.StartAsync, per its own contract --
@@ -414,63 +523,16 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         // so hosts still show live reachability even when nothing can actually mount yet (deep
         // probes and mount/mount calls simply keep failing gracefully -- MountSupervisor already
         // treats every rc call as fallible).
+        //
+        // Step 7 (system events, config reloads, rclone status changes) is no longer a step after
+        // this one: those subscriptions are attached INSIDE this call, before the supervisor's start
+        // is awaited, because that start can run for as long as every unreachable host's probe takes
+        // and anything arriving in that time would otherwise be lost (bs-k4yc).
         var supervisorFault = await StartMountSupervisorAsync(rcloneHealthy, Current.RcloneFaultMessage, ct).ConfigureAwait(false);
 
         // bs-4js: the failure is published as STATE, not only logged. AppHealthService.ObserveStartup
         // turns SupervisorFaultMessage into the Faulted issue the tray icon and status window render.
-        PublishReadiness(Current with { SupervisorRunning = supervisorFault is null, SupervisorFaultMessage = supervisorFault });
-
-        // Only now -- after the initial sequence has fully finished provisioning once and started
-        // the supervisor once -- start reacting to LATER rcd health transitions (a restart after
-        // this point). Subscribing any earlier risks the event firing concurrently with the
-        // explicit provisioning call above, which would double-provision and could race the
-        // "remotes exist before the first deep probe" guarantee this whole ordering exists for.
-        if (rcloneProcessService is not null)
-        {
-            rcloneProcessService.StatusChanged += OnRcloneProcessStatusChanged;
-        }
-
-        // bs-7ck: subscribe the mount supervisor to LATER config reloads -- the initial host set it
-        // already built inside StartAsync above covers the config as of THIS load. Gated on
-        // mountSupervisor being non-null, not on the start having succeeded, for the identical reason step 7
-        // below is: as long as MountSupervisor was constructed and its RunAsync loop launched (see
-        // StartMountSupervisorAsync), the command channel this posts to is being pumped, even if
-        // the one initial StartAsync call itself happened to fail.
-        if (mountSupervisor is not null)
-        {
-            configStore!.ConfigChanged += OnConfigStoreChanged;
-        }
-
-        // Step 7: subscribe to system events (bs-ohk). Deliberately the LAST step of the ordered
-        // sequence, and deliberately gated on mountSupervisor -- not on the start having succeeded -- being
-        // non-null: as long as MountSupervisor was constructed and its RunAsync loop was launched
-        // (see StartMountSupervisorAsync), the command channel the adapter posts to is being
-        // pumped, even if that one initial StartAsync call itself happened to fail. Subscribing
-        // any earlier would mean an event could arrive before there is anything running to act on
-        // it (docs/ARCHITECTURE.md §3). Fail-soft, like every other step here (ADR-012 Decision 2):
-        // a subscription failure disables suspend/resume/network-change reactions for this session
-        // but never aborts startup.
-        if (mountSupervisor is not null)
-        {
-            try
-            {
-                systemEventSource = services.GetRequiredService<ISystemEventSource>();
-                systemEventAdapter = new SystemEventSupervisorAdapter(
-                    systemEventSource,
-                    mountSupervisor,
-                    configStore!,
-                    TimeProvider.System,
-                    services.GetRequiredService<ILogger<SystemEventSupervisorAdapter>>());
-                systemEventSource.Start();
-                logger.LogInformation("Subscribed to system power/network/session events");
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger.LogError(
-                    ex, "Failed to subscribe to system power/network/session events; suspend/resume/network-change " +
-                    "reactions are disabled this session");
-            }
-        }
+        UpdateReadiness(c => c with { SupervisorRunning = supervisorFault is null, SupervisorFaultMessage = supervisorFault });
     }
 
     /// <summary>
@@ -526,15 +588,45 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         try
         {
             rcloneProcessService = services.GetRequiredService<RcloneProcessService>();
+
+            // bs-k4yc: subscribe BEFORE starting, not after the whole initial sequence. Until the
+            // sequence hands over (ReleaseRcloneHold), an event only counts itself; it does not
+            // act, so the explicit provisioning below cannot race it (the reason this used to
+            // subscribe last). What the old order could not do is hear a change that happened
+            // while the supervisor's start was running -- up to five seconds per unreachable host.
+            lock (rcloneSync)
+            {
+                rcloneStartupHolds = true;
+            }
+
+            rcloneProcessService.StatusChanged += OnRcloneProcessStatusChanged;
+
             await rcloneProcessService.StartAsync(ct).ConfigureAwait(false);
 
-            var healthy = rcloneProcessService.Status == RcloneProcessStatus.Healthy;
-            health?.ObserveRclone(
-                rcloneProcessService.Status, rcloneProcessService.FaultKind, rcloneProcessService.LastFaultMessage);
-            PublishReadiness(Current with
+            // Counted BEFORE the status is read, so every event up to this count is reflected in
+            // what is read next. An event that lands between the two is counted as unaccounted and
+            // costs one redundant pass, never a missed one.
+            long accountedFor;
+            lock (rcloneSync)
+            {
+                accountedFor = rcloneEpoch;
+            }
+
+            var status = rcloneProcessService.Status;
+            var faultKind = rcloneProcessService.FaultKind;
+            var faultMessage = rcloneProcessService.LastFaultMessage;
+            var healthy = status == RcloneProcessStatus.Healthy;
+            health?.ObserveRclone(status, faultKind, faultMessage);
+
+            lock (rcloneSync)
+            {
+                rcloneReconciledEpoch = Math.Max(rcloneReconciledEpoch, accountedFor);
+            }
+
+            UpdateReadiness(c => c with
             {
                 RcloneHealthy = healthy,
-                RcloneFaultMessage = healthy ? null : rcloneProcessService.LastFaultMessage,
+                RcloneFaultMessage = healthy ? null : faultMessage,
             });
             return healthy;
         }
@@ -542,7 +634,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         {
             logger.LogError(ex, "Failed to start rclone rcd; mounting is disabled until this is fixed");
             health?.ObserveRclone(RcloneProcessStatus.Faulted, RcloneProcessFaultKind.LaunchFailed, ex.Message);
-            PublishReadiness(Current with { RcloneHealthy = false, RcloneFaultMessage = ex.Message });
+            UpdateReadiness(c => c with { RcloneHealthy = false, RcloneFaultMessage = ex.Message });
             return false;
         }
     }
@@ -562,6 +654,22 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
             health?.ObserveSupervisorLoop(started: true, isRunning: true);
             supervisorLoopTask = RunSupervisorLoopAsync(mountSupervisor, supervisorLoopCts.Token);
 
+            // bs-k4yc: everything that can reach the supervisor while its start runs is attached
+            // now, before the start is awaited. See "The startup window" in the class remarks.
+            //
+            // Config reloads attach before the start is queued: a reload that lands ahead of the
+            // start in the supervisor's queue is ignored there (nothing is running yet) and the
+            // start reads the newest config itself; one that lands after the start has read the
+            // config is applied behind it. Either way it is not lost.
+            SubscribeToConfigChanges();
+
+            // The system-event adapter is built now (it only subscribes to the source's events) but
+            // the source is started below, AFTER the start is queued: an OS event can then only be
+            // queued behind the start, never ahead of it. A suspend queued ahead of the start would
+            // run against an empty host set, and the start would then adopt surviving mounts that
+            // nothing would ever drain.
+            PrepareSystemEventAdapter();
+
             // bs-yvw.1: the mounting-availability gate MUST be in effect before StartAsync below
             // runs, not after. StartAsync enables every host and, for a persistent host whose
             // initial shallow probe already succeeds, attempts its very first mount SYNCHRONOUSLY
@@ -569,16 +677,132 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
             // MountSupervisor's own default is "available", so pushing this afterwards would let
             // that first real-world attempt slip through ungated on the exact first run this fix
             // targets (WinFsp missing, persistent host, first launch).
-            await mountSupervisor.SetMountingAvailabilityAsync(
-                ComputeMountingAvailability(winFspInstalled, rcloneHealthy, rcloneFaultMessage), ct).ConfigureAwait(false);
+            //
+            // Both commands are QUEUED here, gate first, with nothing awaited between them: the
+            // channel is FIFO, so the order is the order of these two statements. They are queued
+            // under the same lock the rclone event path takes, together with handing over to that
+            // path (see ReleaseRcloneHoldLocked), so no rclone event can fall between them: it is
+            // either already counted here, or arrives after the hand-over and is acted on.
+            Task gate, start;
+            bool kickRcloneLoop;
+            lock (rcloneSync)
+            {
+                // An event counted since the initial status was read is not reflected in the
+                // initial provisioning, so the gate stays closed until the reconcile loop (kicked
+                // below) has provisioned again and opened it. Opening it on the stale reading could
+                // let a host mount against remotes a restarted rcd no longer has.
+                var accounted = rcloneEpoch == rcloneReconciledEpoch;
+                var availability = accounted
+                    ? ComputeMountingAvailability(winFspInstalled, rcloneHealthy, rcloneFaultMessage)
+                    : ComputeMountingAvailability(
+                        winFspInstalled, rcloneHealthy: false, "rclone changed state while Bosun was starting");
+                gate = mountSupervisor.SetMountingAvailabilityAsync(availability, ct);
+                start = mountSupervisor.StartAsync(ct);
+                kickRcloneLoop = ReleaseRcloneHoldLocked();
+            }
 
-            await mountSupervisor.StartAsync(ct).ConfigureAwait(false);
+            if (kickRcloneLoop)
+            {
+                _ = RunRcloneReconcileLoopAsync();
+            }
+
+            StartSystemEventSource();
+
+            await Task.WhenAll(gate, start).ConfigureAwait(false);
             return null;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             logger.LogError(ex, "Failed to start the mount supervisor; no host will be probed or mounted this session");
             return string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
+        }
+        finally
+        {
+            // Whatever happened above, rclone events must not stay parked behind a sequence that
+            // is no longer going to hand over (a supervisor that could not be built, say).
+            bool kick;
+            lock (rcloneSync)
+            {
+                kick = ReleaseRcloneHoldLocked();
+            }
+
+            if (kick)
+            {
+                _ = RunRcloneReconcileLoopAsync();
+            }
+        }
+    }
+
+    private void SubscribeToConfigChanges()
+    {
+        lock (lifecycleGate)
+        {
+            if (stopped || configStore is null)
+            {
+                return;
+            }
+
+            // bs-7ck: the mount supervisor hears LATER config reloads. Gated by the caller on the
+            // supervisor having been built, not on its start having succeeded: as long as its loop
+            // is pumping, the channel this posts to is being read.
+            configStore.ConfigChanged += OnConfigStoreChanged;
+        }
+    }
+
+    /// <summary>
+    /// Builds the adapter that turns system events into supervisor calls (bs-ohk), without yet
+    /// starting the source. Fail-soft, like every other step here (ADR-012 Decision 2): a failure
+    /// disables suspend/resume/network-change reactions for this session but never aborts startup.
+    /// </summary>
+    private void PrepareSystemEventAdapter()
+    {
+        lock (lifecycleGate)
+        {
+            if (stopped || mountSupervisor is null)
+            {
+                return;
+            }
+
+            try
+            {
+                var source = services.GetRequiredService<ISystemEventSource>();
+                systemEventSource = source;
+                systemEventAdapter = new SystemEventSupervisorAdapter(
+                    source,
+                    mountSupervisor,
+                    configStore!,
+                    services.GetService<TimeProvider>() ?? TimeProvider.System,
+                    services.GetRequiredService<ILogger<SystemEventSupervisorAdapter>>());
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(
+                    ex, "Failed to subscribe to system power/network/session events; suspend/resume/network-change " +
+                    "reactions are disabled this session");
+            }
+        }
+    }
+
+    private void StartSystemEventSource()
+    {
+        lock (lifecycleGate)
+        {
+            if (stopped || systemEventSource is null || systemEventAdapter is null)
+            {
+                return;
+            }
+
+            try
+            {
+                systemEventSource.Start();
+                logger.LogInformation("Subscribed to system power/network/session events");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(
+                    ex, "Failed to subscribe to system power/network/session events; suspend/resume/network-change " +
+                    "reactions are disabled this session");
+            }
         }
     }
 
@@ -606,12 +830,6 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
 
         return MountingAvailability.Available;
     }
-
-    private Task PushMountingAvailabilityAsync(bool rcloneHealthy, string? rcloneFaultMessage, CancellationToken ct) =>
-        mountSupervisor is null
-            ? Task.CompletedTask
-            : mountSupervisor.SetMountingAvailabilityAsync(
-                ComputeMountingAvailability(winFspInstalled, rcloneHealthy, rcloneFaultMessage), ct);
 
     private async Task RunSupervisorLoopAsync(MountSupervisor supervisor, CancellationToken ct)
     {
@@ -666,26 +884,72 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
     }
 
     // ------------------------------------------------------------------------------------------
-    // Recovery: RcloneProcessService.StatusChanged -> Healthy, after the initial sequence
+    // Recovery: RcloneProcessService.StatusChanged, from before rcd is started onwards (bs-k4yc)
     // ------------------------------------------------------------------------------------------
 
+    /// <summary>
+    /// Counts the event, closes the mounting gate at once if rcd is not healthy, and makes sure the
+    /// reconcile loop will run. Everything that must be done in order -- provisioning, readiness,
+    /// opening the gate, reconciling the supervisor -- is done by <see cref="RunRcloneReconcileLoopAsync"/>,
+    /// one pass at a time, from rclone's CURRENT status rather than from this event's payload, so
+    /// the outcome never depends on which handler ran first.
+    /// </summary>
     private void OnRcloneProcessStatusChanged(object? sender, RcloneProcessStatusChangedEventArgs e)
     {
         health?.ObserveRclone(e.Status, e.FaultKind, e.Detail);
 
-        if (e.Status != RcloneProcessStatus.Healthy)
+        bool holds, kick;
+        lock (rcloneSync)
         {
-            PublishReadiness(Current with { RcloneHealthy = false, RcloneFaultMessage = e.Detail });
+            rcloneEpoch++;
+            holds = rcloneStartupHolds;
+            kick = !holds && !stopped && !rcloneLoopRunning;
+            if (kick)
+            {
+                rcloneLoopRunning = true;
+            }
+        }
 
+        if (!holds && e.Status != RcloneProcessStatus.Healthy)
+        {
             // bs-yvw.1: rclone rcd going unhealthy at runtime (crash, restart in progress) is the
             // same "mounting cannot possibly succeed" condition WinFsp-missing is, generalised --
             // close the gate immediately rather than waiting for the next host to independently
-            // discover it via a failing deep probe or mount/mount call.
-            _ = PushMountingAvailabilityAsync(rcloneHealthy: false, e.Detail, CancellationToken.None);
-            return;
+            // discover it via a failing deep probe or mount/mount call. Done here, not left to the
+            // loop, because the loop may be busy provisioning for an earlier Healthy; and queued
+            // AFTER the epoch above was counted, which is what lets that loop see this event before
+            // it queues an "open" of its own (see ReconcileRcloneAsync).
+            ApplyRcloneUnhealthyReadiness();
+            ObserveBackgroundTask(
+                EnqueueMountingAvailability(open: false, e.Detail, shutdownCts.Token), "closing the mounting gate");
         }
 
-        _ = HandleRcloneBecameHealthyAsync(CancellationToken.None);
+        if (kick)
+        {
+            _ = RunRcloneReconcileLoopAsync();
+        }
+    }
+
+    /// <summary>
+    /// Ends the initial sequence's ownership of rclone events. Returns true when events were counted
+    /// that the sequence has not accounted for, in which case the caller must start the loop (after
+    /// releasing the lock). Caller holds <see cref="rcloneSync"/>.
+    /// </summary>
+    private bool ReleaseRcloneHoldLocked()
+    {
+        if (!rcloneStartupHolds)
+        {
+            return false;
+        }
+
+        rcloneStartupHolds = false;
+        if (stopped || rcloneLoopRunning || rcloneEpoch == rcloneReconciledEpoch)
+        {
+            return false;
+        }
+
+        rcloneLoopRunning = true;
+        return true;
     }
 
     /// <summary>
@@ -693,37 +957,219 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
     /// (<c>mount/listmounts</c> on a fresh process returns empty -- docs/ARCHITECTURE.md §6), and
     /// it also knows nothing about any remote Bosun had previously provisioned into its OWN
     /// in-memory config, so remotes are re-provisioned here too, not just reconciled.
+    /// <para>
+    /// One loop, one pass at a time. While <see cref="rcloneReconciledEpoch"/> is behind
+    /// <see cref="rcloneEpoch"/> it runs a pass for the status rclone has NOW: a pass may span
+    /// several events (Starting, then Healthy), and an event that arrives during a pass makes it
+    /// run once more. The last pass therefore always describes the latest status.
+    /// </para>
     /// </summary>
-    private async Task HandleRcloneBecameHealthyAsync(CancellationToken ct)
+    private async Task RunRcloneReconcileLoopAsync()
     {
+        var ct = shutdownCts.Token;
         try
         {
-            remoteProvisioner ??= services.GetRequiredService<IRcloneRemoteProvisioner>();
-            var failures = configStore is not null
-                ? await ProvisionAllRemotesAsync(configStore.Current, ct).ConfigureAwait(false)
-                : new Dictionary<string, string>(StringComparer.Ordinal);
-
-            PublishReadiness(Current with
+            while (true)
             {
-                RcloneHealthy = true,
-                RcloneFaultMessage = null,
-                ProvisioningFailuresByHost = failures,
-            });
+                long target;
+                lock (rcloneSync)
+                {
+                    if (stopped || rcloneEpoch == rcloneReconciledEpoch)
+                    {
+                        FinishRcloneLoopLocked();
+                        return;
+                    }
 
-            if (mountSupervisor is not null)
+                    target = rcloneEpoch;
+                }
+
+                try
+                {
+                    await ReconcileRcloneAsync(target, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    logger.LogError(ex, "Failed to reconcile after rclone rcd changed state");
+                }
+
+                lock (rcloneSync)
+                {
+                    rcloneReconciledEpoch = Math.Max(rcloneReconciledEpoch, target);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            // Shutdown (the token) is the expected way in here; anything else is a bug in the loop
+            // itself and must not leave the "running" flag set, which would stop every later event
+            // from starting a loop.
+            if (!ct.IsCancellationRequested)
+            {
+                logger.LogError(ex, "The rclone reconcile loop failed");
+            }
+
+            lock (rcloneSync)
+            {
+                FinishRcloneLoopLocked();
+            }
+        }
+    }
+
+    private void FinishRcloneLoopLocked()
+    {
+        rcloneLoopRunning = false;
+        rcloneIdle?.TrySetResult();
+        rcloneIdle = null;
+    }
+
+    /// <summary>
+    /// Completes when every rclone status change counted so far has been acted on: provisioning done,
+    /// readiness published, and every supervisor command queued (not necessarily run: a test that
+    /// needs that queues a command of its own behind them). Test seam: the loop runs on whichever
+    /// thread raised the event, so a test needs something to wait for.
+    /// </summary>
+    internal Task WhenRcloneReconciledAsync()
+    {
+        lock (rcloneSync)
+        {
+            if (!rcloneLoopRunning && (rcloneEpoch == rcloneReconciledEpoch || stopped))
+            {
+                return Task.CompletedTask;
+            }
+
+            rcloneIdle ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return rcloneIdle.Task;
+        }
+    }
+
+    /// <summary>One pass of <see cref="RunRcloneReconcileLoopAsync"/>. Waits for provisioning, never
+    /// for the supervisor: its commands are queued and left to run.</summary>
+    private async Task ReconcileRcloneAsync(long target, CancellationToken ct)
+    {
+        var rcloneService = rcloneProcessService;
+        if (rcloneService is null)
+        {
+            return;
+        }
+
+        if (rcloneService.Status != RcloneProcessStatus.Healthy)
+        {
+            ApplyRcloneUnhealthyReadiness();
+            ObserveBackgroundTask(
+                EnqueueMountingAvailability(open: false, rcloneService.LastFaultMessage, ct), "closing the mounting gate");
+            return;
+        }
+
+        remoteProvisioner ??= services.GetRequiredService<IRcloneRemoteProvisioner>();
+        var failures = configStore is not null
+            ? await ProvisionAllRemotesAsync(configStore.Current, ct).ConfigureAwait(false)
+            : new Dictionary<string, string>(StringComparer.Ordinal);
+
+        // Open the gate only if nothing has happened since this pass started. The check and the
+        // enqueue are one step under rcloneSync, and OnRcloneProcessStatusChanged counts its epoch
+        // BEFORE it queues a close, so a close can never be queued ahead of an open that was
+        // decided on stale information: either this sees the newer epoch and does not open, or the
+        // close is queued after the open. If neither is true, the loop runs again anyway.
+        //
+        // The commands are queued and NOT awaited: they sit behind the supervisor's start when it is
+        // still running, and waiting here would hold every later rclone event (including the next
+        // unhealthy one) behind it. The channel is FIFO, so queuing the two back to back keeps their
+        // order.
+        Task? opened = null, reconciled = null;
+        lock (rcloneSync)
+        {
+            if (!stopped && rcloneEpoch == target && rcloneService.Status == RcloneProcessStatus.Healthy)
             {
                 // bs-yvw.1: reopen the gate before reconciling. If WinFsp is still missing this is
                 // a no-op (ComputeMountingAvailability keeps it closed on that ground instead), so
                 // rclone recovering alone never mounts anything WinFsp still blocks.
-                await PushMountingAvailabilityAsync(rcloneHealthy: true, rcloneFaultMessage: null, ct).ConfigureAwait(false);
-                await mountSupervisor.OnRcloneRestartedAsync(ct).ConfigureAwait(false);
+                opened = EnqueueMountingAvailabilityLocked(open: true, detail: null, ct);
+                reconciled = opened is null ? null : mountSupervisor!.OnRcloneRestartedAsync(ct);
             }
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
+
+        // bs-yvw.1 / bs-k4yc: readiness reports healthy as soon as the remotes are provisioned; the
+        // gate follows when the supervisor's channel gets to it, which can be after a start that is
+        // still running.
+        ApplyRcloneHealthyReadiness(failures, target);
+
+        ObserveBackgroundTask(opened, "opening the mounting gate");
+        ObserveBackgroundTask(reconciled, "reconciling the supervisor with the restarted rclone");
+    }
+
+    private Task? EnqueueMountingAvailability(bool open, string? detail, CancellationToken ct)
+    {
+        lock (rcloneSync)
         {
-            logger.LogError(ex, "Failed to reconcile after rclone rcd became healthy again");
+            return EnqueueMountingAvailabilityLocked(open, detail, ct);
         }
     }
+
+    /// <summary>Queues the gate push; never waits. Caller holds <see cref="rcloneSync"/>. Null when
+    /// there is nothing to push to yet: before the supervisor's start is queued the initial sequence
+    /// pushes the gate itself.</summary>
+    private Task? EnqueueMountingAvailabilityLocked(bool open, string? detail, CancellationToken ct)
+    {
+        if (stopped || rcloneStartupHolds || mountSupervisor is null)
+        {
+            return null;
+        }
+
+        return mountSupervisor.SetMountingAvailabilityAsync(
+            ComputeMountingAvailability(winFspInstalled, rcloneHealthy: open, detail), ct);
+    }
+
+    private void ObserveBackgroundTask(Task? task, string what)
+    {
+        if (task is null)
+        {
+            return;
+        }
+
+        _ = task.ContinueWith(
+            t =>
+            {
+                if (t.IsFaulted)
+                {
+                    logger.LogWarning(t.Exception!.GetBaseException(), "Failed while {What} after an rclone status change", what);
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    /// <summary>Publishes "rclone is not healthy" -- from rclone's status NOW, not from the event
+    /// that prompted the call, and a no-op if it has healed since (the loop publishes that once the
+    /// remotes are provisioned).</summary>
+    private void ApplyRcloneUnhealthyReadiness() => UpdateReadiness(c =>
+    {
+        var rcloneService = rcloneProcessService;
+        if (rcloneService is null || rcloneService.Status == RcloneProcessStatus.Healthy)
+        {
+            return c;
+        }
+
+        return c with { RcloneHealthy = false, RcloneFaultMessage = rcloneService.LastFaultMessage };
+    });
+
+    /// <summary>Publishes "rclone is healthy and its remotes are provisioned", unless something
+    /// newer has happened since the pass that provisioned them began.</summary>
+    private void ApplyRcloneHealthyReadiness(Dictionary<string, string> failures, long target) => UpdateReadiness(c =>
+    {
+        long epoch;
+        lock (rcloneSync)
+        {
+            epoch = rcloneEpoch;
+        }
+
+        if (epoch != target || rcloneProcessService?.Status != RcloneProcessStatus.Healthy)
+        {
+            return c;
+        }
+
+        return c with { RcloneHealthy = true, RcloneFaultMessage = null, ProvisioningFailuresByHost = failures };
+    });
 
     // ------------------------------------------------------------------------------------------
     // bs-7ck: IHostConfigStore.ConfigChanged -> IMountSupervisor.ConfigChangedAsync
@@ -779,7 +1225,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
             // stale "could not be set up" on screen after the user had fixed it.
             if (failures is not null)
             {
-                PublishReadiness(Current with { ProvisioningFailuresByHost = failures });
+                UpdateReadiness(c => c with { ProvisioningFailuresByHost = failures });
             }
 
             await mountSupervisor!.ConfigChangedAsync(config, CancellationToken.None).ConfigureAwait(false);
@@ -837,6 +1283,31 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         Current = readiness;
         health?.ObserveStartup(readiness);
         ReadinessChanged?.Invoke(this, new StartupReadinessChangedEventArgs(readiness));
+    }
+
+    /// <summary>
+    /// Changes the readiness snapshot as one step: the new value is computed from the value it
+    /// replaces while nothing else can change it (bs-k4yc). <c>PublishReadiness(Current with ...)</c>
+    /// read and wrote in two steps, which was harmless while the initial sequence was the only
+    /// writer and is not now that the rclone reconcile loop writes beside it. Returning the same
+    /// instance publishes nothing.
+    /// </summary>
+    private void UpdateReadiness(Func<StartupReadiness, StartupReadiness> update)
+    {
+        StartupReadiness next;
+        lock (readinessGate)
+        {
+            next = update(current);
+            if (ReferenceEquals(next, current))
+            {
+                return;
+            }
+
+            current = next;
+        }
+
+        health?.ObserveStartup(next);
+        ReadinessChanged?.Invoke(this, new StartupReadinessChangedEventArgs(next));
     }
 }
 
