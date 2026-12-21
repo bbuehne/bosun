@@ -87,25 +87,25 @@ public sealed class RcCallTimeoutTests
     {
         var h = new RcTimeoutHarness(HostFixtures.Build(
             HostFixtures.Global(mountedDeepProbeIntervalSeconds: 300),
-            HostFixtures.Persistent("traininggrounds", drive: "P:")));
+            HostFixtures.Persistent("homeserver", drive: "P:")));
         await h.StartCleanAsync();
-        Assert.Equal(MountState.Mounted, h.State("traininggrounds"));
+        Assert.Equal(MountState.Mounted, h.State("homeserver"));
 
-        h.Probe.Scripted.SetDeep("traininggrounds", DeepProbeOutcome.Failed, times: 2);
+        h.Probe.Scripted.SetDeep("homeserver", DeepProbeOutcome.Failed, times: 2);
         h.Rclone.FailUnmount("P:", RcFaults.Factory(kind), times: 4);
 
         var draining = await h.AdvanceUntilAsync(
-            () => h.State("traininggrounds") == MountState.Draining,
+            () => h.State("homeserver") == MountState.Draining,
             TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(15), "advancing to the second deep-probe failure");
         Assert.True(draining, "Test setup: two deep-probe failures should have drained the host (ADR-016).");
 
         var disabled = await h.AdvanceUntilAsync(
-            () => h.TransitionCount("traininggrounds", MountState.Draining, MountState.Disabled) > 0,
-            Step, Patience, "advancing while traininggrounds' unmount keeps failing");
+            () => h.TransitionCount("homeserver", MountState.Draining, MountState.Disabled) > 0,
+            Step, Patience, "advancing while homeserver's unmount keeps failing");
         Assert.True(disabled, $"The drain never completed after its unmount call recovered.{Environment.NewLine}{h.DumpCalls()}");
 
         var back = await h.AdvanceUntilAsync(
-            () => h.State("traininggrounds") == MountState.Mounted,
+            () => h.State("homeserver") == MountState.Mounted,
             Step, Patience, "advancing until the persistent host remounts");
         Assert.True(back, $"The persistent host never came back after the drain.{Environment.NewLine}{h.DumpHistory()}");
         Assert.True(h.Rclone.IsMounted("P:"));

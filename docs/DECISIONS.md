@@ -605,7 +605,7 @@ Decision 1 was wrong, and the way it failed is the tell.
 
 A host was added through the GUI with hostname, port, user and key all filled in.
 Its drive mounted. Its terminal then failed with
-`ssh: Could not resolve hostname aws-lucid-forge-tm` — ssh had been handed the
+`ssh: Could not resolve hostname aws-example-tm` — ssh had been handed the
 config key, found no matching `Host` block, fell back to treating the alias as a
 literal hostname, and asked DNS to resolve it. The only reason the *first*
 configured host worked is that a matching `Host` block happened to already exist

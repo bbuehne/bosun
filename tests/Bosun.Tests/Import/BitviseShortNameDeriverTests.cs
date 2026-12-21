@@ -3,12 +3,12 @@ using Bosun.Import;
 namespace Bosun.Tests.Import;
 
 /// <summary>
-/// <see cref="BitviseShortNameDeriver"/> (bs-ww9.9, ADR-019): "TrainingGrounds.tlp" -> "traininggrounds".
+/// <see cref="BitviseShortNameDeriver"/> (bs-ww9.9, ADR-019): "HomeServer.tlp" -> "homeserver".
 /// </summary>
 public sealed class BitviseShortNameDeriverTests
 {
     [Theory]
-    [InlineData("TrainingGrounds.tlp", "traininggrounds")]
+    [InlineData("HomeServer.tlp", "homeserver")]
     [InlineData("mediaserver.bscp", "mediaserver")]
     [InlineData("Media Server.tlp", "media-server")]
     [InlineData("UPPER_CASE-Name123.tlp", "upper-case-name123")]
@@ -21,8 +21,8 @@ public sealed class BitviseShortNameDeriverTests
     [Fact]
     public void Derive_StripsTheExtension()
     {
-        Assert.Equal("traininggrounds", BitviseShortNameDeriver.Derive("TrainingGrounds.tlp"));
-        Assert.DoesNotContain("tlp", BitviseShortNameDeriver.Derive("TrainingGrounds.tlp"));
+        Assert.Equal("homeserver", BitviseShortNameDeriver.Derive("HomeServer.tlp"));
+        Assert.DoesNotContain("tlp", BitviseShortNameDeriver.Derive("HomeServer.tlp"));
     }
 
     [Fact]

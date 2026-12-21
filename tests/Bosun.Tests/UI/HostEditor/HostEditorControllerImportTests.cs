@@ -30,14 +30,14 @@ public sealed class HostEditorControllerImportTests
     public void CreateImportedHostForm_OverlaysHostnameUsernameAndPort_OnTheNewHostDefaults()
     {
         var controller = CreateSut();
-        var imported = BitviseImportResult.Ok("traininggrounds.local", "bbuehne", 2222, "Tunnelier 9.51");
+        var imported = BitviseImportResult.Ok("homeserver.local", "exampleuser", 2222, "Tunnelier 9.51");
 
-        var form = controller.CreateImportedHostForm("traininggrounds", imported);
+        var form = controller.CreateImportedHostForm("homeserver", imported);
 
-        Assert.Equal("traininggrounds", form.Key);
+        Assert.Equal("homeserver", form.Key);
         Assert.True(form.IsNewHost);
-        Assert.Equal("traininggrounds.local", form.Hostname);
-        Assert.Equal("bbuehne", form.User);
+        Assert.Equal("homeserver.local", form.Hostname);
+        Assert.Equal("exampleuser", form.User);
         Assert.Equal("2222", form.Port);
     }
 
@@ -45,9 +45,9 @@ public sealed class HostEditorControllerImportTests
     public void CreateImportedHostForm_DefaultsPort22_WhenImportDidNotOverrideIt()
     {
         var controller = CreateSut();
-        var imported = BitviseImportResult.Ok("mccharm.com", "ubuntu", 22, null);
+        var imported = BitviseImportResult.Ok("example.net", "ubuntu", 22, null);
 
-        var form = controller.CreateImportedHostForm("mccharm", imported);
+        var form = controller.CreateImportedHostForm("examplenet", imported);
 
         Assert.Equal("22", form.Port);
     }
@@ -56,9 +56,9 @@ public sealed class HostEditorControllerImportTests
     public void CreateImportedHostForm_LeavesUserAtDefault_WhenImportFoundNoUsername()
     {
         var controller = CreateSut();
-        var imported = BitviseImportResult.Ok("mccharm.com", username: null, port: 22, detectedVersion: null);
+        var imported = BitviseImportResult.Ok("example.net", username: null, port: 22, detectedVersion: null);
 
-        var form = controller.CreateImportedHostForm("mccharm", imported);
+        var form = controller.CreateImportedHostForm("examplenet", imported);
 
         // NewHostDefaults.Create leaves User empty -- an import that found no username must not
         // invent one.
@@ -73,9 +73,9 @@ public sealed class HostEditorControllerImportTests
         // space -- the identity file must stay at NewHostDefaults' empty default -- since a
         // regression here would silently fabricate a path that does not exist.
         var controller = CreateSut();
-        var imported = BitviseImportResult.Ok("mccharm.com", "ubuntu", 22, null);
+        var imported = BitviseImportResult.Ok("example.net", "ubuntu", 22, null);
 
-        var form = controller.CreateImportedHostForm("mccharm", imported);
+        var form = controller.CreateImportedHostForm("examplenet", imported);
 
         Assert.Equal(string.Empty, form.IdentityFile);
     }
@@ -102,9 +102,9 @@ public sealed class HostEditorControllerImportTests
                 },
             },
         });
-        var imported = BitviseImportResult.Ok("mccharm.com", "ubuntu", 22, null);
+        var imported = BitviseImportResult.Ok("example.net", "ubuntu", 22, null);
 
-        var form = controller.CreateImportedHostForm("mccharm", imported);
+        var form = controller.CreateImportedHostForm("examplenet", imported);
 
         // On-demand, not persistent (NewHostDefaults' reasoning applies just as much to an
         // imported host -- an imported hostname has never been reached by Bosun either), and the
