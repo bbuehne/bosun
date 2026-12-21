@@ -176,6 +176,12 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
     /// supervisor command it has queued.</summary>
     private readonly CancellationTokenSource shutdownCts = new();
 
+    /// <summary>The token of <see cref="shutdownCts"/>, taken once at construction. Read by the rclone
+    /// event handler and the reconcile loop, which run on rclone's threads and can be in flight when
+    /// <see cref="DisposeAsync"/> disposes the source; <see cref="CancellationTokenSource.Token"/> throws
+    /// <see cref="ObjectDisposedException"/> after that, a captured token does not.</summary>
+    private readonly CancellationToken shutdownToken;
+
     /// <summary>Set once, in step 2 of <see cref="RunSequenceAsync"/>, and read afterwards by
     /// every later push of <see cref="MountingAvailability"/> (bs-yvw.1) -- WinFsp presence is
     /// detected once at startup and does not change at runtime, unlike rclone health.</summary>
@@ -193,6 +199,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         this.firstRunBootstrapper = firstRunBootstrapper;
         this.winFspDetector = winFspDetector;
         this.logger = logger;
+        shutdownToken = shutdownCts.Token;
 
         // Optional (bs-yyg): resolved, not injected, so a host without the health model -- every
         // pre-existing test harness -- still works. Resolved here, in the constructor, because the
@@ -888,17 +895,30 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
     // ------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Counts the event, closes the mounting gate at once if rcd is not healthy, and makes sure the
-    /// reconcile loop will run. Everything that must be done in order -- provisioning, readiness,
-    /// opening the gate, reconciling the supervisor -- is done by <see cref="RunRcloneReconcileLoopAsync"/>,
-    /// one pass at a time, from rclone's CURRENT status rather than from this event's payload, so
-    /// the outcome never depends on which handler ran first.
+    /// Counts the event, queues the closing of the mounting gate if rcd is not healthy, and makes sure
+    /// the reconcile loop will run. Everything else that must be done in order -- provisioning,
+    /// readiness, opening the gate, reconciling the supervisor -- is done by
+    /// <see cref="RunRcloneReconcileLoopAsync"/>, one pass at a time, from rclone's CURRENT status rather
+    /// than from this event's payload, so the outcome never depends on which handler ran first.
+    /// <para>
+    /// The epoch is counted and the close is queued in ONE step under <see cref="rcloneSync"/>. The
+    /// loop opens the gate only if the epoch it started from is still current, checked and queued
+    /// under the same lock, so a close is either queued before that open (and the open follows it,
+    /// correctly, because the loop saw the later status) or counted after it (and the loop runs again).
+    /// A close queued after its epoch was counted, outside the lock, could land behind an open for a
+    /// newer epoch while no newer epoch existed to bring the loop back: a closed gate on a healthy rcd.
+    /// <see cref="RcloneProcessService"/> does not rule that interleaving out: <c>SetStatus</c> writes
+    /// the status and raises the event without a lock, and it is called from the first start, the
+    /// supervise loop, <c>RestartAsync</c> and <c>StopAsync</c>, which are separate threads and are
+    /// only mostly serialised (a restart cancels the loop but a fault already in flight can still land).
+    /// </para>
     /// </summary>
     private void OnRcloneProcessStatusChanged(object? sender, RcloneProcessStatusChangedEventArgs e)
     {
         health?.ObserveRclone(e.Status, e.FaultKind, e.Detail);
 
         bool holds, kick;
+        Task? closed = null;
         lock (rcloneSync)
         {
             rcloneEpoch++;
@@ -908,20 +928,23 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
             {
                 rcloneLoopRunning = true;
             }
+
+            if (!holds && e.Status != RcloneProcessStatus.Healthy)
+            {
+                // bs-yvw.1: rclone rcd going unhealthy at runtime (crash, restart in progress) is the
+                // same "mounting cannot possibly succeed" condition WinFsp-missing is, generalised --
+                // close the gate rather than waiting for the next host to independently discover it
+                // via a failing deep probe or mount/mount call. Queued here, not left to the loop,
+                // because the loop may be busy provisioning for an earlier Healthy. Enqueue-only.
+                closed = EnqueueMountingAvailabilityLocked(open: false, e.Detail, shutdownToken);
+            }
         }
 
         if (!holds && e.Status != RcloneProcessStatus.Healthy)
         {
-            // bs-yvw.1: rclone rcd going unhealthy at runtime (crash, restart in progress) is the
-            // same "mounting cannot possibly succeed" condition WinFsp-missing is, generalised --
-            // close the gate immediately rather than waiting for the next host to independently
-            // discover it via a failing deep probe or mount/mount call. Done here, not left to the
-            // loop, because the loop may be busy provisioning for an earlier Healthy; and queued
-            // AFTER the epoch above was counted, which is what lets that loop see this event before
-            // it queues an "open" of its own (see ReconcileRcloneAsync).
+            // Outside the lock: takes readinessGate, which is taken before rcloneSync elsewhere.
             ApplyRcloneUnhealthyReadiness();
-            ObserveBackgroundTask(
-                EnqueueMountingAvailability(open: false, e.Detail, shutdownCts.Token), "closing the mounting gate");
+            ObserveBackgroundTask(closed, "closing the mounting gate");
         }
 
         if (kick)
@@ -966,7 +989,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
     /// </summary>
     private async Task RunRcloneReconcileLoopAsync()
     {
-        var ct = shutdownCts.Token;
+        var ct = shutdownToken;
         try
         {
             while (true)
@@ -1067,9 +1090,10 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
 
         // Open the gate only if nothing has happened since this pass started. The check and the
         // enqueue are one step under rcloneSync, and OnRcloneProcessStatusChanged counts its epoch
-        // BEFORE it queues a close, so a close can never be queued ahead of an open that was
-        // decided on stale information: either this sees the newer epoch and does not open, or the
-        // close is queued after the open. If neither is true, the loop runs again anyway.
+        // in the same locked step as it queues a close, so a close is never queued behind an open that
+        // was decided without it: either this sees the newer epoch and does not open, or the close was
+        // queued first and the open that follows it is for a status at least as new. A close queued
+        // after this check carries an epoch of its own and makes the loop run again.
         //
         // The commands are queued and NOT awaited: they sit behind the supervisor's start when it is
         // still running, and waiting here would hold every later rclone event (including the next
