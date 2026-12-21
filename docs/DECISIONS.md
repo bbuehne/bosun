@@ -1511,6 +1511,44 @@ rejected**, and saves are refused while the loaded file has any.
   `config.unknown-keys` health issue (`ConfigReloadHealthReporter`) until a load with none.
   No repair buttons: the fix is editing the file.
 
+**Amendment (`bs-425x`): the watcher sees renames, and the writer checks the disk and keeps one backup.**
+The two protections above (`bs-kj5`, `bs-0vp`) work only if the watcher fires. It did not for the
+commonest way of saving a file, writing a temp file and renaming it over the original: the watcher's
+`NotifyFilter` lacked `NotifyFilters.FileName`, so a rename or replace over `hosts.toml` raised no event
+(0 of 10 observed, 10 of 10 with the flag). An outside edit was then never loaded, and the next host-editor
+save rebuilt the file from the stale model and erased it. Bosun's own saves are renames too, so the
+one-shot "pending self-write text" was never consumed, and a later in-place edit followed by an undo back
+to that text was taken for Bosun's echo and ignored. Decided by the maintainer: keep one `hosts.toml.bak`.
+
+- **Watcher.** `FileName` is added, and `Deleted` is reported (a rename away or a delete is also "go
+  check"). The filter is the file's exact name, so the writer's temp files and `hosts.toml.bak` raise
+  nothing.
+- **Echo suppression is a comparison with what is loaded, not a one-shot arming.** The store keeps the
+  exact text `Current` was built from. A reload that reads that text finds nothing new and is skipped,
+  however many events one save raised and even if it raised none. Undoing an edit back to text Bosun wrote
+  is therefore a change like any other. One consequence: a save from an editor that leaves the content
+  identical no longer raises `ConfigChanged`. If the file failed its last reload and now reads as the
+  loaded text again, the failure is cleared and `ConfigChanged` is raised once, because that is how the
+  health issue and the host editor learn it is over.
+- **Disk check.** `HostConfigWriter` compares the file on disk with the loaded text once it has
+  settled (after the pending-reload wait of `bs-kj5`) and again just before it replaces the file, because
+  validating, serialising and flushing take time. A difference, whether changed, missing or unreadable,
+  refuses the save or delete: nothing is written, no `.bak`. A missing file is not re-created from the
+  model, since that would undo a deliberate delete. The store also starts a reload when it finds a
+  difference, so the retry is judged against the file as it now is. The refusal comes after the failed
+  reload refusal and before the unknown-keys one, because unknown keys describe the loaded text, which is
+  then not the file's. This closes every writer path (`SaveHostAsync`, `DeleteHostAsync`); there is no
+  other writer. What it still cannot close is the few instructions between the last look and the rename.
+- **One backup.** Each successful write first copies the file it replaces to `hosts.toml.bak` beside it
+  (copy to a temp name, rename over the backup, retried briefly like the replace). It holds the file as it
+  was before the latest save, which matters because a save regenerates the whole file and drops
+  hand-written comments (confirmed). `.bak` is gitignored beside `hosts.toml` (it holds the same
+  hostnames and key paths). **If the backup cannot be made the save is refused**, with nothing written:
+  the backup is the recovery path for the file that is the only record of what the user asked for, and
+  skipping it silently would remove that protection when something is wrong with the disk.
+- **Flush.** The temp file is flushed to disk (`FlushFileBuffers`) before the rename; the rename could
+  otherwise reach the disk before the data and a power loss could leave an empty file.
+
 
 ---
 

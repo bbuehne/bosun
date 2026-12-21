@@ -432,6 +432,8 @@ FodyWeavers.xsd
 
 # Local host configuration - never commit
 config/hosts.toml
+# The one backup Bosun makes of it before each save (bs-425x) holds the same hostnames and key paths
+config/hosts.toml.bak
 
 # Graphify build artifacts
 graphify-out/

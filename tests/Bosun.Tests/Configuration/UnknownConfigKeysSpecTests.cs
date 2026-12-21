@@ -1122,8 +1122,12 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         public void AssertNothingWritten(string expectedContent)
         {
             Assert.Equal(expectedContent, File.ReadAllText(ConfigPath));
-            // No .bak, no temp file, nothing else.
-            Assert.Equal(new[] { ConfigPath }, System.IO.Directory.GetFiles(Directory));
+            // No temp file, nothing else. The one thing that may be there is the hosts.toml.bak an EARLIER
+            // successful save made (bs-425x); that a refusal makes none is covered in HostConfigWriterTests,
+            // where the directory is listed before and after.
+            Assert.Equal(
+                new[] { ConfigPath },
+                System.IO.Directory.GetFiles(Directory).Where(f => f != ConfigPath + ".bak").ToArray());
         }
 
         public void Dispose() => Store.Dispose();

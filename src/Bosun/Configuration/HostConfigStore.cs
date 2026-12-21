@@ -39,11 +39,16 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     private ITimer? _pendingTimer;
     private bool _disposed;
 
-    // Set by AdoptSelfWrite immediately after HostConfigWriter atomically writes this store's
-    // file; consumed (and cleared) by the first AttemptReload whose freshly-read text matches it
-    // exactly. See AdoptSelfWrite's remarks -- this is what makes the self-write hazard (ADR-019)
-    // a text comparison, never a timing assumption.
-    private string? _pendingSelfWriteText;
+    // bs-425x. The exact text of the file that _current was built from: what Load read, what the
+    // last successful reload read, or what HostConfigWriter wrote and adopted. It replaces the
+    // earlier one-shot "pending self-write text", which was consumed by the first matching reload
+    // and so (a) was never consumed when the save raised no event, and (b) stopped suppressing
+    // after the first of several events one save can raise. A read that equals this text is not a
+    // change, however many times it is seen and whoever made it: the self-write hazard (ADR-019)
+    // stays a text comparison, never a timing assumption. Always replaced together with _current,
+    // under _gate. It is also what HostConfigWriter's "has the file changed behind Bosun's back?"
+    // check compares the disk against (FindDiskDrift).
+    private string _loadedText;
 
     // bs-kj5. The most recent reload failure that no later reload has superseded; null when the
     // file on disk is the one Current was built from. Set under _gate in Surface BEFORE
@@ -101,7 +106,8 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         HostConfigStoreOptions options,
         ILogger? logger,
         BosunConfig initial,
-        IReadOnlyList<UnknownConfigKey> initialUnknownKeys)
+        IReadOnlyList<UnknownConfigKey> initialUnknownKeys,
+        string initialText)
     {
         _path = path;
         _sourceName = sourceName;
@@ -113,6 +119,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         _logger = logger;
         _current = initial;
         _unknownKeys = initialUnknownKeys;
+        _loadedText = initialText;
 
         _watcher.Changed += OnFileChanged;
     }
@@ -158,7 +165,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
 
             var unknownKeys = FindUnknownKeys(text, sourceName, options, logger);
 
-            return new HostConfigStore(path, sourceName, reader, watcher, timeProvider, identityFileExists, options, logger, config, unknownKeys);
+            return new HostConfigStore(path, sourceName, reader, watcher, timeProvider, identityFileExists, options, logger, config, unknownKeys, text);
         }
         catch
         {
@@ -209,17 +216,16 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     /// <c>IHostConfigWriter.SaveHostAsync</c>/<c>DeleteHostAsync</c> and re-reads
     /// <see cref="Current"/> sees the change without waiting out
     /// <see cref="HostConfigStoreOptions.DebounceDelay"/> for the watcher to catch up.</item>
-    /// <item>The store is armed to recognize the watcher's own eventual notice of this exact
-    /// write. <see cref="AttemptReload"/> compares the raw text it reads against
-    /// <paramref name="writtenText"/> -- a TEXT comparison, not a timing one: whichever reload
-    /// next reads content equal to <paramref name="writtenText"/> (on any real
-    /// <see cref="FileSystemWatcher"/>, this could be the very next event or, if the OS coalesces
-    /// notifications, several events later) is treated as already-applied and silently skipped --
-    /// no re-parse, no re-validate, no second <see cref="ConfigChanged"/>. Content that differs (a
-    /// genuine external edit racing this write, or a later legitimate change) is processed
-    /// normally, exactly as any other reload. The armed text is consumed on its first match, so it
-    /// never suppresses a later, unrelated change that happens to be re-armed by a subsequent
-    /// self-write.</item>
+    /// <item><paramref name="writtenText"/> becomes the text <see cref="Current"/> was built from
+    /// (<see cref="_loadedText"/>). <see cref="AttemptReload"/> compares the raw text it reads
+    /// against it -- a TEXT comparison, not a timing one: a reload that reads exactly this text
+    /// finds nothing new and is skipped -- no re-parse, no re-validate, no second
+    /// <see cref="ConfigChanged"/> -- however many events the write raised (a rename-over can raise
+    /// several, which may fall in separate debounce windows) and even if it raised none. Text that
+    /// differs (a genuine external edit racing this write, or a later legitimate change) is
+    /// processed normally. Because this is a comparison with what is loaded and not a one-shot
+    /// arming, an edit followed by an undo back to the text Bosun wrote is a change both times
+    /// (bs-425x).</item>
     /// </list>
     /// <paramref name="config"/> is trusted to already be <see cref="ConfigValidator"/>-clean --
     /// <see cref="HostConfigWriter"/> validates before ever writing a byte -- so this method does
@@ -240,7 +246,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             _current = config;
             _unknownKeys = [];
             _lastFailure = null;
-            _pendingSelfWriteText = writtenText;
+            _loadedText = writtenText;
         }
 
         // On HostConfigWriter's caller thread: the file is already written, so a throwing handler
@@ -268,13 +274,24 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     /// it is released on <see cref="Dispose"/>. It also loops: if a further change arrives while a
     /// previous one settled, it waits for that one too. A write that Bosun itself just made is not a
     /// problem here -- its notification settles as soon as the watcher's read matches the text
-    /// <see cref="AdoptSelfWrite"/> armed -- but it does mean a second save inside the debounce
-    /// window waits for that.
+    /// <see cref="AdoptSelfWrite"/> recorded as loaded -- but it does mean a second save inside the
+    /// debounce window waits for that.
     /// <para>
     /// What this cannot do: an edit saved by another program in the instants between this method
     /// returning and the writer's atomic rename is not seen. That window is the same one any
     /// read-modify-write of a shared file has; closing it would need a lock the editor would have to
     /// honour. See ADR-019's bs-kj5 amendment.
+    /// </para>
+    /// <para>
+    /// <b>A change no event announced (bs-425x).</b> Waiting for notifications is not enough: a
+    /// notification can be missed (an overflowed or dropped watcher, a save the watcher does not
+    /// report), and then nothing is in flight and <see cref="Current"/> is simply stale. So once the
+    /// store is settled this also reads the file and compares it with the text
+    /// <see cref="Current"/> was built from (<see cref="FindDiskDrift"/>); a difference is reported as
+    /// <see cref="SettledConfigFile.Drift"/>, and the store starts a reload of its own so that the
+    /// user's retry finds it caught up. The read is outside the lock, so the state is re-checked
+    /// afterwards and the whole step repeats if a reload began or finished while it ran. A failed last
+    /// reload is answered without a read: the file is known to differ from what is loaded.
     /// </para>
     /// </remarks>
     internal async Task<SettledConfigFile> WaitForSettledStateAsync(CancellationToken cancellationToken)
@@ -282,23 +299,128 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         while (true)
         {
             Task wait;
+            string loadedText;
             lock (_gate)
             {
-                if (_disposed || !_reloadInFlight)
+                if (_disposed)
                 {
-                    return new SettledConfigFile(_lastFailure, _unknownKeys);
+                    return new SettledConfigFile(_lastFailure, _unknownKeys, null);
                 }
 
-                wait = (_settled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+                if (_reloadInFlight)
+                {
+                    wait = (_settled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+                    loadedText = string.Empty;
+                }
+                else if (_lastFailure is not null)
+                {
+                    return new SettledConfigFile(_lastFailure, _unknownKeys, null);
+                }
+                else
+                {
+                    wait = Task.CompletedTask;
+                    loadedText = _loadedText;
+                }
             }
 
-            await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (!wait.IsCompleted)
+            {
+                await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            var drift = ReadDrift(loadedText);
+
+            IReadOnlyList<UnknownConfigKey> unknownKeys;
+            lock (_gate)
+            {
+                if (_disposed)
+                {
+                    return new SettledConfigFile(_lastFailure, _unknownKeys, null);
+                }
+
+                if (_reloadInFlight || _lastFailure is not null || !ReferenceEquals(loadedText, _loadedText))
+                {
+                    continue; // a reload began or finished while the file was being read: judge again
+                }
+
+                if (drift is null)
+                {
+                    return new SettledConfigFile(null, _unknownKeys, null);
+                }
+
+                unknownKeys = _unknownKeys;
+            }
+
+            OnFileChanged();
+            return new SettledConfigFile(null, unknownKeys, drift);
+        }
+    }
+
+    /// <summary>
+    /// Reads the file now and says whether it is still the text <see cref="Current"/> was built from
+    /// (bs-425x), or <see langword="null"/> when it is. For the writer's last look just before it
+    /// replaces the file, after the slow steps (validate, serialise, write and flush the temp file)
+    /// have run and the answer from <see cref="WaitForSettledStateAsync"/> may be stale. On a
+    /// difference it also starts a reload, as <see cref="WaitForSettledStateAsync"/> does.
+    /// </summary>
+    internal DiskDrift? FindDiskDrift()
+    {
+        string loadedText;
+        lock (_gate)
+        {
+            loadedText = _loadedText;
+        }
+
+        var drift = ReadDrift(loadedText);
+        if (drift is not null)
+        {
+            OnFileChanged();
+        }
+
+        return drift;
+    }
+
+    private DiskDrift? ReadDrift(string loadedText)
+    {
+        try
+        {
+            var onDisk = _reader.ReadAllText(_path);
+            return string.Equals(onDisk, loadedText, StringComparison.Ordinal) ? null : new DiskDrift(DiskDriftKind.Changed, null);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new DiskDrift(DiskDriftKind.Missing, null);
+        }
+        catch (Exception ex)
+        {
+            return new DiskDrift(DiskDriftKind.Unreadable, $"{ex.GetType().Name}: {ex.Message}");
         }
     }
 
     /// <summary>What <see cref="WaitForSettledStateAsync"/> reports: the failure of the file's last reload,
-    /// if it failed, and the unknown tables and keys of the file <see cref="Current"/> was built from.</summary>
-    internal sealed record SettledConfigFile(ConfigReloadFailedEventArgs? Failure, IReadOnlyList<UnknownConfigKey> UnknownKeys);
+    /// if it failed, the unknown tables and keys of the file <see cref="Current"/> was built from, and, when
+    /// the file on disk is not the one <see cref="Current"/> was built from although no reload is pending or
+    /// has failed, how it differs (bs-425x).</summary>
+    internal sealed record SettledConfigFile(
+        ConfigReloadFailedEventArgs? Failure, IReadOnlyList<UnknownConfigKey> UnknownKeys, DiskDrift? Drift);
+
+    /// <summary>How the file on disk differs from the text <see cref="Current"/> was built from.</summary>
+    internal enum DiskDriftKind
+    {
+        /// <summary>It reads, and says something else.</summary>
+        Changed,
+
+        /// <summary>It is not there.</summary>
+        Missing,
+
+        /// <summary>It could not be read (locked, access denied), so it cannot be said to be unchanged.</summary>
+        Unreadable,
+    }
+
+    /// <summary>A difference found by <see cref="FindDiskDrift"/> or <see cref="WaitForSettledStateAsync"/>.
+    /// <paramref name="Detail"/> is the read error for <see cref="DiskDriftKind.Unreadable"/>.</summary>
+    internal sealed record DiskDrift(DiskDriftKind Kind, string? Detail);
 
     /// <summary>Marks the reload started by notification <paramref name="sequence"/> as having
     /// reached an outcome and wakes waiters -- unless a newer notification has arrived since, whose
@@ -414,6 +536,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             return;
         }
 
+        BosunConfig? recovered = null;
         lock (_gate)
         {
             if (_disposed)
@@ -421,18 +544,35 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
                 return;
             }
 
-            // AdoptSelfWrite armed this with the exact text HostConfigWriter just wrote. An exact
-            // match means the watcher is only now catching up to a write this store already
-            // adopted synchronously -- consume the arming and stop, rather than re-parsing,
-            // re-validating and re-firing ConfigChanged for a change that already happened. Text
-            // that does NOT match (an external edit) falls through to the normal path below,
-            // exactly like any other reload.
-            if (_pendingSelfWriteText is not null && string.Equals(text, _pendingSelfWriteText, StringComparison.Ordinal))
+            // The file says exactly what Current was built from. Either the watcher is only now
+            // catching up to a write this store already adopted synchronously (HostConfigWriter's
+            // own, or an editor's identical save), or one of several events a single save raised --
+            // nothing changed, so do not re-parse, re-validate and re-fire ConfigChanged for it.
+            // Text that does NOT match (an external edit) falls through to the normal path below.
+            //
+            // One thing HAS changed if the last reload failed: the user has undone the bad edit
+            // (bs-425x). The file is the one Current was built from again, so the failure is over,
+            // and ConfigChanged is how the health reporter and the host editor learn it.
+            if (string.Equals(text, _loadedText, StringComparison.Ordinal))
             {
-                _pendingSelfWriteText = null;
+                if (_lastFailure is not null)
+                {
+                    _lastFailure = null;
+                    recovered = _current;
+                }
+
                 SettleLocked(sequence);
-                return;
+                if (recovered is null)
+                {
+                    return;
+                }
             }
+        }
+
+        if (recovered is not null)
+        {
+            RaiseToEach(ConfigChanged, new ConfigChangedEventArgs(recovered), nameof(ConfigChanged));
+            return;
         }
 
         // A editor's truncate-then-write can be observed as an empty file mid-save. That is
@@ -474,6 +614,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             _current = parsed;
             _unknownKeys = unknownKeys;
             _lastFailure = null;
+            _loadedText = text;
             SettleLocked(sequence);
         }
 

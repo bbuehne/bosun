@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text;
 
 namespace Bosun.Configuration;
 
@@ -60,6 +61,29 @@ namespace Bosun.Configuration;
 /// not a config error -- but while the loaded file has any, <see cref="SaveHostAsync"/> and
 /// <see cref="DeleteHostAsync"/> refuse exactly as above: nothing is written, no <c>.bak</c>, and the
 /// message lists each with its line. The check shares the settled answer with the reload-failure check.
+/// </para>
+/// <para>
+/// <b>Refusing to write over a file that changed without telling Bosun (bs-425x).</b> The two checks
+/// above rely on the file watcher having reported the edit. It does not always: a save that replaces the
+/// file's directory entry used to raise no event at all, and a watcher can drop events. So the writer
+/// also compares the file on disk with the exact text <see cref="HostConfigStore.Current"/> was built
+/// from, once before it builds anything and again just before it replaces the file (after the slow
+/// steps, so the window it cannot close is the few instructions between that look and the rename). Any
+/// difference -- changed, missing, or unreadable -- is refused like the other two: nothing is written, no
+/// <c>.bak</c>, and the message says what was found. The store also starts a reload when this finds a
+/// difference, so the user's next save is judged against what the file now says.
+/// </para>
+/// <para>
+/// <b>One backup (bs-425x).</b> Every successful write first copies the file it is about to replace to
+/// <c>hosts.toml.bak</c> beside it, replacing any earlier backup, so the file as it was before the latest
+/// save can always be recovered. That matters because the writer regenerates the whole file from the
+/// model: comments, ordering and spacing in a hand-written file do not survive a save. The backup is
+/// made by copying to a temp name and renaming over <c>.bak</c>, and neither name matches the watcher's
+/// filter, so they cause no reload. <b>If the backup cannot be made the save is refused</b> (nothing
+/// written, the original untouched, no temp file left): the backup is the user's recovery path for the
+/// file's only record of what they asked for, and a save that silently skipped it would remove that
+/// protection exactly when something is wrong with the disk. There is no <c>.bak</c> to make when
+/// there is no file yet, and the drift check refuses before a missing file reaches this point.
 /// </para>
 /// </remarks>
 public sealed class HostConfigWriter : IHostConfigWriter
@@ -173,6 +197,11 @@ public sealed class HostConfigWriter : IHostConfigWriter
             return HostConfigWriteResult.Failed(DescribeRefusal(_path, state.Failure));
         }
 
+        if (state.Drift is not null)
+        {
+            return HostConfigWriteResult.Failed(DescribeDriftRefusal(_path, state.Drift));
+        }
+
         if (state.UnknownKeys.Count > 0)
         {
             return HostConfigWriteResult.Failed(DescribeUnknownKeysRefusal(_path, state.UnknownKeys));
@@ -186,6 +215,22 @@ public sealed class HostConfigWriter : IHostConfigWriter
     internal static string DescribeUnknownKeysRefusal(string path, IReadOnlyList<UnknownConfigKey> unknownKeys) =>
         $"Nothing was saved. '{path}' has settings Bosun does not recognise: {UnknownConfigKey.Describe(unknownKeys)}. " +
         "Saving from here would delete them. Fix or remove them in the file, then save again.";
+
+    /// <summary>The text the host editor shows when a save or delete is refused because the file on disk
+    /// is not the one Bosun last loaded and no reload had reported it (bs-425x).</summary>
+    internal static string DescribeDriftRefusal(string path, HostConfigStore.DiskDrift drift) => drift.Kind switch
+    {
+        HostConfigStore.DiskDriftKind.Missing =>
+            $"Nothing was saved. '{path}' no longer exists, and Bosun will not re-create it from what it last " +
+            "loaded. Restore the file (hosts.toml.bak beside it, if there is one, is the version from before " +
+            "Bosun's last save), then save again.",
+        HostConfigStore.DiskDriftKind.Unreadable =>
+            $"Nothing was saved. '{path}' could not be read to check that it is unchanged ({drift.Detail}). " +
+            "Close whatever has it open, then save again.",
+        _ =>
+            $"Nothing was saved. '{path}' was changed outside Bosun after Bosun last read it, and saving now " +
+            "would overwrite that change. Bosun is reading it again; save again in a moment.",
+    };
 
     /// <summary>The text the host editor shows when a save or delete is refused because the file has
     /// errors from its last edit. Names the file and every error, says nothing was written, and says
@@ -215,7 +260,10 @@ public sealed class HostConfigWriter : IHostConfigWriter
 
         try
         {
-            await AtomicWriteAsync(text, cancellationToken).ConfigureAwait(false);
+            if (await AtomicWriteAsync(text, cancellationToken).ConfigureAwait(false) is { } refusal)
+            {
+                return refusal;
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -259,8 +307,21 @@ public sealed class HostConfigWriter : IHostConfigWriter
     /// a real permission problem, not a transient hold), and only a bounded number of times. A
     /// destination that is genuinely locked still fails, with the original file untouched.
     /// </para>
+    /// <para>
+    /// <b>The temp file is flushed to disk before the rename (bs-425x).</b>
+    /// <see cref="File.WriteAllTextAsync(string, string, CancellationToken)"/> closes the file without
+    /// asking the OS to write it out, so a power loss just after the rename could leave a
+    /// <c>hosts.toml</c> that is the right size and full of zeros: the rename can reach the disk before
+    /// the data does. The stream is flushed with <c>flushToDisk: true</c> (<c>FlushFileBuffers</c>)
+    /// before it is closed and renamed.
+    /// </para>
+    /// <para>
+    /// Returns a refusal to hand back, or <see langword="null"/> once the file has been replaced. Throws
+    /// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> for the failures
+    /// <see cref="WriteAsync"/> reports as "could not write".
+    /// </para>
     /// </remarks>
-    private async Task AtomicWriteAsync(string text, CancellationToken cancellationToken)
+    private async Task<HostConfigWriteResult?> AtomicWriteAsync(string text, CancellationToken cancellationToken)
     {
         var fullPath = Path.GetFullPath(_path);
         var directory = Path.GetDirectoryName(fullPath)
@@ -268,36 +329,106 @@ public sealed class HostConfigWriter : IHostConfigWriter
 
         Directory.CreateDirectory(directory);
 
-        var tempPath = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.tmp-{Guid.NewGuid():N}");
+        var name = Path.GetFileName(fullPath);
+        var tempPath = Path.Combine(directory, $".{name}.tmp-{Guid.NewGuid():N}");
 
         try
         {
-            await File.WriteAllTextAsync(tempPath, text, cancellationToken).ConfigureAwait(false);
-
-            for (var attempt = 0; ; attempt++)
+            var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(text);
+            await using (var stream = new FileStream(
+                tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 4096, FileOptions.Asynchronous))
             {
-                try
-                {
-                    File.Move(tempPath, fullPath, overwrite: true);
-                    return;
-                }
-                catch (Exception ex) when (
-                    attempt < ReplaceRetryDelays.Length
-                    && ex is IOException or UnauthorizedAccessException
-                    && ex is not (FileNotFoundException or DirectoryNotFoundException))
-                {
-                    await Task.Delay(ReplaceRetryDelays[attempt], _timeProvider, cancellationToken).ConfigureAwait(false);
-                }
+                await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                stream.Flush(flushToDisk: true);
             }
+
+            // The last look before the file is replaced (bs-425x): everything above took time, and the
+            // answer RefuseIfFileCannotBeRewrittenAsync got was from before it.
+            if (_store.FindDiskDrift() is { } drift)
+            {
+                return HostConfigWriteResult.Failed(DescribeDriftRefusal(_path, drift));
+            }
+
+            var backupError = await BackUpAsync(fullPath, directory, name, cancellationToken).ConfigureAwait(false);
+            if (backupError is not null)
+            {
+                return HostConfigWriteResult.Failed(backupError);
+            }
+
+            await MoveWithRetryAsync(tempPath, fullPath, cancellationToken).ConfigureAwait(false);
+            return null;
         }
         finally
         {
-            // Only reached without a completed Move if WriteAllTextAsync or Move itself threw --
-            // on the success path the temp file no longer exists under tempPath (Move renamed it
-            // away), so this is a no-op there.
+            // Only reached without a completed Move if the write, the checks or the Move itself threw
+            // or refused -- on the success path the temp file no longer exists under tempPath (Move
+            // renamed it away), so this is a no-op there.
             if (File.Exists(tempPath))
             {
                 File.Delete(tempPath);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Copies the file about to be replaced to <c>hosts.toml.bak</c>, replacing any earlier backup
+    /// (bs-425x). Copies to a temp name first and renames over the backup, so a failure part way never
+    /// leaves a half-written <c>.bak</c> in place of a good one. Returns the message to refuse the save
+    /// with when the backup cannot be made, or <see langword="null"/> when it was made or there was no
+    /// file to back up.
+    /// </summary>
+    private async Task<string?> BackUpAsync(string fullPath, string directory, string name, CancellationToken cancellationToken)
+    {
+        var backupPath = fullPath + BackupSuffix;
+        var backupTempPath = Path.Combine(directory, $".{name}{BackupSuffix}-tmp-{Guid.NewGuid():N}");
+
+        try
+        {
+            if (!File.Exists(fullPath))
+            {
+                return null;
+            }
+
+            File.Copy(fullPath, backupTempPath, overwrite: false);
+            await MoveWithRetryAsync(backupTempPath, backupPath, cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return $"Nothing was saved. Bosun could not make its backup copy '{backupPath}' of '{_path}' first " +
+                   $"({ex.Message}), and will not replace the file without one. Close whatever has the backup open, " +
+                   "or remove it, then save again.";
+        }
+        finally
+        {
+            if (File.Exists(backupTempPath))
+            {
+                File.Delete(backupTempPath);
+            }
+        }
+    }
+
+    /// <summary>The name of the backup, added to <c>hosts.toml</c>: <c>hosts.toml.bak</c>.</summary>
+    internal const string BackupSuffix = ".bak";
+
+    /// <summary>Renames <paramref name="source"/> over <paramref name="destination"/>, retrying a bounded
+    /// number of times when the destination is transiently held (bs-8e6; see <see cref="AtomicWriteAsync"/>).</summary>
+    private async Task MoveWithRetryAsync(string source, string destination, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Move(source, destination, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (
+                attempt < ReplaceRetryDelays.Length
+                && ex is IOException or UnauthorizedAccessException
+                && ex is not (FileNotFoundException or DirectoryNotFoundException))
+            {
+                await Task.Delay(ReplaceRetryDelays[attempt], _timeProvider, cancellationToken).ConfigureAwait(false);
             }
         }
     }
