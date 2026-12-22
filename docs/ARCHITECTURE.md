@@ -1217,3 +1217,11 @@ on the channel, so it cannot delay a suspend.
   on a remote machine inside an SSH tab, non-interactive `claude -p` runs, or
   sessions in an elevated Terminal window (ADR-021 Decision 1)
 - Reconstructing which Terminal window each restored tab was in (ADR-021)
+
+### Possible later
+
+Ideas the maintainer has asked to keep on record. None is scheduled or promised.
+
+- Importing connections from Termius. No export feature was found in the Termius
+  documentation read; reading its encrypted local data would depend on an
+  undocumented format and expose saved passwords and private keys (bs-pimx)
