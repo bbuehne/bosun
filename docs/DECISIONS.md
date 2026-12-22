@@ -1833,8 +1833,9 @@ holding the previous content, replaced on each save.
 - **Flush.** The temp file is flushed to disk (`FlushFileBuffers`) before the rename; the rename could
   otherwise reach the disk before the data and a power loss could leave an empty file.
 
-**Amendment (proposed, `bs-coy8`): import from other tools; a key path may be filled in, key material never.**
-*Proposed engineering decision; not yet accepted by the maintainer.* Decision 4 (import pre-fills a form,
+**Amendment (`bs-coy8`, 2026-12-22): import from other tools; a key path may be filled in, key material never.**
+*The maintainer chose the sources, having been told that a key file's path would be filled in, and chose to leave Termius
+out. The rules below are the engineering decisions that follow.* Decision 4 (import pre-fills a form,
 the user saves) extends from Bitvise to five more sources: the OpenSSH client config (`~/.ssh/config`),
 FileZilla's `sitemanager.xml`, PuTTY's and WinSCP's saved sessions (registry, and `WinSCP.ini` for WinSCP)
 and the sftp remotes of `rclone.conf`. They share one result shape (`ImportedConnection`) and the same
@@ -1856,8 +1857,8 @@ rules.
   characters removed.
 - **`ssh -G` can run commands.** For the OpenSSH config, Bosun lists concrete `Host` names itself (following
   `Include`) and asks `ssh -G` what one chosen name means, so ssh's own matching rules apply and are not
-  copied. `-G` evaluates `Match` blocks, and a `Match exec` block runs its command (by inference from
-  ssh(1) and ssh_config(5)), so only the entry the user picked is resolved. ADR-013 already allows Bosun to
+  copied. `-G` evaluates `Match` blocks, and a `Match exec` block runs its command (seen with
+  OpenSSH_for_Windows 9.5p2 on a made-up config), so only the entry the user picked is resolved. ADR-013 already allows Bosun to
   read `~/.ssh/config`; running ssh is the new part.
 - **A jump host is not carried over.** An entry using `ProxyJump` or `ProxyCommand` (or a PuTTY or WinSCP
   proxy or tunnel) gets a notice: rclone's mount does not read ssh config, so it would not go through the
