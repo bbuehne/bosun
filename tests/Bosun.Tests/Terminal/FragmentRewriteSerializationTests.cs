@@ -212,4 +212,32 @@ public sealed class FragmentRewriteSerializationTests
 
         Assert.Empty(writer.Written);
     }
+
+    [Fact]
+    public async Task A_fault_handler_that_throws_does_not_stop_later_writes()
+    {
+        var time = new FakeTimeProvider();
+        var store = new Store(Config("a"));
+        var writer = new ScriptedWriter();
+        writer.FailWith(new IOException("disk full"));
+        using var coordinator = new FragmentRewriteCoordinator(writer, store, NullLogger<FragmentRewriteCoordinator>.Instance, time);
+        coordinator.FaultChanged += _ => throw new InvalidOperationException("a subscriber threw");
+
+        // The fault is raised while a newer config is already waiting: the loop must neither die nor stay
+        // marked as running.
+        var began = writer.HoldNext();
+        var initial = coordinator.WriteInitialAsync();
+        await began;
+        store.Raise(Config("b"));
+        writer.Release();
+        await Assert.ThrowsAsync<IOException>(() => initial);
+        await coordinator.WaitForPendingWriteAsync();
+
+        writer.FailWith(null);
+        store.Raise(Config("c"));
+        await coordinator.WaitForPendingWriteAsync();
+
+        Assert.Equal("c", writer.Written[^1]);
+        Assert.Null(coordinator.Fault);
+    }
 }

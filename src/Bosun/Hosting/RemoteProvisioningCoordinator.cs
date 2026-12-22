@@ -1,3 +1,4 @@
+using System.Net.Http;
 using Bosun.Configuration;
 using Bosun.Probe;
 using Bosun.Rclone;
@@ -28,11 +29,25 @@ internal enum ProvisioningScope
 /// <para>
 /// <b>One pass at a time, always from the newest config.</b> A pass reads <see cref="IHostConfigStore.Current"/>
 /// when it begins (the gate-and-read-inside pattern of <c>RemoteMcpListener.ApplyAsync</c>), and a request that
-/// asks for everything while a pass is running cancels that pass and starts another from the newest config.
-/// Passes never overlap, so a slower older write cannot land after a newer one: the old call has returned,
-/// or been abandoned, before the new one is sent. (Abandoning an HTTP call does not stop rcd applying it, so
-/// <c>EnsureRemoteAsync</c>'s own read-then-write-on-difference is what repairs the rare write that lands
-/// late: the pass that follows reads it back and rewrites it.)
+/// asks for everything while a pass is running stops that pass waiting and starts another from the newest
+/// config. Passes never overlap, but their CALLS can: stopping the wait does not stop rcd applying the call, so
+/// an older write can land after a newer one was sent.
+/// </para>
+/// <para>
+/// <b>A host is known to match only when no earlier write for it could still land.</b> Every call stays on the
+/// books until it really returns, whatever became of the pass that sent it, and a host is confirmed only when
+/// its own call returned and no call sent before it is still out. When a call that was abandoned returns, it asks
+/// for another pass, which reads the remote back (<c>EnsureRemoteAsync</c> writes only on a difference) and so
+/// repairs a write that landed late, and only that pass confirms. A call whose outcome is unknown (it timed out,
+/// or the connection broke after it was sent) may still be applied for a while after it returned, so the host
+/// is neither called nor confirmed for <see cref="UnknownOutcomeWindow"/> after it; the retry timer is armed for
+/// the end of the window. What cannot be proved: a request rcd holds for longer than that window, or never
+/// answers at all. The host then stays refused (while its call is out, nothing is confirmed) and is released by
+/// the timer after the window, or by an rcd restart, which ends every request the old process held
+/// (<see cref="Invalidate"/>). Hosts are called concurrently, in config order, so one slow host holds up
+/// neither the others' calls nor their confirmation. Concurrent <c>config/create</c> calls for different remotes
+/// cannot lose each other's writes (rclone mutates and saves its in-memory config under one mutex, each create ends
+/// with its own save, and the file is replaced by rename); see ADR-012's amendment, decision 1.
 /// </para>
 /// <para>
 /// <b>The ledger is the safety property; this class keeps it true.</b> Before a call that may rewrite a
@@ -53,7 +68,8 @@ internal enum ProvisioningScope
 /// cancelling a pass (a cancelled pass resumes on the cancelling thread, and re-enters <c>sync</c>). The
 /// ledger's own lock and its <see cref="RemoteLedger.Changed"/> event are reached under <c>sync</c> when a
 /// result is recorded, so a result and an <see cref="Invalidate"/> are atomic; the handler only queues.
-/// <c>failuresChanged</c> is called outside <c>sync</c>, on the pass's own thread.
+/// <c>failuresChanged</c> is called outside <c>sync</c>, on the pass's own thread. A subscriber of either that
+/// throws is logged and does not end the pass, skip the retry or leave the loop marked as running.
 /// </para>
 /// </remarks>
 internal sealed class RemoteProvisioningCoordinator : IDisposable
@@ -81,6 +97,42 @@ internal sealed class RemoteProvisioningCoordinator : IDisposable
     private BackoffState retryBackoff = BackoffState.Initial;
     private int rcdGeneration;
     private TaskCompletionSource idle = NewIdle(completed: true);
+
+    /// <summary>Every call to rcd that has been sent and has not returned, by host. Cancelling our wait for a
+    /// call tells us nothing about rcd, which may still apply it, so a call stays here until it really
+    /// returns, whatever the pass that sent it has done.</summary>
+    private readonly Dictionary<string, List<CallRecord>> calls = new(StringComparer.Ordinal);
+
+    /// <summary>Hosts with a call whose outcome is unknown (it timed out, or the connection broke after it was
+    /// sent), and until when rcd may still apply it. No call is made, and nothing is confirmed, before then.</summary>
+    private readonly Dictionary<string, DateTimeOffset> unknownOutcomeUntil = new(StringComparer.Ordinal);
+
+    private long callSequence;
+
+    /// <summary>How long after a call with an unknown outcome returns that rcd is assumed able to still apply it.
+    /// The rc client gives <c>config/create</c> ten seconds (<c>RcloneClient.ConfigTimeout</c>); a request rcd
+    /// has already received is applied in milliseconds, so three times that is a margin, not a measurement. A
+    /// request rcd holds for longer than this cannot be ruled out by anything Bosun can observe; see ADR-012's
+    /// amendment of 2026-12-21.</summary>
+    internal static readonly TimeSpan UnknownOutcomeWindow = TimeSpan.FromSeconds(30);
+
+    private sealed class CallRecord(long sequence, int generation, DateTimeOffset startedAt)
+    {
+        public long Sequence { get; } = sequence;
+
+        public int Generation { get; } = generation;
+
+        public DateTimeOffset StartedAt { get; } = startedAt;
+
+        public bool Settled { get; set; }
+
+        /// <summary>The pass that sent it stopped waiting before it returned.</summary>
+        public bool Abandoned { get; set; }
+
+        public Task<CallResult> Task { get; set; } = System.Threading.Tasks.Task.FromResult(default(CallResult));
+    }
+
+    private readonly record struct CallResult(Exception? Failure, bool OutcomeUnknown);
 
     public RemoteProvisioningCoordinator(
         IHostConfigStore store,
@@ -201,6 +253,7 @@ internal sealed class RemoteProvisioningCoordinator : IDisposable
             dirtyMissing = false;
             DisposeRetryTimer();
             retryBackoff = BackoffState.Initial;
+            unknownOutcomeUntil.Clear();
             ledger.Clear();
         }
     }
@@ -338,65 +391,23 @@ internal sealed class RemoteProvisioningCoordinator : IDisposable
             return;
         }
 
+        // Every host's call is sent before any is awaited, in config order, so one slow host holds up neither
+        // the others' calls nor their confirmation. A request for everything abandons the waits, not the calls.
+        var hostWork = new List<Task>();
         foreach (var host in config.Hosts.Values)
         {
             if (token.IsCancellationRequested)
             {
-                return;
+                break;
             }
 
-            var key = host.Key;
-            var definition = RemoteDefinition.Of(host);
-            if (scope == ProvisioningScope.WhatIsMissing && ledger.IsProvisioned(key, definition))
-            {
-                continue;
-            }
+            hostWork.Add(ProvisionHostAsync(host, scope, remoteProvisioner, generation, token));
+        }
 
-            // The call may rewrite the remote. From here until it returns, nothing is known about it; if
-            // it is abandoned, the host stays refused. A host already known to match this definition is left
-            // alone: re-asserting what is already there cannot make it wrong.
-            if (!ledger.IsProvisioned(key, definition))
-            {
-                lock (sync)
-                {
-                    // Not Record: a failure already shown stays shown until a call succeeds.
-                    if (!token.IsCancellationRequested && generation == rcdGeneration)
-                    {
-                        ledger.MarkUnknown(key);
-                    }
-                }
-            }
-
-            try
-            {
-                await remoteProvisioner.EnsureRemoteAsync(host, token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (token.IsCancellationRequested)
-            {
-                // Superseded or shutting down: a failure of a call nobody is waiting for.
-                logger.LogDebug(ex, "Provisioning the rclone remote for {HostKey} was abandoned", key);
-                return;
-            }
-            catch (Exception ex)
-            {
-                if (!IsCurrent(generation) || !rcloneHealthy())
-                {
-                    // rcd was replaced, or is not up, while this round ran: the call went to a process that is
-                    // gone, and says nothing about the host. The round for the rcd that is up follows.
-                    logger.LogDebug(ex, "Provisioning the rclone remote for {HostKey} failed against an rcd that has since been replaced", key);
-                    continue;
-                }
-
-                logger.LogError(
-                    ex,
-                    "Failed to provision the rclone remote for host {HostKey}; Bosun will not mount it until the remote " +
-                    "is set up, and keeps retrying. Every other host is unaffected",
-                    key);
-                Record(generation, token, key, () => ledger.MarkFailed(key, definition, ex.Message), ex.Message);
-                continue;
-            }
-
-            Record(generation, token, key, () => ledger.MarkProvisioned(key, definition), null);
+        await Task.WhenAll(hostWork).ConfigureAwait(false);
+        if (token.IsCancellationRequested)
+        {
+            return;
         }
 
         // Hosts that left the config take their entries with them.
@@ -413,6 +424,197 @@ internal sealed class RemoteProvisioningCoordinator : IDisposable
         PruneFailures(config);
         ArmRetry(generation, config);
     }
+
+    private async Task ProvisionHostAsync(
+        HostConfig host, ProvisioningScope scope, IRcloneRemoteProvisioner remoteProvisioner, int generation, CancellationToken token)
+    {
+        var key = host.Key;
+        var definition = RemoteDefinition.Of(host);
+        if (scope == ProvisioningScope.WhatIsMissing && ledger.IsProvisioned(key, definition))
+        {
+            return;
+        }
+
+        CallRecord record;
+        string? waitingOut = null;
+        lock (sync)
+        {
+            if (token.IsCancellationRequested || generation != rcdGeneration)
+            {
+                return;
+            }
+
+            var now = time.GetUtcNow();
+            if (unknownOutcomeUntil.TryGetValue(key, out var until) && now < until)
+            {
+                // An earlier request for this remote may still be applied by rcd. A call now would be read back
+                // before it lands and confirm a remote that is about to change, so none is made until it cannot.
+                waitingOut = $"an earlier request to rclone for this remote did not finish and may still be applied; " +
+                    $"checking again in about {Math.Max(1, (int)Math.Ceiling((until - now).TotalSeconds))} s";
+            }
+            else if (scope == ProvisioningScope.WhatIsMissing && calls.TryGetValue(key, out var open) && open.Any(c => c.Generation == generation))
+            {
+                // Its settling asks for another pass; a second call now would only stack on the first.
+                return;
+            }
+
+            if (waitingOut is null)
+            {
+                // The call may rewrite the remote. From here until it returns, nothing is known about it; if it
+                // is abandoned, the host stays refused. A host already known to match this definition is left
+                // alone: re-asserting what is already there cannot make it wrong. (Not Record: a failure already
+                // shown stays shown until a call succeeds.)
+                if (!ledger.IsProvisioned(key, definition))
+                {
+                    ledger.MarkUnknown(key);
+                }
+
+                record = new CallRecord(++callSequence, generation, now);
+                if (!calls.TryGetValue(key, out var list))
+                {
+                    calls[key] = list = [];
+                }
+
+                list.Add(record);
+            }
+            else
+            {
+                record = null!;
+            }
+        }
+
+        if (waitingOut is not null)
+        {
+            if (!Failures.ContainsKey(key))
+            {
+                Record(generation, token, key, () => ledger.MarkFailed(key, definition, waitingOut), waitingOut);
+            }
+
+            return;
+        }
+
+        // Sent here, on this thread: nothing between the decision and the call waits.
+        record.Task = RunCallAsync(record, key, host, remoteProvisioner);
+
+        CallResult result;
+        try
+        {
+            result = await record.Task.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // Superseded or shutting down. Only our wait ends: rcd may still apply the call, so it stays on the
+            // books until it returns, and its return asks for another pass (RunCallAsync).
+            lock (sync)
+            {
+                if (!record.Settled)
+                {
+                    record.Abandoned = true;
+                }
+            }
+
+            logger.LogDebug("Stopped waiting for the rclone remote of {HostKey}; the call may still be applied", key);
+            return;
+        }
+
+        if (result.Failure is null)
+        {
+            bool confirm;
+            lock (sync)
+            {
+                // Known to match only if no earlier call for this host could still land after the read-back this
+                // one did, and no call with an unknown outcome could.
+                confirm = !token.IsCancellationRequested
+                    && generation == rcdGeneration
+                    && !(calls.TryGetValue(key, out var earlier)
+                        && earlier.Any(c => c.Generation == generation && c.Sequence < record.Sequence))
+                    && !(unknownOutcomeUntil.TryGetValue(key, out var window) && record.StartedAt < window);
+            }
+
+            if (confirm)
+            {
+                Record(generation, token, key, () => ledger.MarkProvisioned(key, definition), null);
+            }
+            else
+            {
+                logger.LogInformation(
+                    "The rclone remote of {HostKey} is not confirmed yet: an earlier request for it has not finished; it is checked again when it does",
+                    key);
+            }
+
+            return;
+        }
+
+        if (!IsCurrent(generation) || !rcloneHealthy())
+        {
+            // rcd was replaced, or is not up, while this round ran: the call went to a process that is gone, and
+            // says nothing about the host. The round for the rcd that is up follows.
+            logger.LogDebug(result.Failure, "Provisioning the rclone remote for {HostKey} failed against an rcd that has since been replaced", key);
+            return;
+        }
+
+        logger.LogError(
+            result.Failure,
+            "Failed to provision the rclone remote for host {HostKey}; Bosun will not mount it until the remote " +
+            "is set up, and keeps retrying. Every other host is unaffected",
+            key);
+        Record(generation, token, key, () => ledger.MarkFailed(key, definition, result.Failure.Message), result.Failure.Message);
+    }
+
+    /// <summary>Makes one call and keeps the books on it. Runs on rcd's own timing, not the pass's: nothing here
+    /// is cancelled by a newer request, only by shutdown.</summary>
+    private async Task<CallResult> RunCallAsync(CallRecord record, string key, HostConfig host, IRcloneRemoteProvisioner remoteProvisioner)
+    {
+        CallResult result;
+        try
+        {
+            await remoteProvisioner.EnsureRemoteAsync(host, disposed.Token).ConfigureAwait(false);
+            result = new CallResult(null, false);
+        }
+        catch (Exception ex)
+        {
+            result = new CallResult(ex, IsOutcomeUnknown(ex));
+        }
+
+        bool askAgain;
+        lock (sync)
+        {
+            record.Settled = true;
+            if (calls.TryGetValue(key, out var list))
+            {
+                list.Remove(record);
+                if (list.Count == 0)
+                {
+                    calls.Remove(key);
+                }
+            }
+
+            var current = record.Generation == rcdGeneration && !stopped;
+            // While rcd is reported down the call went to a process that is gone or going (and a replacement starts
+            // with no request pending), so there is nothing that could still land.
+            if (result.OutcomeUnknown && current && rcloneHealthy())
+            {
+                unknownOutcomeUntil[key] = time.GetUtcNow() + UnknownOutcomeWindow;
+            }
+
+            askAgain = current && record.Abandoned;
+        }
+
+        if (askAgain)
+        {
+            // Nobody was waiting for this one, and the pass that replaced it could not confirm the host while it
+            // was out. Read the remote back now that it cannot change under us (and rewrite it if it did).
+            _ = RequestCore(ProvisioningScope.WhatIsMissing, resetLadder: false);
+        }
+
+        return result;
+    }
+
+    /// <summary>True when rcd may have applied the call, or may yet. A timeout, a connection that broke after the
+    /// request went out, or a cancelled call say nothing about rcd. An error rcd itself answered with says it did
+    /// not apply it.</summary>
+    private static bool IsOutcomeUnknown(Exception ex) =>
+        ex is RcloneRcTimeoutException or OperationCanceledException or TimeoutException or HttpRequestException or System.IO.IOException;
 
     private bool IsCurrent(int generation)
     {
@@ -436,7 +638,16 @@ internal sealed class RemoteProvisioningCoordinator : IDisposable
                 return;
             }
 
-            ledgerWrite();
+            try
+            {
+                ledgerWrite();
+            }
+            catch (Exception ex)
+            {
+                // A subscriber of the ledger's event threw. The record of what happened must still be kept.
+                logger.LogError(ex, "A handler of the rclone remote ledger threw");
+            }
+
             var had = failures.TryGetValue(key, out var before);
             if (failure is null && had)
             {
@@ -450,10 +661,7 @@ internal sealed class RemoteProvisioningCoordinator : IDisposable
             }
         }
 
-        if (changed is not null)
-        {
-            failuresChanged(changed);
-        }
+        NotifyFailures(changed);
     }
 
     private void PruneFailures(BosunConfig config)
@@ -473,9 +681,24 @@ internal sealed class RemoteProvisioningCoordinator : IDisposable
             }
         }
 
-        if (changed is not null)
+        NotifyFailures(changed);
+    }
+
+    /// <summary>A subscriber that throws must not end a pass, skip the retry it would arm, or leave the loop marked as running.</summary>
+    private void NotifyFailures(IReadOnlyDictionary<string, string>? changed)
+    {
+        if (changed is null)
+        {
+            return;
+        }
+
+        try
         {
             failuresChanged(changed);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "A handler of the rclone provisioning failures threw");
         }
     }
 
@@ -490,15 +713,49 @@ internal sealed class RemoteProvisioningCoordinator : IDisposable
                 return;
             }
 
-            var unconfirmed = config.Hosts.Values.Any(h => !ledger.IsProvisioned(h.Key, RemoteDefinition.Of(h)));
-            if (!unconfirmed)
+            var now = time.GetUtcNow();
+            var anyFree = false;
+            TimeSpan? soonestWindowEnd = null;
+            foreach (var host in config.Hosts.Values)
+            {
+                if (ledger.IsProvisioned(host.Key, RemoteDefinition.Of(host)))
+                {
+                    continue;
+                }
+
+                if (unknownOutcomeUntil.TryGetValue(host.Key, out var until) && until > now)
+                {
+                    var left = until - now;
+                    soonestWindowEnd = soonestWindowEnd is { } soonest && soonest < left ? soonest : left;
+                }
+                else
+                {
+                    anyFree = true;
+                }
+            }
+
+            if (!anyFree && soonestWindowEnd is null)
             {
                 retryBackoff = BackoffState.Initial;
                 return;
             }
 
-            retryBackoff = retryBackoff.RecordFailure();
-            var delay = TimeSpan.FromSeconds(Math.Max(retryBackoff.NextDelaySeconds(store.Current.Global.BackoffSeconds), 1));
+            TimeSpan delay;
+            if (anyFree)
+            {
+                retryBackoff = retryBackoff.RecordFailure();
+                delay = TimeSpan.FromSeconds(Math.Max(retryBackoff.NextDelaySeconds(store.Current.Global.BackoffSeconds), 1));
+                if (soonestWindowEnd is { } end && end < delay)
+                {
+                    delay = end;
+                }
+            }
+            else
+            {
+                // Only hosts waiting out a call that may still land: the ladder is for failures, not for this.
+                delay = soonestWindowEnd!.Value;
+            }
+
             DisposeRetryTimer();
             retryTimer = time.CreateTimer(OnRetryTimer, null, delay, Timeout.InfiniteTimeSpan);
             logger.LogInformation(

@@ -47,6 +47,27 @@ public sealed class RemoteGateTests
     }
 
     [Fact]
+    public async Task An_unconfirmed_remote_while_rcd_is_down_means_no_deep_probe_no_mount_and_no_repeat()
+    {
+        // After an rcd restart the ledger is cleared (rclone.conf may hold an address Bosun has since replaced),
+        // and rclone's own status can lag a process that already answers, so nothing here depends on it: with the
+        // remote unconfirmed there is not even a deep probe, and the host rests in Ready. (An earlier version
+        // skipped the check before the probe while rcd was reported down; the check after the probe then
+        // refused, the drain re-enabled the host, and it went round again with nothing to stop it.)
+        var host = HostFixtures.Persistent("nas");
+        var ledger = new RemoteLedger();
+        ledger.Clear();
+        var harness = Harness(ledger, host);
+
+        await harness.StartAsync();
+        await harness.AdvanceAsync(TimeSpan.FromMinutes(30));
+
+        Assert.Empty(harness.Probe.PreMountProbeCalls);
+        Assert.Empty(harness.Rclone.MountCalls);
+        Assert.Equal(MountState.Ready, harness.Snapshot("nas").State);
+    }
+
+    [Fact]
     public async Task The_host_is_mounted_when_its_remote_is_confirmed_and_the_others_were_never_held_back()
     {
         var nas = HostFixtures.Persistent("nas");
@@ -108,10 +129,12 @@ public sealed class RemoteGateTests
         harness.Probe.OnPreMountProbe = _ => ledger.MarkUnknown("nas");
         await harness.StartAsync();
 
+        // Exactly one probe, however long it is left: the abandoned attempt does not go round again by itself,
+        // because the check before the probe reads the same ledger and now refuses.
+        await harness.AdvanceAsync(TimeSpan.FromMinutes(30));
         Assert.Single(harness.Probe.PreMountProbeCalls);
         Assert.Empty(harness.Rclone.MountCalls);
-        Assert.NotEqual(MountState.Mounted, harness.Snapshot("nas").State);
-        Assert.NotEqual(MountState.Mounting, harness.Snapshot("nas").State);
+        Assert.Equal(MountState.Ready, harness.Snapshot("nas").State);
 
         // Not a mount failure: nothing counted against the host, and it mounts when the remote is confirmed.
         harness.Probe.OnPreMountProbe = null;
@@ -123,6 +146,7 @@ public sealed class RemoteGateTests
 
         Assert.Equal(MountState.Mounted, harness.Snapshot("nas").State);
         Assert.Single(harness.Rclone.MountCalls);
+        Assert.Equal(2, harness.Probe.PreMountProbeCalls.Count);
     }
 
     [Fact]
@@ -223,7 +247,7 @@ public sealed class RemoteGateTests
 
         await h.SuspendAsync();
 
-        // The machine slept; rcd came back with no remotes, and the remote has not been rebuilt at resume.
+        // The machine slept; rcd came back, and what its remotes hold has not been confirmed again at resume.
         ledger.Clear();
         await h.ResumeAsync();
 

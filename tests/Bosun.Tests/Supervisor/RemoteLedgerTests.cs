@@ -85,18 +85,15 @@ public sealed class RemoteLedgerTests
     }
 
     [Fact]
-    public void While_rcd_is_down_the_supervisors_question_has_no_answer_but_the_provisioners_still_does()
+    public void A_cleared_ledger_refuses_every_host_with_a_reason_whatever_rcd_reports()
     {
-        var up = true;
-        var ledger = new RemoteLedger(() => up);
+        // Nothing here asks about rcd: its reported status can lag a process that already answers, and its
+        // remotes come from rclone.conf on disk, which may still hold an address Bosun has replaced.
+        var ledger = new RemoteLedger();
         ledger.MarkProvisioned("nas", Nas);
         ledger.Clear();
 
-        up = false;
-        Assert.Null(ledger.RefusalFor("nas", Nas));
+        Assert.False(string.IsNullOrWhiteSpace(ledger.RefusalFor("nas", Nas)));
         Assert.False(ledger.IsProvisioned("nas", Nas));
-
-        up = true;
-        Assert.NotNull(ledger.RefusalFor("nas", Nas));
     }
 }

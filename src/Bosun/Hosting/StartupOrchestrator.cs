@@ -744,7 +744,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
                 // An event counted since the initial status was read is not reflected in the
                 // initial provisioning, so the gate stays closed until the reconcile loop (kicked
                 // below) has provisioned again and opened it. Opening it on the stale reading could
-                // let a host mount against remotes a restarted rcd no longer has.
+                // let a host mount against remotes a restarted rcd may not have, or has with an address Bosun has since replaced.
                 var accounted = rcloneEpoch == rcloneReconciledEpoch;
                 var availability = accounted
                     ? ComputeMountingAvailability(winFspInstalled, rcloneHealthy, rcloneFaultMessage)
@@ -928,7 +928,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
     /// </summary>
     private void CreateProvisioning()
     {
-        var ledger = new RemoteLedger(() => rcloneProcessService?.Status == RcloneProcessStatus.Healthy);
+        var ledger = new RemoteLedger();
         var coordinator = new RemoteProvisioningCoordinator(
             configStore!,
             () => services.GetRequiredService<IRcloneRemoteProvisioner>(),
@@ -991,7 +991,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
     {
         health?.ObserveRclone(e.Status, e.FaultKind, e.Detail);
 
-        // bs-dh6n: an rcd that is not healthy has no remotes (a restarted one starts empty), so nothing is
+        // bs-dh6n: an rcd that is not healthy is going away or has just come back, so nothing is
         // known about any host's, whatever the startup sequence is doing, and a pass in flight is talking to
         // a process that is going away. Done first and synchronously, on rclone's own thread, so the
         // ledger is closed before the gate-close below is even queued.

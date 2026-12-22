@@ -19,11 +19,26 @@ public sealed class RemoteProvisioningCoordinatorTests
         public Rig(params HostConfig[] hosts)
         {
             Store = new MutableStore(HostFixtures.Build(HostFixtures.Global(), hosts));
-            Ledger = new RemoteLedger(() => Healthy);
+            Ledger = new RemoteLedger();
             Provisioner = new ScriptedProvisioner();
             Coordinator = new RemoteProvisioningCoordinator(
-                Store, () => Provisioner, Ledger, () => Healthy, f => FailureReports.Add(f), Time, NullLogger.Instance);
+                Store,
+                () => Provisioner,
+                Ledger,
+                () => Healthy,
+                f =>
+                {
+                    FailureReports.Add(f);
+                    if (ThrowOnReport)
+                    {
+                        throw new InvalidOperationException("a subscriber threw");
+                    }
+                },
+                Time,
+                NullLogger.Instance);
         }
+
+        public bool ThrowOnReport { get; set; }
 
         public bool Healthy { get; set; } = true;
 
@@ -61,18 +76,25 @@ public sealed class RemoteProvisioningCoordinatorTests
     private sealed class ScriptedProvisioner : IRcloneRemoteProvisioner
     {
         private readonly object gate = new();
-        private readonly Dictionary<string, string> failing = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Exception> failing = new(StringComparer.Ordinal);
         private readonly Dictionary<string, TaskCompletionSource> holds = new(StringComparer.Ordinal);
+        private readonly List<(int Count, TaskCompletionSource Waiter)> callWaiters = [];
         private readonly HashSet<string> armed = new(StringComparer.Ordinal);
         private readonly Dictionary<string, TaskCompletionSource> entered = new(StringComparer.Ordinal);
 
         public List<(string Key, string Hostname)> Calls { get; } = [];
 
-        public void Fail(string key, string reason)
+        /// <summary>Where each remote points in the "rcd" these calls reach: written when a call RETURNS, which is
+        /// when a held call lands, so a call that was abandoned by the coordinator still lands when it is let go.</summary>
+        public Dictionary<string, string> Remote { get; } = new(StringComparer.Ordinal);
+
+        public void Fail(string key, string reason) => FailWith(key, new InvalidOperationException(reason));
+
+        public void FailWith(string key, Exception exception)
         {
             lock (gate)
             {
-                failing[key] = reason;
+                failing[key] = exception;
             }
         }
 
@@ -89,7 +111,7 @@ public sealed class RemoteProvisioningCoordinatorTests
         {
             lock (gate)
             {
-                holds[key] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                holds[key] = new TaskCompletionSource();
                 armed.Add(key);
                 entered[key] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 return entered[key].Task;
@@ -104,6 +126,22 @@ public sealed class RemoteProvisioningCoordinatorTests
             }
         }
 
+        /// <summary>Completes when at least <paramref name="count"/> calls have been made in all.</summary>
+        public Task WhenCalls(int count)
+        {
+            lock (gate)
+            {
+                if (Calls.Count >= count)
+                {
+                    return Task.CompletedTask;
+                }
+
+                var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                callWaiters.Add((count, waiter));
+                return waiter.Task;
+            }
+        }
+
         public int CallsFor(string key)
         {
             lock (gate)
@@ -115,10 +153,16 @@ public sealed class RemoteProvisioningCoordinatorTests
         public async Task EnsureRemoteAsync(HostConfig host, CancellationToken cancellationToken)
         {
             TaskCompletionSource? hold = null;
-            string? failure;
+            Exception? failure;
             lock (gate)
             {
                 Calls.Add((host.Key, host.Hostname));
+                foreach (var waiter in callWaiters.Where(w => Calls.Count >= w.Count).ToList())
+                {
+                    waiter.Waiter.TrySetResult();
+                    callWaiters.Remove(waiter);
+                }
+
                 if (armed.Remove(host.Key))
                 {
                     hold = holds[host.Key];
@@ -130,12 +174,18 @@ public sealed class RemoteProvisioningCoordinatorTests
 
             if (hold is not null)
             {
-                await hold.Task.WaitAsync(cancellationToken);
+                // The way an rc call behaves: our giving up does not stop rcd, so only shutdown ends the wait.
+                await hold.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
 
             if (failure is not null)
             {
-                throw new InvalidOperationException(failure);
+                throw failure;
+            }
+
+            lock (gate)
+            {
+                Remote[host.Key] = host.Hostname;
             }
         }
 
@@ -272,7 +322,7 @@ public sealed class RemoteProvisioningCoordinatorTests
     }
 
     [Fact]
-    public async Task An_edit_that_arrives_while_a_call_is_in_flight_wins_whatever_order_they_finish_in()
+    public async Task A_write_that_lands_after_a_newer_one_was_sent_is_repaired_before_the_host_is_confirmed()
     {
         var old = HostFixtures.Persistent("nas") with { Hostname = "nas.a.example.com" };
         using var rig = new Rig(old);
@@ -285,15 +335,168 @@ public sealed class RemoteProvisioningCoordinatorTests
         await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
         await first;
 
-        // The old call was abandoned and never recorded; the newest definition is what the ledger confirms.
+        // The newer write was sent while the older was in flight (nothing waits for the older). rcd has not
+        // heard the end of the older one, which can still land after the newer: not known to match yet.
         Assert.Equal(["nas.a.example.com", "nas.b.example.com"], rig.Provisioner.Calls.Select(c => c.Hostname));
+        Assert.Equal("nas.b.example.com", rig.Provisioner.Remote["nas"]);
+        Assert.False(rig.Confirmed(edited));
+        Assert.NotNull(rig.Ledger.RefusalFor("nas", RemoteDefinition.Of(edited)));
+
+        // The older one lands, as an rc call can after its caller stopped waiting, and puts the old address back.
+        var repair = rig.Provisioner.WhenCalls(3);
+        rig.Provisioner.Release("nas");
+        await repair;
+        await rig.Coordinator.WhenIdleAsync();
+
+        // Now that nothing can land, the remote is read back and rewritten, and only then confirmed.
+        Assert.Equal(["nas.a.example.com", "nas.b.example.com", "nas.b.example.com"], rig.Provisioner.Calls.Select(c => c.Hostname));
+        Assert.Equal("nas.b.example.com", rig.Provisioner.Remote["nas"]);
         Assert.True(rig.Confirmed(edited));
         Assert.False(rig.Confirmed(old));
+    }
 
-        // Letting the abandoned call go changes nothing.
+    [Fact]
+    public async Task A_superseded_call_that_then_fails_is_not_recorded_as_a_failure_and_the_host_is_confirmed_afterwards()
+    {
+        var old = HostFixtures.Persistent("nas") with { Hostname = "nas.a.example.com" };
+        using var rig = new Rig(old);
+        rig.Provisioner.Fail("nas", "connection reset");
+        var began = rig.Provisioner.Hold("nas");
+        var first = rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        await began;
+
+        rig.Provisioner.Mend("nas");
+        var edited = old with { Hostname = "nas.b.example.com" };
+        rig.Store.Set(HostFixtures.Build(HostFixtures.Global(), edited));
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        await first;
+        var repair = rig.Provisioner.WhenCalls(3);
         rig.Provisioner.Release("nas");
+        await repair;
         await rig.Coordinator.WhenIdleAsync();
+
+        Assert.Empty(rig.Coordinator.Failures);
+        Assert.DoesNotContain(rig.FailureReports, r => r.Count > 0);
         Assert.True(rig.Confirmed(edited));
+    }
+
+    [Fact]
+    public async Task One_slow_host_does_not_hold_up_the_others()
+    {
+        var nas = HostFixtures.Persistent("nas");
+        var media = HostFixtures.Persistent("media", drive: "Q:");
+        var archive = HostFixtures.Persistent("archive", drive: "R:");
+        using var rig = new Rig(nas, media, archive);
+        var began = rig.Provisioner.Hold("nas");
+
+        var asking = rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        await began;
+
+        // The hosts after the slow one are written and confirmed while it is still out.
+        Assert.False(rig.Confirmed(nas));
+        Assert.True(rig.Confirmed(media));
+        Assert.True(rig.Confirmed(archive));
+
+        rig.Provisioner.Release("nas");
+        await asking;
+        Assert.True(rig.Confirmed(nas));
+    }
+
+    [Fact]
+    public async Task A_write_that_timed_out_keeps_the_host_refused_until_it_can_no_longer_land_even_if_a_retry_would_succeed()
+    {
+        var nas = HostFixtures.Persistent("nas");
+        using var rig = new Rig(nas);
+        rig.Provisioner.FailWith("nas", new RcloneRcTimeoutException("config/create", TimeSpan.FromSeconds(10)));
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        Assert.NotNull(rig.Ledger.RefusalFor("nas", RemoteDefinition.Of(nas)));
+
+        // rcd may still apply the request that timed out. A retry now would read the remote back, find it right,
+        // confirm it, and be overtaken. So there is no retry until the window has passed.
+        rig.Provisioner.Mend("nas");
+        rig.Time.Advance(TimeSpan.FromSeconds(5));
+        rig.Time.Advance(TimeSpan.FromSeconds(24));
+        await rig.Coordinator.WhenIdleAsync();
+        Assert.Equal(1, rig.Provisioner.CallsFor("nas"));
+        Assert.False(rig.Confirmed(nas));
+
+        rig.Time.Advance(TimeSpan.FromSeconds(1));
+        await rig.Coordinator.WhenIdleAsync();
+
+        Assert.Equal(2, rig.Provisioner.CallsFor("nas"));
+        Assert.True(rig.Confirmed(nas));
+        Assert.Empty(rig.Coordinator.Failures);
+    }
+
+    [Fact]
+    public async Task A_request_during_the_window_makes_no_call_and_says_why()
+    {
+        var nas = HostFixtures.Persistent("nas");
+        using var rig = new Rig(nas);
+        rig.Provisioner.FailWith("nas", new RcloneRcTimeoutException("config/create", TimeSpan.FromSeconds(10)));
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        rig.Provisioner.Mend("nas");
+
+        // An edit or a resume does not shorten it.
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+
+        Assert.Equal(1, rig.Provisioner.CallsFor("nas"));
+        Assert.NotNull(rig.Ledger.RefusalFor("nas", RemoteDefinition.Of(nas)));
+        Assert.Contains("timed out", Assert.Single(rig.Coordinator.Failures).Value, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task A_rejection_rcd_itself_answered_with_does_not_open_a_window()
+    {
+        var nas = HostFixtures.Persistent("nas");
+        using var rig = new Rig(nas);
+        rig.Provisioner.FailWith("nas", new RcloneRcException("config/create", 500, "bad parameters"));
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+
+        rig.Provisioner.Mend("nas");
+        rig.Time.Advance(TimeSpan.FromSeconds(5));
+        await rig.Coordinator.WhenIdleAsync();
+
+        Assert.True(rig.Confirmed(nas));
+    }
+
+    [Fact]
+    public async Task A_replaced_rcd_ends_the_window_because_its_pending_requests_died_with_it()
+    {
+        var nas = HostFixtures.Persistent("nas");
+        using var rig = new Rig(nas);
+        rig.Provisioner.FailWith("nas", new RcloneRcTimeoutException("config/create", TimeSpan.FromSeconds(10)));
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+
+        rig.Healthy = false;
+        rig.Coordinator.Invalidate();
+        rig.Healthy = true;
+        rig.Provisioner.Mend("nas");
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+
+        Assert.True(rig.Confirmed(nas));
+    }
+
+    [Fact]
+    public async Task A_subscriber_that_throws_does_not_end_the_pass_or_skip_the_retry()
+    {
+        var nas = HostFixtures.Persistent("nas");
+        using var rig = new Rig(nas);
+        rig.ThrowOnReport = true;
+        rig.Provisioner.Fail("nas", "unreachable");
+
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+
+        // The failure is recorded and the retry is armed although the report threw.
+        Assert.Equal("unreachable", Assert.Single(rig.Coordinator.Failures).Value);
+        rig.Provisioner.Mend("nas");
+        rig.Time.Advance(TimeSpan.FromSeconds(5));
+        await rig.Coordinator.WhenIdleAsync();
+        Assert.True(rig.Confirmed(nas));
+
+        // And the loop is not left marked as running.
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        Assert.Equal(3, rig.Provisioner.CallsFor("nas"));
     }
 
     [Fact]
@@ -317,27 +520,6 @@ public sealed class RemoteProvisioningCoordinatorTests
 
         rig.Provisioner.Release("nas");
         await asking;
-    }
-
-    [Fact]
-    public async Task A_call_that_fails_because_it_was_superseded_is_not_recorded_as_a_failure()
-    {
-        var old = HostFixtures.Persistent("nas") with { Hostname = "nas.a.example.com" };
-        using var rig = new Rig(old);
-        rig.Provisioner.Fail("nas", "connection reset");
-        var began = rig.Provisioner.Hold("nas");
-        var first = rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
-        await began;
-
-        rig.Provisioner.Mend("nas");
-        var edited = old with { Hostname = "nas.b.example.com" };
-        rig.Store.Set(HostFixtures.Build(HostFixtures.Global(), edited));
-        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
-        await first;
-
-        Assert.Empty(rig.Coordinator.Failures);
-        Assert.True(rig.Confirmed(edited));
-        Assert.DoesNotContain(rig.FailureReports, r => r.Count > 0);
     }
 
     [Fact]

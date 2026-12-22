@@ -170,6 +170,7 @@ public sealed class FragmentRewriteCoordinator : IDisposable
 
     private async Task RunAsync()
     {
+        var again = false;
         try
         {
             while (true)
@@ -210,17 +211,33 @@ public sealed class FragmentRewriteCoordinator : IDisposable
                 OnAttempted(failure);
             }
         }
+        catch (Exception ex)
+        {
+            // The writer is caught above, so this is what is left (a subscriber of Attempted, for one): logged,
+            // and the finally below still ends the loop properly.
+            _logger.LogError(ex, "The Windows Terminal fragment write loop failed");
+        }
         finally
         {
-            // Whatever ended the loop, nobody may wait on it for ever.
+            // Whatever ended the loop, nobody may wait on it for ever and the loop is never left marked as
+            // running: a request that arrived while it was ending (or after something threw) starts the next one.
             lock (_sync)
             {
-                if (_running && !_dirty)
+                _running = false;
+                again = _dirty && !_disposed;
+                if (again)
                 {
-                    _running = false;
+                    _running = true;
                 }
+                else
+                {
+                    _idle.TrySetResult();
+                }
+            }
 
-                _idle.TrySetResult();
+            if (again)
+            {
+                _ = RunAsync();
             }
         }
     }
@@ -256,7 +273,15 @@ public sealed class FragmentRewriteCoordinator : IDisposable
 
         if (raise)
         {
-            FaultChanged?.Invoke(message);
+            try
+            {
+                FaultChanged?.Invoke(message);
+            }
+            catch (Exception ex)
+            {
+                // A subscriber's fault is not the writer's: the loop goes on, and so does every later write.
+                _logger.LogError(ex, "A handler of the Windows Terminal fragment fault threw");
+            }
         }
     }
 

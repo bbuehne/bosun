@@ -610,8 +610,24 @@ two config changes can still be applied out of order, which the next amendment (
    rclone recovery, a config change, a resume and its own retry timer all ask it. One pass runs at a time and reads the
    store's current config when it begins. A request for *everything* cancels a pass in flight and the next pass starts from
    the newest config; a request for *what is missing* (resume, retry) runs only for hosts not known to match. Abandoning an
-   HTTP call does not stop rcd applying it, so a late write is possible; the next pass reads the remote back before writing
-   (`EnsureRemoteAsync` writes only on a difference) and repairs it.
+   HTTP call does not stop rcd applying it, so a later pass stops waiting for the call but not the call, and a host is
+   confirmed only when its own call returned and no call sent before it is still out. When such a call returns it asks for
+   another pass, which reads the remote back (`EnsureRemoteAsync` writes only on a difference) and rewrites it if the late
+   write changed it; only that pass confirms. A call whose outcome is unknown (an `RcloneRcTimeoutException`, a broken
+   connection, a cancellation) can still be applied after it returned, so that host is neither called nor confirmed for 30
+   seconds (three times the client's 10 s `config/create` timeout), and the retry is armed for the end of that window. Hosts
+   are called concurrently, in config order, so a slow host holds up neither the calls nor the confirmation of the others.
+   Concurrent `config/create` calls for DIFFERENT remotes cannot lose each other's writes, from rclone's source
+   (`fs/config/config.go`, `fs/config/configfile/configfile.go`, read on master, not on the installed version): a create
+   deletes the section and sets keys through `Storage.SetValue`/`DeleteSection`, each of which takes the storage mutex, then calls
+   `SaveConfig`; `Storage.Save` takes the same mutex, serialises the whole in-memory data and writes a temporary file in
+   the config directory that is renamed into place. A create is not atomic as a whole (another create's `Save` can write
+   its section half-built), but each create ends with its own `Save` after its own last change, and the later of two final
+   saves follows both, so the file ends holding both. Calls for the SAME remote are the late-write case above, which the
+   read-back handles. Not proved: that the installed rclone matches master here.
+   What cannot be proved: a request rcd holds for longer than the window, or never answers. The host then stays refused
+   (nothing is confirmed while its own call is out), and is released by the retry after the window or by an rcd restart, which
+   ends every request the old process held.
 2. **A ledger the supervisor reads.** What the coordinator learns goes into a `RemoteLedger`: per host, the definition (the
    four fields `IsMountAffectingChange` compares) the remote was last confirmed to hold, or the reason it could not be set up.
    `MountSupervisor` refuses a host unless the ledger confirms the definition *the supervisor holds for that host*. The check is
@@ -627,9 +643,14 @@ two config changes can still be applied out of order, which the next amendment (
    is decided. The ledger is read fresh at every gate.
 4. **Fail closed.** A host with no entry is refused. Before any call that may rewrite a host's remote the host is marked
    unknown, so a call that is abandoned or lost leaves the host refused. A pass that was cancelled, or that began under an
-   rcd that has since been declared gone, records nothing. When rcd is not healthy the ledger is cleared at once (a restarted
-   rcd has no remotes) and, while it is down, stops answering for the supervisor: the remotes are gone with the process, a
-   process that is not there mounts nothing, and refusing is the mounting-availability gate's job (whose lag is gap 1 above).
+   rcd that has since been declared gone, records nothing. When rcd is not healthy the ledger is cleared at once: rcd runs
+   with `--config <rclone.conf>`, so a restarted rcd reads the remotes Bosun last wrote from disk, which may be an address Bosun
+   has since replaced, and nothing recorded about the old process says otherwise. The answer never depends on rclone's reported
+   status, which can lag a process that already answers. There is no exception: the check before the deep probe and the check
+   right before `mount/mount` both refuse a host whose remote is not confirmed, whatever rclone reports. (A version that skipped
+   the first while rcd was reported down was tried and withdrawn: the second then refused, the abandoned attempt re-enabled the
+   persistent host, and it began again with nothing to wait for, inside one supervisor command, so a flood of deep probes.
+   The check before the probe is what makes an abandoned attempt rest: it reads the same ledger and refuses.)
 5. **Retry.** A pass that leaves a host unconfirmed arms a timer on the injected clock, paced by `global.backoff_seconds`.
    Any other request restarts the ladder and runs at once. A success opens the host's gate and the supervisor mounts it
    without user action: the ledger's `Changed` event queues one sweep on the channel, and every config change ends with the same
@@ -657,8 +678,12 @@ the two, not an unbounded one. Closing it fully would need the supervisor to hol
 
 *An abandoned HTTP call can still be applied by rcd.* See decision 1.
 
-*The deep probe is attempted against a dead rcd in the start's window.* Unchanged from gap 1: the ledger is silent while rcd
-is down, so a host the start reaches then is refused only by the availability gate, which takes effect after the start.
+*Gap 1 narrows but remains.* The mounting-availability gate is a supervisor command and can still be queued behind a long start.
+The start can therefore reach a host while rcd is down, and the ledger (cleared when rcd was reported unhealthy) refuses it
+before any deep probe, so such a host is not probed at all and rests in Ready until the ledger confirms it.
+
+*A request rcd holds longer than the window, or never answers.* See decision 1. Bosun cannot tell it from one that was never
+received; it chooses the refusing side.
 
 *A mounted host may keep running with a stale remote after an rcd restart until the supervisor reconciles.* Unchanged; the
 orchestrator's rclone reconcile (ADR-020) handles it.

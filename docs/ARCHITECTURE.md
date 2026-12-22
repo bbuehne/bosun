@@ -174,8 +174,12 @@ Owns the state machine in §4. The only component permitted to call
 `RemoteProvisioningCoordinator` (in `StartupOrchestrator`'s wiring) is the only caller of
 `IRcloneRemoteProvisioner`. Startup, an rclone recovery, a config change, a resume and its own
 retry timer all go through it: one pass at a time, always from the store's current config, a
-request for everything cancels a pass in flight, a request for what is missing (resume, retry)
-only touches hosts not known to match. What it learns goes into the `RemoteLedger` that
+request for everything stops a pass in flight waiting (the call itself is not cancelled: rcd may
+still apply it), a request for what is missing (resume, retry) only touches hosts not known to
+match. A host is confirmed only when no earlier write for its remote could still land: an
+abandoned call that returns triggers a read-back pass, and a call whose outcome is unknown
+(a timeout, a broken connection) keeps the host unconfirmed for 30 seconds after it returned.
+Hosts are called concurrently, so a slow one holds up no other. What it learns goes into the `RemoteLedger` that
 `MountSupervisor` reads (§4 rule 1a). Failures are retried on `global.backoff_seconds`, on the
 injected clock; any other request restarts that ladder. It never holds the supervisor's
 channel.
@@ -459,8 +463,11 @@ right before building any UI.
    action, and a remount record is kept while the remote is the obstacle. A host that is
    already mounted and whose definition has not changed is not drained because
    re-provisioning failed; one whose connection details changed is drained, then mounted
-   again once the new definition is confirmed. While rcd is down the ledger says nothing:
-   `MountingAvailability` refuses then.
+   again once the new definition is confirmed. Both checks, the one before the deep probe and the one right before `mount/mount`,
+   refuse an unconfirmed host whatever rclone reports (its status can lag a process that
+   already answers); the first is also what makes an abandoned attempt rest in `Ready` instead
+   of beginning again. A host is confirmed only when no earlier write for its remote could still land
+   (the provisioning section in §3).
 
 2. Entering `Mounting` triggers a deep probe (`operations/list` on the mount's
    own fs string, §3 `IProbe`). Deep probe failure routes to `Draining`, not to
@@ -1165,7 +1172,7 @@ on the channel, so it cannot delay a suspend.
 | `rclone rcd` dies | Detect via health check, restart it, reconcile mounts from scratch. |
 | `rclone rcd` alive (answers `core/version`, `rc/noopauth`) but its mount calls hang, with no drain under way | Detected by 3 consecutive reconciliation `mount/listmounts` timeouts (not counted while any host is draining; that is the row below's case): the Degraded `rclone.mount-calls-stuck` health issue (banner leads with Restart rclone) and one automatic rclone restart, at most one per 10 minutes shared with the stuck-drain restart, never while suspended. Mounted drives keep working meanwhile (`vfs/*` takes no lock). See §4 rule 4 and ADR-020's `bs-92d` amendment. |
 | `rclone rcd` orphaned by a dead Bosun, still holding the rc port | Prevented by the Job Object; if one survives anyway (the few ms before assignment), the next launch kills it when its command line is exactly Bosun's own and it runs as the current user. Otherwise the port holder is reported by PID and image path. The fault text names the real cause (HTTP 401, exit code, port holder), never a generic "did not respond". See ADR-020 §1-2. |
-| A host's rclone remote cannot be rewritten after an edit (or after rcd restarted) | The host is not mounted or remounted, and no deep probe is made, until the remote is confirmed for the definition the supervisor holds (§4 rule 1a). The reason is on the host's row; other hosts are unaffected. Provisioning is retried on `global.backoff_seconds` and promptly after an rclone recovery, a resume or a config change, and the host mounts when it succeeds. A host that is already mounted with an unchanged definition is left alone. |
+| A host's rclone remote cannot be rewritten after an edit (or after rcd restarted) | The host is not mounted or remounted until the remote is confirmed for the definition the supervisor holds (§4 rule 1a); no deep probe is made either, whatever rclone reports. A remote's file (`rclone.conf`) outlives rcd, so a restarted rcd is not assumed to hold the current definition. The reason is on the host's row; other hosts are unaffected. Provisioning is retried on `global.backoff_seconds` and promptly after an rclone recovery, a resume or a config change, and the host mounts when it succeeds. A host that is already mounted with an unchanged definition is left alone. |
 | WinFsp not installed | Detect at startup, show an actionable message, disable all mount features, leave terminal features working. |
 | Drive letter already in use | Refuse the mount, surface the conflict in the tray, do not silently pick another letter. rclone is what refuses (`mountpoint path already exists: P:`); the supervisor recognises that text (`DriveLetterInUseFailure`, `bs-7nc`) and the window reads "P: is already in use by something else on this PC. Free the letter or choose another drive for this host." It is an ordinary mount failure on the mount-retry ladder, so it retries and mounts once the letter is free. Bosun does not check the letter itself first: asking Windows about a disconnected `net use` letter can block. The wording is read from rclone's source, not observed. |
 | `mount/mount` succeeds but the drive is not `DriveType.Network` (rclone accepted `network_mode` and stopped honouring it; the drive is presented as a fixed disk) | Treat as a failed mount: drain and unmount, record the reason on the host, show it in the window and tray as a mount failure. Never keep a fixed-disk presentation of an SFTP mount. See §4 rule 2a (`bs-dtk`). |

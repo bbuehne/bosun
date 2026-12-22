@@ -41,8 +41,10 @@ public sealed record RemoteDefinition(string Hostname, int Port, string User, st
 /// <b>Fail closed.</b> A host with no entry is not known to match. An entry is unknown (<see cref="MarkUnknown"/>)
 /// from the moment a call that may rewrite the remote is about to be sent until it returns, so a call that
 /// is abandoned half way leaves the host refused, not trusted. The whole ledger is cleared
-/// (<see cref="Clear"/>) when rcd is not healthy: a restarted rcd has none of the remotes
-/// (docs/ARCHITECTURE.md section 6).
+/// (<see cref="Clear"/>) when rcd is not healthy: nothing recorded about a process that is going away
+/// says what the next one holds (it reads its remotes from <c>rclone.conf</c> on disk, which may still hold an
+/// address Bosun has since replaced). The answer does not depend on rcd's reported status, which can lag a
+/// process that already answers.
 /// </para>
 /// <para>
 /// <b>Opt in.</b> A <see cref="MountSupervisor"/> that was never given a ledger
@@ -56,18 +58,7 @@ public sealed record RemoteDefinition(string Hostname, int Port, string User, st
 public sealed class RemoteLedger
 {
     private readonly object gate = new();
-    private readonly Func<bool> rcdUp;
     private Dictionary<string, Entry> entries = new(StringComparer.Ordinal);
-
-    /// <param name="rcdUp">True while rcd is healthy. While it is not, the ledger has nothing to add: the
-    /// remotes went with the process, a process that is not there mounts nothing, and the mounting-availability
-    /// gate (which may still be on its way to the supervisor behind a long start, ADR-012's amendment, gap 1)
-    /// is what refuses. The refusal applies the moment rcd answers again, before it has its remotes. Defaults
-    /// to "always up", for a ledger used on its own.</param>
-    public RemoteLedger(Func<bool>? rcdUp = null)
-    {
-        this.rcdUp = rcdUp ?? (() => true);
-    }
 
     private sealed record Entry(RemoteDefinition? Definition, string? Failure);
 
@@ -80,11 +71,6 @@ public sealed class RemoteLedger
     /// otherwise a sentence saying why not, for a log line or a refused click.
     /// </summary>
     public string? RefusalFor(string hostKey, RemoteDefinition wanted)
-    {
-        return rcdUp() ? Refusal(hostKey, wanted) : null;
-    }
-
-    private string? Refusal(string hostKey, RemoteDefinition wanted)
     {
         ArgumentNullException.ThrowIfNull(wanted);
         Entry? entry;
@@ -111,9 +97,8 @@ public sealed class RemoteLedger
     }
 
     /// <summary>True when the remote of <paramref name="hostKey"/> is recorded as matching
-    /// <paramref name="wanted"/>, whether or not rcd is up right now (the provisioning path's question; the
-    /// supervisor asks <see cref="RefusalFor"/>).</summary>
-    public bool IsProvisioned(string hostKey, RemoteDefinition wanted) => Refusal(hostKey, wanted) is null;
+    /// <paramref name="wanted"/>.</summary>
+    public bool IsProvisioned(string hostKey, RemoteDefinition wanted) => RefusalFor(hostKey, wanted) is null;
 
     /// <summary>A call that may rewrite the remote is about to be sent: until <see cref="MarkProvisioned"/>
     /// or <see cref="MarkFailed"/> says otherwise, nothing is known about it.</summary>

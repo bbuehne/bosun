@@ -2405,8 +2405,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // bs-dh6n: the host's rclone remote is not known to match the definition held here. Mounting
         // would serve whatever the remote still says (a hostname changed from A to B and the rewrite
         // failed: B is probed, A is mounted), and the user would read and write the wrong machine with
-        // every state looking healthy. Refused before Mounting and before any deep probe, and again after
-        // the deep probe below. The host stays Ready, which is a guard and not a transition; the ledger
+        // every state looking healthy. Refused before Mounting and before any deep probe, whatever rclone reports
+        // (its status can lag a process that already answers), and again after the deep probe below. The host
+        // stays Ready, which is a guard and not a transition; the ledger
         // opening (OnRemoteLedgerChanged) brings a persistent host back, a click brings an on-demand one.
         if (RemoteRefusal(host) is { } remoteRefusal)
         {
