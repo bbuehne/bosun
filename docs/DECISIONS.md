@@ -828,6 +828,32 @@ the restart nudge, the snapshot).
    removing the cancellation path (the start would ignore its token); rejected because the host does pass one, and a start
    that cannot be cancelled blocks the host's own startup timeout.
 
+4. **A host waiting to retry a failed mount, and the other defects of that area (`bs-nhvs`).** Proposed, and each is a
+   behaviour change to the rule that "a failed mount is retried on the ladder" (ARCHITECTURE section 4, Backoff):
+   (a) `EnableHostAsync` does nothing unless the host is administratively enabled and is still the runtime the supervisor
+   holds under its key; a queued enable (a retry timer that had fired, the re-enable a drain queues) could otherwise run for
+   a host removed or set to mode none after it was queued, and probe and, if persistent, mount it. (b) Setting a `Disabled`
+   host to mode none disposes the retry timer it was waiting on (the `Ready`/`Unreachable` branch already did). (c) A
+   mount-affecting edit, and a network change, retry a `Disabled` enabled host at once with the mount-retry ladder reset, and
+   a resume resets the ladder as it enables the host; an edit that lands while the failed mount drains does the same when
+   the drain completes (`PendingConfig` replaced the definition). Nothing mounts without the probes that precede a mount (I1),
+   and none of these acts while the system is suspended or a suspend is pending (I8). The reason: a pause of up to 300 s
+   after the very edit or network change that may have fixed the cause is a delay the user cannot see the reason for.
+   (d) A persistent host that was refused its mount for a drive letter another host still drained, and is then moved by an
+   edit to a free letter, is mounted by that edit (it stayed `Ready` for ever: the drain's completion releases hosts by the
+   letter they are configured for now). (e) Reconciliation compares what a letter serves, not only whether it is listed:
+   ADR-017 says it catches a mount pointing at the wrong host, and adoption at startup already compares `fs`. A `Mounted`
+   host whose letter serves another `fs` is drained as `Automatic`, so it is re-probed and remounted (I1).
+   (f) `ArmDrainRetryTimer` disposes the timer it replaces. Defensive: every caller today already did, so two retry loops
+   are not reachable, and no test can show the difference.
+
+   *Reported items found to be already fixed or not defects.* "A host re-added while its removal drains is evicted when the
+   drain confirms" was fixed by `bs-dh6n` (Amendment 2 item 4: the put-back host's cause is set to `ConfigChanged` and
+   `AdministrativelyEnabled` is read from the new definition; `RemoteGateTests` pins it). "A host removed while its drain step
+   is in flight can be re-enabled after eviction" is closed by (a): removal clears `AdministrativelyEnabled` first, so the
+   queued enable stops; the identity half of the check is additional, since nothing today re-adds the key with a different
+   runtime while an enable for the old one is queued.
+
 ---
 
 ## ADR-013 — The Terminal profile contract: the config key is the identity

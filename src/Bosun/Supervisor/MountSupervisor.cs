@@ -1064,6 +1064,13 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             {
                 case MountState.Disabled:
                     host.Backoff = BackoffState.Initial;
+
+                    // bs-nhvs: a Disabled host may be waiting out a mount-retry pause. Resume is a fresh start
+                    // (as the repair is): the ladder goes back to its first rung and the armed timer is dropped,
+                    // so a host that failed to mount before the sleep is not still paced at 300 s afterwards.
+                    host.MountRetryBackoff = BackoffState.Initial;
+                    host.ProbeTimer?.Dispose();
+                    host.ProbeTimer = null;
                     await EnableHostAsync(host, "resume: previously enabled", ct).ConfigureAwait(false);
                     break;
                 case MountState.Ready:
@@ -1130,13 +1137,23 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // core/version. This replaces the old shallow-only force-probe loop.
         await ReDeriveAfterTransitionAsync("network change", ct).ConfigureAwait(false);
 
-        foreach (var host in hosts.Values.Where(h => h.State is MountState.Ready or MountState.Unreachable).ToList())
+        foreach (var host in hosts.Values.Where(h => h.State is MountState.Ready or MountState.Unreachable
+            || (h.State == MountState.Disabled && h.AdministrativelyEnabled)).ToList())
         {
             // bs-5ga.1: before the Backoff reset and the forced probe, so a skipped host keeps both its
             // backoff and its armed timer. The resume that follows the suspend re-probes it.
             if (StopForPendingSuspend("Network change", $"re-probing {host.Key} and the hosts after it"))
             {
                 break;
+            }
+
+            if (host.State == MountState.Disabled)
+            {
+                // bs-nhvs: an enabled host that is Disabled is waiting out a mount-retry pause (or, while the
+                // system is suspended, for the resume). A network change is the event most likely to have
+                // cured what the failed mount met, so the pause is cut short and the ladder starts again.
+                await RetryDisabledHostNowAsync(host, "network change: retry after a failed mount", ct).ConfigureAwait(false);
+                continue;
             }
 
             // No tier split -- same reasoning as ResumeAsync above. ADR-014 splits the recurring
@@ -1980,6 +1997,20 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         if (host.State != MountState.Disabled)
         {
             logger.LogDebug("Ignoring enable for {HostKey}: not Disabled (currently {State})", host.Key, host.State);
+            return;
+        }
+
+        // bs-nhvs: an enable is a probe towards a mount, so it needs a host that is still wanted: administratively
+        // enabled and still THE runtime the supervisor holds under its key. A queued enable (a mount-retry timer
+        // that had fired, the re-enable after a drain) can run after the host was removed from config or set to
+        // mode none, or after its key was put back as a new runtime; acting on the old object would probe, and for
+        // a persistent host mount, something nothing in config asks for.
+        if (!host.AdministrativelyEnabled || !hosts.TryGetValue(host.Key, out var supervised) || !ReferenceEquals(supervised, host))
+        {
+            logger.LogInformation(
+                "Not enabling {HostKey} ({Trigger}): it is no longer an enabled host of this supervisor (removed from " +
+                "config or set to mode none since the enable was queued)",
+                host.Key, trigger);
             return;
         }
 
@@ -3497,6 +3528,10 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             }
         }
 
+        // bs-nhvs: replaced, not added to. A step taken while an earlier retry timer is still armed (the suspend
+        // sweep re-drives a host that is already draining) would otherwise leave two timers, each re-arming
+        // itself, so two retry loops would run against the one drain.
+        host.ProbeTimer?.Dispose();
         host.ProbeTimer = CreateOneShotTimer(nextDelay, () => Enqueue(ct2 => AttemptDrainStepAsync(host, ct2)));
     }
 
@@ -4354,6 +4389,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // still Mounting/Mounted/Draining -- applied now, the moment the drain is confirmed, so
         // everything downstream (a paced remount, an immediate re-enable, or eviction below) already
         // sees it. See PendingConfig's remarks for why this could not simply be applied eagerly.
+        var configReplacedDuringDrain = host.PendingConfig is not null;
         if (host.PendingConfig is not null)
         {
             host.Config = host.PendingConfig;
@@ -4375,7 +4411,16 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // in the seconds before the machine sleeps; the host stays Disabled and resume enables it.
         if (host.AdministrativelyEnabled && !MountingSuspended)
         {
-            if (host.DrainCause == DrainCause.MountFailure)
+            if (host.DrainCause == DrainCause.MountFailure && configReplacedDuringDrain)
+            {
+                // bs-nhvs: the mount failed, and the definition was edited while the failed mount drained. The
+                // edit may be the correction, so the pause is skipped and the ladder starts again, exactly as for
+                // an edit that arrives while the host waits Disabled (RetryDisabledHostNowAsync). Queued, as
+                // every re-enable here is; EnableHostAsync probes first (I1).
+                host.MountRetryBackoff = BackoffState.Initial;
+                Enqueue(ct2 => EnableHostAsync(host, "config change: definition replaced after a failed mount", ct2));
+            }
+            else if (host.DrainCause == DrainCause.MountFailure)
             {
                 // bs-fix-e5 defect 1: a failed mount attempt must not immediately re-arm into
                 // another one (ADR-005 / docs/ARCHITECTURE.md §6 "drive letter already in use:
@@ -4434,6 +4479,26 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
 
         return EnableHostAsync(host, "mount-retry backoff elapsed", ct);
+    }
+
+    /// <summary>bs-nhvs: the enable of a <see cref="MountState.Disabled"/> host that is waiting out a mount-retry
+    /// pause, brought forward by an event that may have cured the failure (a network change, a mount-affecting
+    /// edit). The pause is dropped and the ladder (<see cref="HostRuntime.MountRetryBackoff"/>) starts again, as
+    /// <see cref="ResumeAsync"/> does. Nothing is mounted from here: <see cref="EnableHostAsync"/> probes first,
+    /// and <see cref="TryBeginMountAsync"/> deep-probes (I1). A no-op while the system is suspended or a suspend
+    /// is pending (I8): the resume enables the host.</summary>
+    private async Task RetryDisabledHostNowAsync(HostRuntime host, string trigger, CancellationToken ct)
+    {
+        if (host.State != MountState.Disabled || !host.AdministrativelyEnabled || MountingSuspended)
+        {
+            return;
+        }
+
+        host.ProbeTimer?.Dispose();
+        host.ProbeTimer = null;
+        host.MountRetryBackoff = BackoffState.Initial;
+        host.Backoff = BackoffState.Initial;
+        await EnableHostAsync(host, trigger, ct).ConfigureAwait(false);
     }
 
     // ------------------------------------------------------------------------------------------
@@ -4661,6 +4726,14 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         var actual = new HashSet<string>(mounts.Select(m => m.MountPoint), MountPointComparer.Instance);
 
+        // bs-nhvs: what each mount serves, by mount point, for the check below that a Mounted host's letter still
+        // serves ITS remote (ADR-017: reconciliation catches a mount pointing at the wrong host).
+        var servedBy = new Dictionary<string, string>(MountPointComparer.Instance);
+        foreach (var m in mounts)
+        {
+            servedBy.TryAdd(m.MountPoint, m.Fs);
+        }
+
         foreach (var host in hosts.Values.ToList())
         {
             var drive = host.Config.Mount.Drive;
@@ -4684,6 +4757,29 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                         ? "reconciliation: mount missing from listmounts after the user restarted rclone"
                         : "reconciliation: mount missing from listmounts",
                     restartedByUser ? DrainCause.Repair : DrainCause.Automatic,
+                    ct).ConfigureAwait(false);
+            }
+            else if (host.State == MountState.Mounted
+                && actuallyMounted
+                && host.Config.Mount.RemotePath is not null
+                && servedBy.TryGetValue(drive, out var servedFs)
+                && !string.Equals(servedFs, RcloneRemoteNaming.MountFsFor(host.Config), StringComparison.Ordinal))
+            {
+                // bs-nhvs: the letter is mounted, but it serves another remote than this host's own (a mount
+                // made by other means, or left over for a host that held the letter before). Nothing hangs and
+                // nothing looks wrong, which is the dangerous shape: the user reads and writes another machine.
+                // The same test adoption applies at startup, here applied to a mount the supervisor believes
+                // is its own. Drained like a mount rclone no longer reports; the host is re-enabled behind a
+                // fresh probe and remounts its own remote (I1). Automatic, so the user is told.
+                logger.LogWarning(
+                    "Reconciliation: {HostKey} believed Mounted at {Drive}, but that mount serves {ActualFs} and " +
+                    "the host's own remote is {ExpectedFs}; draining it so the drive is not left pointing at the " +
+                    "wrong host",
+                    host.Key, drive, servedFs, RcloneRemoteNaming.MountFsFor(host.Config));
+                await BeginDrainAsync(
+                    host,
+                    "reconciliation: the drive serves a different remote than the host's own",
+                    DrainCause.Automatic,
                     ct).ConfigureAwait(false);
             }
             else if (host.State is not (MountState.Mounted or MountState.Mounting or MountState.Draining) && actuallyMounted)
@@ -5093,6 +5189,23 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                     // resetting Backoff here does not violate "a config save must never look like a
                     // successful probe" (that protects hosts whose OWN definition did not change).
                     host.Config = newHostConfig;
+
+                    // bs-nhvs: a Disabled, enabled host here is waiting out a mount-retry pause for the
+                    // definition that has just been replaced. The edit may be exactly the correction, so it
+                    // is tried now, with the ladder reset, instead of up to 300 s later.
+                    if (host.State == MountState.Disabled)
+                    {
+                        await RetryDisabledHostNowAsync(host, "config change: mount-affecting field changed", ct)
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
+                    // bs-nhvs: refused a mount because another host was still unmounting this letter. The letter
+                    // is a different one now, so the wait is over whichever way the old drain ends; the mount is
+                    // tried again below, and TryBeginMountAsync holds it again if the NEW letter is also busy.
+                    var wasHeldForLetter = host.MountHeldForDrainingLetter;
+                    host.MountHeldForDrainingLetter = false;
+
                     if (host.State is MountState.Ready or MountState.Unreachable)
                     {
                         host.Backoff = BackoffState.Initial;
@@ -5110,6 +5223,14 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                             && !host.UserParked)
                         {
                             await TryBeginMountAsync(host, "config change: tier changed to persistent", ct)
+                                .ConfigureAwait(false);
+                        }
+                        else if (wasHeldForLetter
+                            && newMode == MountMode.Persistent
+                            && host.State == MountState.Ready
+                            && !host.UserParked)
+                        {
+                            await TryBeginMountAsync(host, "config change: the drive letter it was held for was replaced", ct)
                                 .ConfigureAwait(false);
                         }
                     }
@@ -5249,7 +5370,13 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 // single channel continuation that started it, and ConfigChangedAsync's own
                 // continuation cannot interleave with that one -- see the class remarks on global
                 // channel serialisation).
+                //
+                // bs-nhvs: a Disabled host may be waiting out a mount-retry pause (ProbeTimer is that timer
+                // here). The host is no longer enabled, so the retry must not fire: its handler would otherwise
+                // probe, and mount, a host the config says is off.
                 host.Config = newHostConfig;
+                host.ProbeTimer?.Dispose();
+                host.ProbeTimer = null;
                 return;
         }
     }
