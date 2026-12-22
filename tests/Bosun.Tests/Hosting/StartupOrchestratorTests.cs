@@ -1198,7 +1198,7 @@ public sealed class StartupOrchestratorTests
             hostname      = "{key}.example.internal"
             port          = 22
             user          = "someuser"
-            identity_file = "/fake/identity"
+            identity_file = "C:/fake/identity"
 
               [hosts.{key}.mount]
               mode = "none"
@@ -1220,7 +1220,7 @@ public sealed class StartupOrchestratorTests
             hostname      = "{key}.example.internal"
             port          = 22
             user          = "someuser"
-            identity_file = "/fake/identity"
+            identity_file = "C:/fake/identity"
 
               [hosts.{key}.mount]
               mode                 = "persistent"
@@ -1247,7 +1247,7 @@ public sealed class StartupOrchestratorTests
             hostname      = "{key}.example.internal"
             port          = 22
             user          = "someuser"
-            identity_file = "/fake/identity"
+            identity_file = "C:/fake/identity"
 
               [hosts.{key}.mount]
               mode                 = "on-demand"
@@ -1359,7 +1359,7 @@ public sealed class StartupOrchestratorTests
             services.AddLogging();
 
             // identityFileExists: _ => true -- every HostBlock() fixture uses a literal,
-            // non-existent "/fake/identity" path; the real existence check is
+            // non-existent "C:/fake/identity" path; the real existence check is
             // ConfigValidator's/HostConfigStoreTests' concern, not this file's.
             services.AddSingleton<IHostConfigStore>(sp => HostConfigStore.Load(
                 path: ConfigPath,

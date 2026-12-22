@@ -365,7 +365,7 @@ public sealed class StartupWindowTests
         hostname      = "{key}.example.internal"
         port          = 22
         user          = "someuser"
-        identity_file = "/fake/identity"
+        identity_file = "C:/fake/identity"
 
           [hosts.{key}.mount]
           mode                 = "persistent"
