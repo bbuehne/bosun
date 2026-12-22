@@ -84,6 +84,30 @@ public sealed class MainWindowControllerTests
     }
 
     [Fact]
+    public void ShowAndActivate_RestoresAMinimizedWindow_BeforeActivatingIt()
+    {
+        var (controller, window, _) = CreateSut();
+        window.Show();
+        window.IsMinimized = true;
+
+        controller.ShowAndActivate();
+
+        Assert.Equal(1, window.RestoreCallCount);
+        Assert.False(window.IsMinimized);
+        Assert.Equal(1, window.ActivateCallCount);
+    }
+
+    [Fact]
+    public void ShowAndActivate_LeavesAWindowThatIsNotMinimizedAlone()
+    {
+        var (controller, window, _) = CreateSut();
+
+        controller.ShowAndActivate();
+
+        Assert.Equal(0, window.RestoreCallCount);
+    }
+
+    [Fact]
     public void ShowAndActivate_ShowsTheWindow_GivesItTaskbarPresence_AndActivatesIt()
     {
         var (controller, window, _) = CreateSut();

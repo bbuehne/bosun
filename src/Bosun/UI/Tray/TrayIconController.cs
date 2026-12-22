@@ -283,13 +283,19 @@ public sealed class TrayIconController : IDisposable
             {
                 _logger?.LogWarning(
                     "Failed to {Action} autostart from the tray menu", wantEnabled ? "enable" : "disable");
+                ReportAutostartFailure(wantEnabled);
             }
         }
         catch (Exception ex)
         {
             _logger?.LogWarning(ex, "Failed to toggle autostart from the tray menu");
+            ReportAutostartFailure(wantEnabled);
         }
     }
+
+    // bs-gc9t: the menu rebuilds from the real registration state, so without a message the tick just flips back.
+    private void ReportAutostartFailure(bool wantEnabled) =>
+        ShowBalloon("Bosun", AutostartFailureMessage.For(wantEnabled), NotificationIcon.Warning);
 
     /// <summary>
     /// bs-ww9.5: "Balloon notification on UNEXPECTED unmount ... MUST NOT be silent" (ADR-005).

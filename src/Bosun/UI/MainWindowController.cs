@@ -129,11 +129,18 @@ public sealed class MainWindowController
     }
 
     /// <summary>Shows the window, gives it a taskbar presence (ADR-018 rule 4), and brings it to
-    /// the foreground. Idempotent -- calling this on an already-visible window is harmless.</summary>
+    /// the foreground. Idempotent -- calling this on an already-visible window is harmless. A minimized
+    /// window is restored first (bs-gc9t): Show and Activate leave it on the taskbar, so a tray click or
+    /// a second launch would otherwise appear to do nothing.</summary>
     public void ShowAndActivate()
     {
         _window.ShowInTaskbar = true;
         _window.Show();
+        if (_window.IsMinimized)
+        {
+            _window.Restore();
+        }
+
         _window.Activate();
     }
 

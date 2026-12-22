@@ -21,6 +21,15 @@ internal sealed class FakeAppWindow : IAppWindow
     public int ShowCallCount { get; private set; }
     public int HideCallCount { get; private set; }
     public int ActivateCallCount { get; private set; }
+    public int RestoreCallCount { get; private set; }
+
+    public bool IsMinimized { get; set; }
+
+    public void Restore()
+    {
+        IsMinimized = false;
+        RestoreCallCount++;
+    }
     public int ApplyPlacementCallCount { get; private set; }
 
     /// <summary>When set, <see cref="GetPlacement"/> throws it -- a window that is already closed.</summary>
