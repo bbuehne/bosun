@@ -82,10 +82,11 @@ public sealed class MainWindowController
     public void Initialize(LaunchContext context, ConfigReadinessState configState)
     {
         var virtualScreen = _screenProvider.GetVirtualScreenBounds();
+        var monitors = GetMonitorsOrNone();
         var saved = _store.TryLoad();
         var placement = saved is null
-            ? WindowPlacementClamper.CreateDefault(virtualScreen)
-            : WindowPlacementClamper.Clamp(saved, virtualScreen);
+            ? WindowPlacementClamper.CreateDefault(virtualScreen, monitors)
+            : WindowPlacementClamper.Clamp(saved, virtualScreen, monitors);
 
         _window.ApplyPlacement(placement);
         _initialized = true;
@@ -103,6 +104,20 @@ public sealed class MainWindowController
 
         _logger?.LogInformation(
             "Main window initialized for launch context {LaunchContext}, config state {ConfigState}", context, configState);
+    }
+
+    // bs-gc9t: the monitors are an improvement on the bounding box, never a requirement for starting.
+    private IReadOnlyList<ScreenBounds> GetMonitorsOrNone()
+    {
+        try
+        {
+            return _screenProvider.GetMonitorWorkAreas();
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Could not read the monitor layout; placing the main window by the virtual screen alone");
+            return [];
+        }
     }
 
     /// <summary>
