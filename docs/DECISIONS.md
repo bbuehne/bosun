@@ -562,7 +562,8 @@ was lost: an rcd that recovered (the gate stayed shut, no remote was provisioned
    can only be queued behind the start, never ahead of it (a suspend ahead of the start would run against an empty host
    set). The suspend then closes the I8 gate on the caller's thread (`SuspendAsync`, ADR-023), `EnableHostAsync` skips
    every host it has not yet begun, and the suspend drains what is up as soon as the start releases the channel.
-4. A start that is **cancelled** detaches everything the sequence attached. A **shutdown** tears down what was attached
+4. A start that is **cancelled** detaches everything the sequence attached. *(Amended 2026-12-22, `bs-xpx3`: it now tears
+   down everything the sequence started, as a shutdown does: see Amendment 3 item 3.)* A **shutdown** tears down what was attached
    and, under a lock shared with the attach steps, nothing is attached after it. A start that fails for any other reason
    leaves the subscriptions in place: the supervisor may be running, and removing its suspend handling would breach I8.
 
@@ -575,7 +576,8 @@ start's duration, i.e. up to one probe timeout per unreachable host. Consequence
 probe fails first (I1), so the attempt ends as an ordinary failed mount. Closing it would need the gate to be closed on
 the caller's thread as `pendingSuspends` is. Not done here, to keep this fix out of the supervisor.
 
-*Gap 2: a suspend while the start is inside a call that is not preempted (`bs-v3ka`).* A pending suspend cuts the start
+*Gap 2: a suspend while the start is inside a call that is not preempted (`bs-v3ka`; the probes were made preemptible by Amendment 3
+item 2 below, so what follows holds now for the calls that are not probes).* A pending suspend cuts the start
 short (`EnableHostAsync` leaves the remaining hosts Disabled; `TryBeginMountAsync` refuses a mount, or abandons one whose
 deep probe has passed), but it cannot cancel a call that has begun: the adoption calls (`mount/listmounts`, 10 s; a
 `mount/unmount` per orphan, 30 s), the shallow probe and the pre-mount deep probe (`probe_timeout_seconds`, default 5, at
@@ -596,7 +598,7 @@ queue is first-in first-out, so the suspend action runs before the resume; it ca
 What is not given back is the time the mount stood through the sleep. Shortening it needs a `Probing -> Disabled` edge that
 the state machine (ARCHITECTURE section 4) does not have.
 
-*Also not changed, and out of scope:* `MountSupervisor.StartAsync` adopts mounts even if a suspend action has already
+*Also not changed, and out of scope here (since closed, see Amendment 3 below):* `MountSupervisor.StartAsync` adopts mounts even if a suspend action has already
 run ahead of it (`bs-j2tc`; unreachable through the orchestrator, which now queues the start before any event can arrive); and
 two config changes can still be applied out of order, which the next amendment (`bs-dh6n`) addresses.
 
@@ -780,6 +782,106 @@ over the client's 10 s timeouts.
 **Tests.** Independent: `Hosting/Independent/RemoteProvisioning/*`. Own: `RemoteProvisioningCoordinatorTests` (same-definition
 overlap, a round's own completion, a timeout after the replacement), `RemoteGateTests` (the remount record, the put-back host,
 the restart nudge, the snapshot).
+
+### Amendment 3 (2026-12-22, bs-j2tc, bs-v3ka, bs-xpx3): the start and a suspend, and a start that is cancelled
+
+*Proposed engineering decisions, for the maintainer to confirm or change.* Each item says what changed from the text above.
+
+1. **A start that runs after a suspend has run (`bs-j2tc`).** `MountSupervisor.StartAsync` used to adopt surviving mounts whatever
+   the supervisor's state, and a suspend that had already run had drained an empty host set, so nothing took those mounts down
+   before the sleep. Now, when `suspended` is set as the start's adoption finishes, the start takes down what it adopted with the
+   same sweep a suspend makes (every `Mounted` or `Mounting` host to `Draining` with `DrainCause.Suspend`, one batch of unmounts,
+   the budget counted from that moment), enables no host (none is probed or mounted while suspended), and leaves the hosts
+   `Disabled`, which `ResumeAsync` enables, as it does for every host a suspend left `Disabled`. An on-demand drive adopted this way
+   gets the ADR-022 record, as a suspend would give it. This is unreachable through `StartupOrchestrator` (the event source starts
+   after the start is queued, so a suspend can only be queued behind it) and is closed for the callers that reach the supervisor
+   directly. No state or edge was added. A suspend that is only *pending* when the start runs is unchanged: it is queued behind the
+   start and drains what the start adopted.
+
+2. **The probes the start runs are preempted by a suspend (`bs-v3ka`).** This closes the part of "Gap 2" above that concerns the
+   start's own probes, and amends ADR-023 decisions 3 and 4 and the text of "D2" for the start only. `MountSupervisor.StartAsync`
+   now runs its host loop as a tick (`RunTickAsync`), so `SuspendAsync`'s prologue cancels the token the start's probes are linked
+   to, exactly as it cancels a periodic tick's. For each host the start probes the host shallow **before** moving it to `Probing`;
+   if a suspend has been called by the time the probe returns (decided by the token alone, so a probe that finishes with
+   `Success` just as the suspend arrives is discarded as well), the host is left `Disabled`: no transition, no counter, no
+   backoff, no failure row, and the resume enables it behind fresh probes. A host that passed its shallow probe is `Ready` as
+   before, and a persistent one's pre-mount deep probe is linked to the same token: a cut deep probe abandons the mount on the
+   existing `Mounting -> Draining` edge with `DrainCause.Suspend` (decision 5, D1), not as a failed deep probe. Consequence for the
+   suspend budget: a suspend that arrives while the start sits in a slow host's probe no longer waits for that probe (5 s by
+   default, up to 30 s); the start returns at once and the suspend action unmounts what an earlier host of the same start
+   mounted, inside the budget.
+
+   *Why not the alternatives.* **Splitting the start into one channel command per host** lets a suspend run between hosts but not
+   inside one, so a single slow probe still outlasts the budget; it was not enough on its own. **A `Probing -> Disabled` edge** (D2)
+   would let the start enter `Probing` first and abandon the probe; it was not taken, because it changes the state-machine table
+   and rule 10 for a probe that the same result is reached without: entering `Probing` after the probe leaves the host in exactly
+   the state a refused enable leaves it in (`Disabled`). The edge is therefore still absent, and no state or edge was added.
+   *Behaviour change to note:* a host whose initial probe is cut short by a suspend is now `Disabled` rather than `Unreachable`;
+   it was never a verdict on the host, and the resume probes it again either way.
+
+   *Still not preempted.* The calls that are not probes: the adoption's `mount/listmounts` (10 s) and per-orphan `mount/unmount`
+   (30 s), a `mount/mount` already sent (60 s), and drains. A suspend arriving inside one of them still waits for it, as Gap 2
+   describes, and that remains the accepted limit.
+
+3. **A cancelled start is torn down like a shutdown (`bs-xpx3`).** The text above made a cancelled start detach the
+   subscriptions of the sequence and nothing else: the config handlers of `FragmentRewriteCoordinator`,
+   `ConfigReloadHealthReporter` and the provisioning coordinator stayed subscribed, rclone's rcd and the supervisor kept
+   running, and the supervisor's own start (which keeps running on its channel after its caller has given up) went on mounting
+   hosts with the system events already detached, so no suspend could take those drives down (I8). The generic host does not
+   promise a `StopAsync` after a cancelled start (and `App.xaml.cs` passes no token today, so the path is not reached in the
+   running application). Decision, keeping the path rather than removing it: on cancellation the orchestrator does what
+   `StopAsync` does (marks itself stopped under `lifecycleGate`, `BeginShutdown`, cancels the shutdown token, detaches every
+   subscription, disposes the fragment, provisioning and config-reload components, cancels the supervisor loop, stops rcd), with
+   one difference: it does not queue `IMountSupervisor.StopAsync`, because that command would wait behind the supervisor's own
+   start, which may be inside a call nothing cancels. Cancelling the loop's token cancels the calls the start is in (the
+   supervisor's own token is what every rc call is given), and stopping rcd takes every mount with it, as at exit
+   (ARCHITECTURE section 6). The teardown is bounded (10 s) and its failure is logged; the cancellation still reaches the host.
+   A `StopAsync` that follows waits for that teardown and does nothing else. Only `IMountSupervisor` still calls
+   `mount/mount` and `mount/unmount`; nothing new reaches `Mounting`. No state or edge was added. Alternative not taken:
+   removing the cancellation path (the start would ignore its token); rejected because the host does pass one, and a start
+   that cannot be cancelled blocks the host's own startup timeout.
+
+4. **A host waiting to retry a failed mount, and the other defects of that area (`bs-nhvs`).** Proposed, and each is a
+   behaviour change to the rule that "a failed mount is retried on the ladder" (ARCHITECTURE section 4, Backoff):
+   (a) `EnableHostAsync` does nothing unless the host is administratively enabled and is still the runtime the supervisor
+   holds under its key; a queued enable (a retry timer that had fired, the re-enable a drain queues) could otherwise run for
+   a host removed or set to mode none after it was queued, and probe and, if persistent, mount it. (b) Setting a `Disabled`
+   host to mode none disposes the retry timer it was waiting on (the `Ready`/`Unreachable` branch already did). (c) A
+   mount-affecting edit, and a network change, retry a `Disabled` enabled host at once with the mount-retry ladder reset, and
+   a resume resets the ladder as it enables the host; an edit that lands while the failed mount drains does the same when
+   the drain completes (`PendingConfig` replaced the definition). Nothing mounts without the probes that precede a mount (I1),
+   and none of these acts while the system is suspended or a suspend is pending (I8). The reason: a pause of up to 300 s
+   after the very edit or network change that may have fixed the cause is a delay the user cannot see the reason for.
+   (d) A persistent host that was refused its mount for a drive letter another host still drained, and is then moved by an
+   edit to a free letter, is mounted by that edit (it stayed `Ready` for ever: the drain's completion releases hosts by the
+   letter they are configured for now). (e) Reconciliation compares what a letter serves, not only whether it is listed:
+   ADR-017 says it catches a mount pointing at the wrong host, and adoption at startup already compares `fs`. A `Mounted`
+   host whose letter serves another `fs` is drained as `Automatic`, so it is re-probed and remounted (I1). Not plain
+   equality: rclone 1.75.0 adds a `{hash}` suffix to the remote's name when a backend option is overridden (any
+   `RCLONE_SFTP_*` environment variable) and turns backslashes into slashes (read from its source), and equality would
+   then unmount every healthy drive on every tick. Adoption uses the same comparison.
+   (f) `ArmDrainRetryTimer` disposes the timer it replaces. Defensive: every caller today already did, so two retry loops
+   are not reachable, and no test can show the difference.
+
+   *Reported items found to be already fixed or not defects.* "A host re-added while its removal drains is evicted when the
+   drain confirms" was fixed by `bs-dh6n` (Amendment 2 item 4: the put-back host's cause is set to `ConfigChanged` and
+   `AdministrativelyEnabled` is read from the new definition; `RemoteGateTests` pins it). "A host removed while its drain step
+   is in flight can be re-enabled after eviction" is closed by (a): removal clears `AdministrativelyEnabled` first, so the
+   queued enable stops; the identity half of the check is additional, since nothing today re-adds the key with a different
+   runtime while an enable for the old one is queued.
+
+5. **"Unmount all & re-probe" waits as long as its work can take, says only what it knows, and a command its caller left does
+   not run (`bs-745r`).** The limit was a fixed 90 s, justified by a 10 s unmount timeout; the real timeouts are 30 s for
+   `mount/unmount` and 10 s for `mount/listmounts`, and the command works through hosts one at a time. Proposed: the limit is
+   computed from the hosts at the click (`RepairCommands.SupervisorTimeoutFor`): per mounted host two rounds of unmount and
+   verification (the first call may itself outlast the drain's limit, and the forced unmount follows in the same step); per
+   other enabled host two probes at the longest configurable probe timeout (30 s) and a `mount/mount` (60 s), since the repair
+   re-probes them itself; plus 10 s. When the limit passes the message no longer says nothing was unmounted (it may have drained
+   some), and the token the supervisor was given is cancelled: `RepairAllAsync` checks the caller's token before each host, so a
+   command still queued does nothing and one under way stops before the next host, leaving what it did in place (the drained
+   hosts are re-enabled by their own drains). Only `RepairAllAsync` honours its caller's token this way: a general rule in
+   `EnqueueAndWait` would also skip a queued suspend whose caller timed out, which must still unmount (I8). A supervisor that
+   has stopped is reported as unable to finish, not as having done nothing. The 3-minute watchdog is unchanged.
 
 ---
 
@@ -2060,7 +2162,7 @@ left open, recorded so they are not relitigated:
   is a small code-built window so that No and "closed with no answer" are different results. The
   log says "declined" only for No, and "not confirmed" otherwise.
 - *A stuck Unmount all does not lock out Restart Bosun.* Each repair has its own in-flight guard,
-  and Unmount all gives up after 90 s and says so.
+  and Unmount all gives up after 90 s and says so. *(Amended 2026-12-22, `bs-745r`: the limit follows the hosts and the real timeouts, see ADR-012 Amendment 3 item 5.)*
 
 ### Amendment (2026-11-09, bs-u68d): an rcd that stops answering is restarted
 
@@ -2827,7 +2929,8 @@ worst case, and the troubleshooter's analysis of 2026-11-02 (at `9a93b77`) measu
    probe timer (ADR-011, I2).
 4. **Not preempted:** drains, `mount/mount` once sent, commands (resume, network change, user actions,
    repair, config change, `OnRcloneRestartedAsync`), and the probe that `EnableHostAsync` is already running.
-   There is no `Probing -> Disabled` edge and none is added. *(Amended 2026-11-06, `bs-5ga.1`: the call a
+   There is no `Probing -> Disabled` edge and none is added. *(Amended 2026-12-22, `bs-v3ka`: the probes the supervisor's
+   start runs are preempted, with no edge: see ADR-012 Amendment 3 item 2.)* *(Amended 2026-11-06, `bs-5ga.1`: the call a
    command has in flight is still never cancelled, but a command that works through several hosts now
    declines to start the next one once a suspend is pending. See the amendment below.)*
 5. **D1: a mount that has passed its deep probe is abandoned if a suspend is pending.** After the deep probe

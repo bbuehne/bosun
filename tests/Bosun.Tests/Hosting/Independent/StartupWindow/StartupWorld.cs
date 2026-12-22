@@ -284,7 +284,10 @@ internal sealed class StartupWorld : IAsyncDisposable
                 marker.TrySetResult();
                 return Task.CompletedTask;
             });
-            await marker.Task.WaitAsync(Guard);
+
+            // A loop that has ended (a shutdown, or a start that was cancelled) runs no marker and changes
+            // nothing any more: what is left to wait for is the rest of the work already in flight.
+            await Task.WhenAny(marker.Task, Supervisor.LoopExited).WaitAsync(Guard);
 
             var now = (Tape.Count, Supervisor.GetTransitionHistory().Count);
             unchanged = now == last ? unchanged + 1 : 0;

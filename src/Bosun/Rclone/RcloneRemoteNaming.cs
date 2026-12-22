@@ -126,4 +126,41 @@ public static class RcloneRemoteNaming
 
         return RemoteFsPath(host.Key, remotePath);
     }
+
+    /// <summary>
+    /// Whether the <c>Fs</c> that <c>mount/listmounts</c> reports for a mount is the one Bosun asked for with
+    /// <paramref name="requestedFs"/> (<see cref="MountFsFor"/>). Not plain equality: rclone reports its own canonical
+    /// form, and a healthy mount taken for a foreign one is unmounted (bs-nhvs).
+    /// </summary>
+    /// <remarks>
+    /// Read from rclone 1.75.0's source (<c>fs/newfs.go</c>, <c>fs/fspath/path.go</c>, <c>backend/sftp/sftp.go</c>), not
+    /// measured. The sftp backend reports the path as given, with two differences. (1) When any backend option is
+    /// overridden from outside the config file, such as an <c>RCLONE_SFTP_*</c> environment variable, the remote's name
+    /// gets a <c>{hash}</c> suffix. <c>{</c> is not allowed in a remote name (<see cref="RemoteNameRuleDescription"/>),
+    /// so a suffix in braces is never part of it. (2) On Windows backslashes in the path become slashes.
+    /// </remarks>
+    public static bool IsSameMountFs(string requestedFs, string? reportedFs)
+    {
+        ArgumentNullException.ThrowIfNull(requestedFs);
+        return reportedFs is not null
+            && string.Equals(Canonical(requestedFs), Canonical(reportedFs), StringComparison.Ordinal);
+
+        static string Canonical(string fs)
+        {
+            var colon = fs.IndexOf(':');
+            if (colon < 0)
+            {
+                return fs;
+            }
+
+            var name = fs[..colon];
+            var brace = name.IndexOf('{');
+            if (brace >= 0 && name.EndsWith('}'))
+            {
+                name = name[..brace];
+            }
+
+            return name + fs[colon..].Replace('\\', '/');
+        }
+    }
 }

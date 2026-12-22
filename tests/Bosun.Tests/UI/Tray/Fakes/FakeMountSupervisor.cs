@@ -86,9 +86,13 @@ internal sealed class FakeMountSupervisor : IMountSupervisor
 
     public Exception? RepairAllException { get; set; }
 
+    /// <summary>The token the last <see cref="RepairAllAsync"/> was given.</summary>
+    public CancellationToken LastRepairAllToken { get; private set; }
+
     public Task RepairAllAsync(CancellationToken cancellationToken = default)
     {
         RepairAllCalls++;
+        LastRepairAllToken = cancellationToken;
         if (RepairAllException is not null)
         {
             return Task.FromException(RepairAllException);
