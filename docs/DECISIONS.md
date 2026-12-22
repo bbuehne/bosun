@@ -3592,6 +3592,38 @@ Behaviour choices made while building it, recorded so they are not re-decided by
 - Cost measured on 2026-12-04, self-contained single-file win-x64 with compression: `Bosun.exe`
   grew from 63.1 MB to 75.0 MB (about 12 MB) once `Bosun` referenced `Bosun.Remote`.
 
+### Addendum (2026-12-22): the listener's shutdown limit, refusal logging, key fetch and team-domain case (proposed engineering decision, `bs-4xw.24`)
+
+Proposed, not decided by the maintainer. Found in the 2026-12-21 whole-project review; each is a
+behaviour the earlier addenda left open.
+
+- **Stop limit.** Stopping the listener, on shutdown or on a reload, is limited to one second
+  (`RemoteMcpListener.StopLimit`). The host gives every hosted service one shared 5 s exit budget and
+  the listener stops first, so a request that never finishes would otherwise leave the supervisor and
+  rclone almost no time. After the limit the server is cut off and disposed. Shutdown marks the
+  listener stopped before waiting for anything: a reload queued behind a stop that gave up starts
+  nothing, and a start that was already running stops its server again.
+- **Refusal logging.** A refused request is still logged at Warning by reason, but at most once per
+  reason per minute, carrying the number it stood in for. A token that fails validation now says
+  which check failed (signature, issuer, audience, expired, not yet valid). The log never holds the
+  token, its claims, an email address or a key.
+- **Key fetch.** Fetching the team's signing keys is no longer tied to the request that triggered it.
+  One fetch runs at a time, bounded by a 10 s timeout, and concurrent requests wait for that fetch. A
+  client that disconnects stops waiting and changes nothing: the cache and the once-a-minute limit on
+  fetches behave as if it had stayed. Every failure still refuses the request.
+- **Team domain case.** An `access_team_domain` with upper-case letters validated (a DNS name is
+  case-insensitive, and the config tests accept it) and then refused every token, because the issuer
+  is compared exactly and Access writes it in lower case. The listener now lower-cases the domain
+  when it builds the issuer and the key address. The config file is still read as written, and
+  validation is unchanged.
+- **Host settings.** The listener's web host now fixes its environment name to Production and sets
+  the MCP transport to stateless explicitly, instead of reading the first from
+  `ASPNETCORE_ENVIRONMENT` / `DOTNET_ENVIRONMENT` and relying on the SDK's default for the second
+  (stateless in `ModelContextProtocol.AspNetCore` 2.4.1).
+- **Left as is.** `enabled = false` still has no effect while the config file has another error
+  (the previous settings keep running, as for the rest of Bosun). A "stop remote access now" action
+  that works regardless belongs to `bs-4xw.14`.
+
 ---
 
 ## ADR-025 — Mounts verify the SSH host key against the user's `known_hosts`

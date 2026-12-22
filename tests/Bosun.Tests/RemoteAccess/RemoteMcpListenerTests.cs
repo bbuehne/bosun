@@ -39,6 +39,7 @@ public sealed class RemoteMcpListenerTests : IDisposable
 
     private readonly AppHealthService _health = new(new FakeTimeProvider());
     private readonly FakeFactory _factory = new();
+    private readonly FakeTimeProvider _time = new();
     private readonly FakeStore _store;
     private readonly RemoteMcpListener _listener;
 
@@ -55,7 +56,7 @@ public sealed class RemoteMcpListenerTests : IDisposable
     // ---------------------------------------------------------------------------------------------
 
     private RemoteMcpListener Create(Func<IHostConfigStore?> accessor) =>
-        new(accessor, _factory, _health, NullLogger<RemoteMcpListener>.Instance);
+        new(accessor, _factory, _health, NullLogger<RemoteMcpListener>.Instance, _time);
 
     private static RemoteSessionsConfig Enabled() => new()
     {
@@ -436,6 +437,69 @@ public sealed class RemoteMcpListenerTests : IDisposable
     }
 
     [Fact]
+    public async Task StopAsync_WithAServerThatNeverStops_GivesUpAfterTheListenersOwnLimit()
+    {
+        await _listener.StartAsync(CancellationToken.None);
+        var server = _factory.Created[0].Server;
+        server.BlockStop = true;
+
+        // The host's own token is never cancelled here: only the listener's limit can end this.
+        var stop = _listener.StopAsync(CancellationToken.None);
+        await _time.WhenActiveTimerCountAtLeastAsync(1);
+        Assert.False(stop.IsCompleted);
+
+        _time.Advance(RemoteMcpListener.StopLimit);
+        await stop.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(server.Disposed);
+        Assert.False(_listener.IsListening);
+        Assert.True(server.StopWasCancelled);
+    }
+
+    [Fact]
+    public async Task AnApplyStillStartingWhenShutdownGivesUp_NeverLeavesAListener_AndAQueuedReloadStartsNothing()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _factory.StartGate = release.Task;
+
+        // The fake server is created and enters StartAsync synchronously, then waits on the gate: the
+        // listener's apply is now holding its lock mid-start.
+        var start = _listener.StartAsync(CancellationToken.None);
+        Assert.Equal(1, Assert.Single(_factory.Created).Server.StartCalls);
+        Assert.False(start.IsCompleted);
+
+        // A reload is queued behind the start, then shutdown cannot get the gate and gives up.
+        _store.Raise(Wrap(Enabled() with { ListenPort = 50123 }));
+        var stop = _listener.StopAsync(CancellationToken.None);
+        await _time.WhenActiveTimerCountAtLeastAsync(1);
+        _time.Advance(RemoteMcpListener.StopLimit);
+        await stop.WaitAsync(TimeSpan.FromSeconds(10));
+
+        release.SetResult();
+        await start.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var created = Assert.Single(_factory.Created);
+        Assert.True(created.Server.Disposed);
+        Assert.False(_listener.IsListening);
+    }
+
+    [Fact]
+    public async Task AReloadWhoseOldServerNeverStops_IsCutOffAfterTheLimit_AndTheNewTableStarts()
+    {
+        await _listener.StartAsync(CancellationToken.None);
+        var first = _factory.Created[0].Server;
+        first.BlockStop = true;
+
+        _store.Raise(Wrap(Enabled() with { ListenPort = 50123 }));
+        await _time.WhenActiveTimerCountAtLeastAsync(1);
+        _time.Advance(RemoteMcpListener.StopLimit);
+
+        await WaitUntilAsync(() => _factory.Created.Count == 2 && _listener.IsListening);
+        Assert.True(first.Disposed);
+        Assert.Equal(50123, _factory.Created[1].Options.Port);
+    }
+
+    [Fact]
     public async Task StopAsync_WhenNothingWasEverStarted_IsHarmless()
     {
         _store.Current = Wrap(Enabled() with { Enabled = false });
@@ -488,6 +552,8 @@ public sealed class RemoteMcpListenerTests : IDisposable
         public int StopCalls { get; private set; }
         public bool Disposed { get; private set; }
         public Exception? StopFailure { get; set; }
+        public bool BlockStop { get; set; }
+        public bool StopWasCancelled { get; private set; }
 
         public async Task StartAsync(CancellationToken cancellationToken)
         {
@@ -505,11 +571,26 @@ public sealed class RemoteMcpListenerTests : IDisposable
             }
         }
 
-        public Task StopAsync(CancellationToken cancellationToken)
+        public async Task StopAsync(CancellationToken cancellationToken)
         {
             StopCalls++;
             owner.Events.Add($"stop {number}");
-            return StopFailure is { } failure ? Task.FromException(failure) : Task.CompletedTask;
+            if (BlockStop)
+            {
+                // Models a request that never finishes: only the token ends the stop.
+                var never = new TaskCompletionSource();
+                await using var registration = cancellationToken.Register(() =>
+                {
+                    StopWasCancelled = true;
+                    never.TrySetCanceled(cancellationToken);
+                });
+                await never.Task.ConfigureAwait(false);
+            }
+
+            if (StopFailure is { } failure)
+            {
+                throw failure;
+            }
         }
 
         public ValueTask DisposeAsync()

@@ -15,6 +15,14 @@ public enum AccessTokenRejection
     KeysUnavailable,
     InvalidToken,
     IdentityNotAllowed,
+
+    // The specific reasons a signed-looking token is refused (bs-4xw.24), so the log can say which check
+    // failed. InvalidToken remains the fallback for any other validation failure.
+    InvalidSignature,
+    WrongIssuer,
+    WrongAudience,
+    Expired,
+    NotYetValid,
 }
 
 /// <summary>The outcome of verifying one token.</summary>
@@ -124,7 +132,8 @@ public sealed class AccessTokenVerifier : IAccessTokenVerifier
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Could not obtain Access signing keys; refusing the request.");
+            // Not logged here: this runs once per request. The key source logs each failed fetch (it can
+            // start at most one a minute), and the gate logs the refusal by name, throttled.
             return AccessTokenResult.Rejected(AccessTokenRejection.KeysUnavailable);
         }
 
@@ -154,16 +163,29 @@ public sealed class AccessTokenVerifier : IAccessTokenVerifier
         var result = await _handler.ValidateTokenAsync(token, parameters).ConfigureAwait(false);
         if (!result.IsValid || result.SecurityToken is not JsonWebToken validated)
         {
-            // The exception names what failed (issuer, audience, lifetime, signature); it is the
-            // reason for the log, and it never carries the token itself.
-            _logger.LogDebug("Access token failed validation: {Reason}", result.Exception?.GetType().Name);
-            return AccessTokenResult.Rejected(AccessTokenRejection.InvalidToken);
+            // The exception's type names which check failed; only that name is used, never its message
+            // (which can quote an issuer or audience from the token).
+            return AccessTokenResult.Rejected(Classify(result.Exception, parsed));
         }
 
         return IdentityAllowed(validated)
             ? AccessTokenResult.Accepted
             : AccessTokenResult.Rejected(AccessTokenRejection.IdentityNotAllowed);
     }
+
+    private AccessTokenRejection Classify(Exception? failure, JsonWebToken parsed) => failure switch
+    {
+        SecurityTokenInvalidSignatureException or SecurityTokenSignatureKeyNotFoundException => AccessTokenRejection.InvalidSignature,
+        SecurityTokenInvalidIssuerException => AccessTokenRejection.WrongIssuer,
+        SecurityTokenInvalidAudienceException => AccessTokenRejection.WrongAudience,
+        SecurityTokenExpiredException => AccessTokenRejection.Expired,
+        SecurityTokenNotYetValidException => AccessTokenRejection.NotYetValid,
+        // The custom lifetime check below reports both as one exception; the token's own times say which.
+        SecurityTokenInvalidLifetimeException when parsed.ValidFrom.ToUniversalTime() > _time.GetUtcNow().UtcDateTime + ClockSkew
+            => AccessTokenRejection.NotYetValid,
+        SecurityTokenInvalidLifetimeException => AccessTokenRejection.Expired,
+        _ => AccessTokenRejection.InvalidToken,
+    };
 
     // TokenValidationParameters.TimeProvider is not public in IdentityModel 8.25, so the clock is
     // checked here against the injected TimeProvider. exp is mandatory; nbf is checked when present.
