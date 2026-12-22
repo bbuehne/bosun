@@ -85,11 +85,12 @@ public sealed class RandomEventSequenceSpecTests
                 world.AssertUserIsTold(world.Rclone.Alive);
             }
 
-            // Once a suspend has arrived the start begins no further host, and without a healthy rclone it
-            // may not reach a later mount, so those holds would never be entered.
+            // Once a suspend has arrived the start begins no further host, and without a healthy rclone a host
+            // is refused before its deep probe (rule 1a), so those holds would never be entered. Only an event
+            // at a hold can bring rclone back, so what is unreachable here stays so until the next hold.
             foreach (var later in holds.Skip(i + 1).ToList())
             {
-                if (suspended || (!world.Rclone.Alive && later.Point.StartsWith("mount:", StringComparison.Ordinal)))
+                if (suspended || (!world.Rclone.Alive && later.Point.Split(':')[0] is "deep" or "mount"))
                 {
                     world.Checkpoints.Disarm(later);
                     holds.Remove(later);
