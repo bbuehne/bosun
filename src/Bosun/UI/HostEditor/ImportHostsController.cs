@@ -427,6 +427,9 @@ public sealed class ImportHostsController
         }
 
         var inspected = await _services.Ppk.InspectAsync(source, ct);
+
+        // The window may have closed while the key was read: no question may follow.
+        ct.ThrowIfCancellationRequested();
         if (inspected.Status == PpkImportStatus.Protected)
         {
             notices.Add(ImportTexts.KeyProtected(keyName));

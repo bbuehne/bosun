@@ -52,7 +52,7 @@
             <TextBox x:Name="UserTextBox" />
             <TextBlock x:Name="UserError" Style="{StaticResource FieldErrorStyle}" />
 
-            <TextBlock Text="Private key file (must already exist — Bosun does not create keys)" Margin="0,8,0,2" />
+            <TextBlock Text="Private key file (an OpenSSH key that already exists)" Margin="0,8,0,2" />
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -98,7 +98,7 @@
                 <TextBlock x:Name="VfsCacheModeError" Style="{StaticResource FieldErrorStyle}" />
 
                 <TextBlock Text="Mounted as a network drive (always — Windows mishandles SFTP shown as a local disk)"
-                           Margin="0,8,0,2" Foreground="Gray" FontSize="11" />
+                           Margin="0,8,0,2" Foreground="Gray" FontSize="11" TextWrapping="Wrap" />
 
                 <TextBlock Text="Unmount after idle, in seconds (0 = never; on-demand hosts only)" Margin="0,8,0,2" />
                 <TextBox x:Name="IdleUnmountSecondsTextBox" />

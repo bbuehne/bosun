@@ -17,9 +17,13 @@ internal sealed class FakePpkImporter : IPpkImporter
 
     public PpkImportResult? ImportResult { get; set; }
 
+    /// <summary>Runs while the key is read (a test closes the window here).</summary>
+    public Action? OnInspect { get; set; }
+
     public PpkImportResult Inspect(string ppkPath)
     {
         Inspected.Add(ppkPath);
+        OnInspect?.Invoke();
         return InspectResult;
     }
 

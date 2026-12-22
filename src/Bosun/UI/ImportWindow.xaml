@@ -54,6 +54,8 @@
                     <!-- A row that was found but cannot be imported is shown, greyed out, and cannot be picked. -->
                     <Setter Property="IsEnabled" Value="{Binding IsSelectable}" />
                     <Setter Property="ToolTip" Value="{Binding Note}" />
+                    <!-- A greyed-out row is the one whose reason matters most. -->
+                    <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
                 </Style>
             </ListView.ItemContainerStyle>
             <ListView.View>

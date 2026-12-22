@@ -758,6 +758,21 @@ public sealed class ImportHostsControllerTests
     }
 
     [Fact]
+    public async Task ClosingTheWindowWhileTheKeyIsRead_AsksNothing()
+    {
+        var rig = PpkRig();
+        using var source = new CancellationTokenSource();
+        rig.Ppk.OnInspect = source.Cancel;
+        var prompts = new ScriptedPrompts();
+        var entry = await OnlyEntry(rig);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => rig.Controller.ImportAsync(entry, prompts, source.Token));
+
+        Assert.Empty(prompts.Offers);
+    }
+
+    [Fact]
     public async Task ACancelledToken_BeforeTheWrite_WritesNothing()
     {
         var rig = PpkRig();
