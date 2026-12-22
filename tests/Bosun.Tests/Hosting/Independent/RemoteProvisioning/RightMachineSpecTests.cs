@@ -19,7 +19,7 @@ public sealed class RightMachineSpecTests
         "hostname" => machine.MovedTo("b"),
         "port" => machine with { At = machine.At with { Port = 2222 } },
         "user" => machine with { At = machine.At with { User = "someoneelse" } },
-        _ => machine with { At = machine.At with { IdentityFile = "/fake/other-identity" } },
+        _ => machine with { At = machine.At with { IdentityFile = "C:/fake/other-identity" } },
     };
 
     [Theory]
@@ -229,7 +229,7 @@ public sealed class RightMachineSpecTests
         world.Events.RaiseResume();
         await world.UntilAsync(() => probe.IsEntered, "the remount is probing");
         var write = world.Gates.Arm("create:archive");
-        world.Edit("archive", m => m with { At = m.At with { IdentityFile = "/fake/new-key" } });
+        world.Edit("archive", m => m with { At = m.At with { IdentityFile = "C:/fake/new-key" } });
         await world.UntilAsync(() => write.IsEntered, "the rewrite is under way");
         probe.Release();
         await world.QuietAsync();

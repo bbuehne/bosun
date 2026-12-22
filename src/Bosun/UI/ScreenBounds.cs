@@ -24,6 +24,14 @@ public readonly record struct ScreenBounds(double Left, double Top, double Width
 public interface IVirtualScreenProvider
 {
     ScreenBounds GetVirtualScreenBounds();
+
+    /// <summary>
+    /// The work area of each attached monitor, in the same units as <see cref="GetVirtualScreenBounds"/>, the
+    /// primary monitor first. The virtual screen is only the bounding box of the monitors: with monitors of
+    /// different sizes or positions it contains areas that no monitor shows (bs-gc9t). Empty when the monitors
+    /// cannot be read, and callers then fall back to the bounding box alone.
+    /// </summary>
+    IReadOnlyList<ScreenBounds> GetMonitorWorkAreas();
 }
 
 /// <summary>
@@ -40,4 +48,17 @@ public sealed class WpfVirtualScreenProvider : IVirtualScreenProvider
         SystemParameters.VirtualScreenTop,
         SystemParameters.VirtualScreenWidth,
         SystemParameters.VirtualScreenHeight);
+
+    public IReadOnlyList<ScreenBounds> GetMonitorWorkAreas()
+    {
+        try
+        {
+            return MonitorGeometry.WorkAreasInDeviceIndependentUnits(Win32MonitorEnumerator.Enumerate(), GetVirtualScreenBounds());
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or InvalidOperationException)
+        {
+            // Today's behaviour: the bounding box alone.
+            return [];
+        }
+    }
 }

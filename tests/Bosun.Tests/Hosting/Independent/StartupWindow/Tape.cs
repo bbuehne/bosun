@@ -3,7 +3,11 @@ namespace Bosun.Tests.Hosting.Independent.StartupWindow;
 /// <summary>What happened, across every double, in one order.</summary>
 internal enum Happened
 {
+    /// <summary>The test is about to raise a suspend. Bosun runs meanwhile and may not know of it yet.</summary>
     Suspend,
+
+    /// <summary>Bosun has been told: from here on no mount may be sent (I8).</summary>
+    SuspendSeen,
     Resume,
     ConfigPublished,
     RcdLaunched,
@@ -75,8 +79,10 @@ internal sealed class Tape
     public string Dump() => string.Join(Environment.NewLine, Entries);
 }
 
-/// <summary>One call held open until the test lets it go.</summary>
-internal sealed class Hold(string point)
+/// <summary>One call held open until the test lets it go, or until its caller gives up on it. With
+/// <paramref name="deaf"/> only the test ends it, and it then answers normally: a call that completes just as
+/// its caller cancels it.</summary>
+internal sealed class Hold(string point, bool deaf = false)
 {
     private readonly TaskCompletionSource entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -92,7 +98,7 @@ internal sealed class Hold(string point)
     internal Task PassAsync(CancellationToken cancellationToken)
     {
         entered.TrySetResult();
-        return released.Task.WaitAsync(cancellationToken);
+        return deaf ? released.Task : released.Task.WaitAsync(cancellationToken);
     }
 }
 
@@ -100,7 +106,7 @@ internal sealed class Hold(string point)
 /// Named places in the doubles where a call can be held. Points: <c>list</c> (mount/listmounts, which
 /// the supervisor's start calls before it looks at any host), <c>shallow:&lt;key&gt;</c>,
 /// <c>deep:&lt;key&gt;</c> (the pre-mount probe), <c>mount:&lt;key&gt;</c> (a mount/mount that has been
-/// sent) and <c>provision:&lt;key&gt;</c>. A hold catches the next call only.
+/// sent), <c>unmount:&lt;drive&gt;</c> (a mount/unmount that has been sent) and <c>provision:&lt;key&gt;</c>. A hold catches the next call only.
 /// </summary>
 internal sealed class Checkpoints
 {
@@ -108,11 +114,15 @@ internal sealed class Checkpoints
     private readonly Dictionary<string, Hold> armed = new(StringComparer.Ordinal);
     private readonly List<Hold> all = [];
 
-    public Hold Arm(string point)
+    public Hold Arm(string point) => Arm(point, deaf: false);
+
+    /// <param name="point">Where to hold the next call.</param>
+    /// <param name="deaf">See <see cref="Hold"/>.</param>
+    public Hold Arm(string point, bool deaf)
     {
         lock (gate)
         {
-            var hold = new Hold(point);
+            var hold = new Hold(point, deaf);
             armed[point] = hold;
             all.Add(hold);
             return hold;

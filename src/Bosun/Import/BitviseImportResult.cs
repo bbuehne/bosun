@@ -9,7 +9,8 @@ namespace Bosun.Import;
 /// <remarks>
 /// Deliberately partial. The profile format is undocumented and version-tagged, and ADR-019 is
 /// explicit that a full parse is not attempted: only the fields this class is confident about
-/// (hostname, username, and -- when it can be identified -- port) are returned. Everything else
+/// (hostname and username) are returned. The port is not read: it is always the SSH default, 22
+/// (bs-25g0). Everything else
 /// in the profile (port forwarding, the FTP bridge, window geometry) has no home here because
 /// Bosun has no model for it.
 /// </remarks>
@@ -28,9 +29,10 @@ public sealed class BitviseImportResult
     /// never a guess.</summary>
     public string? Username { get; init; }
 
-    /// <summary>The extracted port, or the SSH default (22) when a port could not be confidently
-    /// identified -- ADR-019 and bs-ww9.9's brief are explicit that guessing wrong is worse than
-    /// defaulting.</summary>
+    /// <summary>The port to pre-fill. <see cref="BitviseProfileParser"/> always reports the SSH
+    /// default (22), because the profile's own port is not read: its position in the format was
+    /// never verified (bs-25g0), and ADR-019 is explicit that guessing wrong is worse than
+    /// defaulting. The user is told to check it.</summary>
     public int Port { get; init; } = 22;
 
     /// <summary>The profile's self-reported version string (e.g. "Tunnelier 9.51"), if the header

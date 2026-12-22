@@ -372,7 +372,6 @@ public sealed class StartupOrchestratorTests
     private static StatusReadModel RowsFor(Harness harness) => new(
         harness.MountSupervisor,
         harness.Services.GetRequiredService<IHostConfigStore>(),
-        new Bosun.Tests.SessionMonitor.Fakes.FakeSessionMonitor(),
         new FakeTimeProvider(),
         Microsoft.Extensions.Logging.Abstractions.NullLogger<StatusReadModel>.Instance,
         () => harness.Orchestrator.Current.ProvisioningFailuresByHost);
@@ -694,7 +693,7 @@ public sealed class StartupOrchestratorTests
         var snapshot = harness.MountSupervisor.GetSnapshot().Single(h => h.HostKey == "nas");
         Assert.Equal(MountingUnavailableCause.RcloneUnhealthy, snapshot.MountUnavailableCause);
         var host = harness.Services.GetRequiredService<IHostConfigStore>().Current.Hosts["nas"];
-        var row = StatusDerivation.DeriveRow(snapshot, host, sessionCount: 0);
+        var row = StatusDerivation.DeriveRow(snapshot, host);
         Assert.DoesNotContain(fault!, row.StatusText, StringComparison.Ordinal);
         Assert.Contains("see banner", row.StatusText, StringComparison.Ordinal);
     }
@@ -1198,7 +1197,7 @@ public sealed class StartupOrchestratorTests
             hostname      = "{key}.example.internal"
             port          = 22
             user          = "someuser"
-            identity_file = "/fake/identity"
+            identity_file = "C:/fake/identity"
 
               [hosts.{key}.mount]
               mode = "none"
@@ -1220,7 +1219,7 @@ public sealed class StartupOrchestratorTests
             hostname      = "{key}.example.internal"
             port          = 22
             user          = "someuser"
-            identity_file = "/fake/identity"
+            identity_file = "C:/fake/identity"
 
               [hosts.{key}.mount]
               mode                 = "persistent"
@@ -1247,7 +1246,7 @@ public sealed class StartupOrchestratorTests
             hostname      = "{key}.example.internal"
             port          = 22
             user          = "someuser"
-            identity_file = "/fake/identity"
+            identity_file = "C:/fake/identity"
 
               [hosts.{key}.mount]
               mode                 = "on-demand"
@@ -1359,7 +1358,7 @@ public sealed class StartupOrchestratorTests
             services.AddLogging();
 
             // identityFileExists: _ => true -- every HostBlock() fixture uses a literal,
-            // non-existent "/fake/identity" path; the real existence check is
+            // non-existent "C:/fake/identity" path; the real existence check is
             // ConfigValidator's/HostConfigStoreTests' concern, not this file's.
             services.AddSingleton<IHostConfigStore>(sp => HostConfigStore.Load(
                 path: ConfigPath,

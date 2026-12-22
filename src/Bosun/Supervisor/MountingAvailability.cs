@@ -38,7 +38,7 @@ public readonly record struct MountingAvailability
     /// <summary>
     /// The causal sentence ADR-012 Decision 3 requires -- e.g. "WinFsp is not installed" -- never
     /// "mounting unavailable". Null when <see cref="IsAvailable"/>. Ready to be composed with a
-    /// host's drive letter by whatever renders it (E9, not built yet) into ADR-012's own worked
+    /// host's drive letter by whatever renders it (the window and the tray, E9) into ADR-012's own worked
     /// example: "P: is not mounted -- WinFsp is not installed".
     /// </summary>
     public string? Reason { get; private init; }

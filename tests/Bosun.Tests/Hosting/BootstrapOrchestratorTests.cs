@@ -59,6 +59,83 @@ public sealed class BootstrapOrchestratorTests : IDisposable
         expectedHost.Dispose();
     }
 
+    // -- bs-v7f3: a failure to take the single-instance lock is recorded and shown, not an unrecorded crash --
+
+    private sealed class ThrowingGuard : ISingleInstanceGuard
+    {
+        public bool IsOwned => false;
+
+        public bool TryAcquire() => throw new UnauthorizedAccessException("Access to the path 'Local\\Bosun' is denied.");
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private static BootstrapOrchestrator OrchestratorFor(
+        FakeCatastrophicStartupNotifier notifier, FakeBootstrapDiagnosticSink sink) =>
+        new(() => throw new InvalidOperationException("no host in this test"), notifier, sink, AlreadyPrimary());
+
+    [Fact]
+    public void TryBecomePrimary_RecordsAndShowsTheFailure_WhenTheLockCannotBeTaken()
+    {
+        var notifier = new FakeCatastrophicStartupNotifier();
+        var sink = new FakeBootstrapDiagnosticSink();
+        var singleInstance = new SingleInstanceOrchestrator(new ThrowingGuard(), new FakeInstanceActivationChannel());
+
+        var outcome = OrchestratorFor(notifier, sink).TryBecomePrimary(singleInstance);
+
+        Assert.Equal(PrimaryInstanceOutcome.Failed, outcome);
+        Assert.Equal(1, sink.CallCount);
+        Assert.IsType<UnauthorizedAccessException>(sink.LastException);
+        Assert.Equal(1, notifier.CallCount);
+        Assert.IsType<UnauthorizedAccessException>(notifier.LastException);
+    }
+
+    [Fact]
+    public void TryBecomePrimary_StillPresentsTheFailure_WhenTheDiagnosticSinkIsBroken()
+    {
+        var notifier = new FakeCatastrophicStartupNotifier();
+        var sink = new FakeBootstrapDiagnosticSink(throwOnRecord: new InvalidOperationException("sink is broken"));
+        var singleInstance = new SingleInstanceOrchestrator(new ThrowingGuard(), new FakeInstanceActivationChannel());
+
+        var outcome = OrchestratorFor(notifier, sink).TryBecomePrimary(singleInstance);
+
+        Assert.Equal(PrimaryInstanceOutcome.Failed, outcome);
+        Assert.Equal(1, notifier.CallCount);
+    }
+
+    [Fact]
+    public void TryBecomePrimary_ReportsPrimary_AndSaysNothing_WhenTheLockIsTaken()
+    {
+        var notifier = new FakeCatastrophicStartupNotifier();
+        var sink = new FakeBootstrapDiagnosticSink();
+        var singleInstance = new SingleInstanceOrchestrator(
+            new FakeSingleInstanceGuard(acquireResult: true), new FakeInstanceActivationChannel());
+
+        var outcome = OrchestratorFor(notifier, sink).TryBecomePrimary(singleInstance);
+
+        Assert.Equal(PrimaryInstanceOutcome.Primary, outcome);
+        Assert.Equal(0, notifier.CallCount);
+        Assert.Equal(0, sink.CallCount);
+    }
+
+    [Fact]
+    public void TryBecomePrimary_ReportsAlreadyRunning_WithoutAnyDialog_WhenAnotherCopyHoldsTheLock()
+    {
+        var notifier = new FakeCatastrophicStartupNotifier();
+        var sink = new FakeBootstrapDiagnosticSink();
+        var channel = new FakeInstanceActivationChannel();
+        var singleInstance = new SingleInstanceOrchestrator(new FakeSingleInstanceGuard(acquireResult: false), channel);
+
+        var outcome = OrchestratorFor(notifier, sink).TryBecomePrimary(singleInstance);
+
+        Assert.Equal(PrimaryInstanceOutcome.AlreadyRunning, outcome);
+        Assert.Equal(1, channel.RequestActivationCallCount);
+        Assert.Equal(0, notifier.CallCount);
+        Assert.Equal(0, sink.CallCount);
+    }
+
     [Fact]
     public void TryCreateHost_Throws_WhenSingleInstancePrimacyWasNotEstablished()
     {

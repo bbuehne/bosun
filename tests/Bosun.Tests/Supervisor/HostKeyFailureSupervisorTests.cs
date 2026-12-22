@@ -146,7 +146,7 @@ public sealed class HostKeyFailureSupervisorTests
 
         await harness.StartAsync();
 
-        var row = StatusDerivation.DeriveRow(harness.Snapshot("prod"), host, sessionCount: 0);
+        var row = StatusDerivation.DeriveRow(harness.Snapshot("prod"), host);
 
         Assert.Equal(StatusCategory.MountFailing, row.Category);
         Assert.Equal($"P: is not mounted -- {HostKeyFailure.Describe(HostKeyFailureKind.UnknownKey)}", row.StatusText);

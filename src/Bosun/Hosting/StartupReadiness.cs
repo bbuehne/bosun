@@ -36,9 +36,9 @@ public enum ConfigReadinessState
 /// -&gt; adopt-or-clear existing mounts -&gt; run the supervisor</c>
 /// completes -- never by throwing. A failed step disables what depends on it (see
 /// <see cref="MountBlockedReason"/>) and leaves everything else in this record describing
-/// whatever the still-running steps produced. E9 (not built yet) reads this to drive the tray
-/// icon and status window; ADR-012 Decision 3 forbids "some features unavailable" as a message,
-/// so <see cref="MountBlockedReason"/> exists to give E9 a specific, causal sentence per host
+/// whatever the still-running steps produced. The tray icon and status window (E9) read this;
+/// ADR-012 Decision 3 forbids "some features unavailable" as a message, so
+/// <see cref="MountBlockedReason"/> exists to give them a specific, causal sentence per host
 /// instead -- e.g. "P: is not mounted -- WinFsp is not installed".
 /// </summary>
 public sealed record StartupReadiness

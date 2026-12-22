@@ -1,4 +1,5 @@
 using Bosun.Health;
+using Bosun.Rclone;
 using Bosun.Rclone.Process;
 using Bosun.Supervisor;
 using Bosun.Watchdog;
@@ -41,14 +42,36 @@ namespace Bosun.Repair;
 /// </remarks>
 public sealed class RepairCommands
 {
+    /// <summary>The longest <c>probe_timeout_seconds</c> the configuration allows (kept in step with
+    /// <c>ConfigValidator</c>'s own limit, which is private). A repair does not know the configured value, so it
+    /// budgets for the worst.</summary>
+    private static readonly TimeSpan LongestProbeTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>Slack for the supervisor's own bookkeeping and for a command queued behind another.</summary>
+    private static readonly TimeSpan SupervisorSlack = TimeSpan.FromSeconds(10);
+
     /// <summary>
-    /// How long "Unmount all" waits for the supervisor before giving up and telling the user. 90 seconds:
-    /// a drain that is confirmed returns within the 10 s unmount timeout per host, and one that cannot be
-    /// confirmed does not hold the command (it keeps retrying on its own schedule), so anything past this
-    /// is a supervisor that is not answering. The watchdog restarts a stalled one after 3 minutes; the
-    /// user should not be left looking at a button that does nothing for that long.
+    /// How long "Unmount all" waits for the supervisor before it stops waiting and tells the user (bs-745r). The
+    /// command works through the hosts one at a time, so the limit is the sum of what each can legitimately take,
+    /// from the timeouts of the calls it makes, not a fixed number:
+    /// <list type="bullet">
+    /// <item>A mounted host is drained in one step: <c>mount/unmount</c> and the <c>mount/listmounts</c> that
+    /// verifies it, and, because the first call may itself have outlasted the drain's own limit, the forced
+    /// unmount and its verification once more. A drain that still is not confirmed does not hold the command (it
+    /// retries on its own schedule).</item>
+    /// <item>Every other enabled host is re-probed in the command: a shallow probe, the deep probe before a mount, and,
+    /// for a host that was waiting to retry a failed mount, the <c>mount/mount</c> itself. A host drained here is
+    /// re-enabled afterwards, outside the command.</item>
+    /// </list>
+    /// Past this the supervisor cannot be doing what it was asked: it is stalled, or its rcd is. The watchdog restarts
+    /// a stalled supervisor after 3 minutes, which is longer than a few hosts need on a healthy machine.
     /// </summary>
-    public static readonly TimeSpan SupervisorTimeout = TimeSpan.FromSeconds(90);
+    public static TimeSpan SupervisorTimeoutFor(int mountedHosts, int otherEnabledHosts)
+    {
+        var drain = (RcloneClient.UnmountTimeout + RcloneClient.ListMountsTimeout) * 2;
+        var reprobe = (LongestProbeTimeout * 2) + RcloneClient.MountTimeout;
+        return (drain * Math.Max(mountedHosts, 0)) + (reprobe * Math.Max(otherEnabledHosts, 0)) + SupervisorSlack;
+    }
 
     private readonly IMountSupervisor supervisor;
     private readonly Func<IRcloneProcessRestarter?> rclone;
@@ -207,9 +230,10 @@ public sealed class RepairCommands
                 mounted.Count,
                 DescribeHealth());
 
+            var limit = SupervisorTimeoutFor(mounted.Count, EnabledHostsNotMounted());
             using var timeout = new CancellationTokenSource();
             using var timer = timeProvider.CreateTimer(
-                static state => ((CancellationTokenSource)state!).Cancel(), timeout, SupervisorTimeout, Timeout.InfiniteTimeSpan);
+                static state => ((CancellationTokenSource)state!).Cancel(), timeout, limit, Timeout.InfiniteTimeSpan);
 
             try
             {
@@ -218,11 +242,16 @@ public sealed class RepairCommands
             catch (OperationCanceledException) when (timeout.IsCancellationRequested)
             {
                 logger?.LogError(
-                    "Repair: the supervisor did not accept 'unmount all and re-probe' within {Timeout}; it may be stalled",
-                    SupervisorTimeout);
+                    "Repair: 'unmount all and re-probe' did not finish within {Timeout}; the supervisor may be stalled. The " +
+                    "request is cancelled: it stops before the next host if it has started, and does not run if it has not",
+                    limit);
+                // Not "nothing was unmounted": the supervisor may have drained some hosts before it stopped
+                // answering, and the request may have been working through them when the limit passed.
                 prompt.ShowError(
                     "Unmount all & re-probe",
-                    "Bosun's mount supervisor did not respond, so nothing was unmounted. It may be stalled. Use Restart Bosun.");
+                    "Unmount all & re-probe did not finish within " + (int)limit.TotalSeconds + " seconds, so Bosun stopped waiting for it. " +
+                    "Some drives may already be unmounted, and Bosun's mount supervisor may be stalled. " +
+                    "The Bosun window shows what is mounted now. If a drive stays stuck, use Restart Bosun.");
                 return;
             }
 
@@ -248,7 +277,9 @@ public sealed class RepairCommands
         }
         catch (SupervisorStoppedException ex)
         {
-            Fail("Unmount all & re-probe", "Bosun's mount supervisor has stopped, so nothing was unmounted. Use Restart Bosun.", ex);
+            // The supervisor's loop ended (bs-6to): a command waiting on it is failed, which may be before or after it
+            // began. Say that it could not finish, not that nothing happened.
+            Fail("Unmount all & re-probe", "Bosun's mount supervisor has stopped, so the repair could not finish. Use Restart Bosun.", ex);
         }
         catch (Exception ex)
         {
@@ -372,6 +403,22 @@ public sealed class RepairCommands
         catch (Exception promptEx)
         {
             logger?.LogError(promptEx, "Could not show the failure of '{Title}' to the user", title);
+        }
+    }
+
+    /// <summary>How many enabled hosts are not mounted, from the supervisor's read-only snapshot: the hosts the
+    /// repair re-probes itself.</summary>
+    private int EnabledHostsNotMounted()
+    {
+        try
+        {
+            return supervisor.GetSnapshot().Count(h =>
+                h.AdministrativelyEnabled && h.State is not (MountState.Mounted or MountState.Mounting));
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Repair: could not read the hosts from the supervisor snapshot");
+            return 0;
         }
     }
 

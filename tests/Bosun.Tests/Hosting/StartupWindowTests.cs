@@ -267,7 +267,9 @@ public sealed class StartupWindowTests
         Assert.Equal(new[] { "P:" }, h.RcloneClient.UnmountCalls);
         Assert.Empty(h.RcloneClient.MountCalls);
         Assert.Equal(MountState.Disabled, h.Snapshot("nas").State);
-        Assert.Equal(MountState.Ready, h.Snapshot("backup").State);
+        // The suspend cut the probe the start was in (bs-v3ka), so the host was never answered and is left
+        // Disabled for the resume, not Ready.
+        Assert.Equal(MountState.Disabled, h.Snapshot("backup").State);
 
         // And nothing is lost: the resume brings both back.
         h.EventSource.RaiseResume();
@@ -344,13 +346,13 @@ public sealed class StartupWindowTests
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start.WaitAsync(Guard));
 
-        // The system-event adapter and its source are gone; a config reload or an rclone status
-        // change now reaches nothing.
+        // The system-event adapter and its source are gone, and so is rclone (bs-xpx3: a cancelled start is torn
+        // down like a shutdown); a config reload or an rclone status change now reaches nothing.
         Assert.True(h.EventSource.Disposed);
         var provisioned = h.Provisioner.EnsureRemoteCalls.Count;
         h.ConfigStore.Publish(ConfigParser.Parse(ValidConfig(Persistent("nas", "P:"), Persistent("backup", "Q:")), "edit"));
         h.Launcher.EnqueueSuccess(new FakeRcloneProcessHandle());
-        Assert.True(await h.RcloneService.RestartAsync());
+        Assert.False(await h.RcloneService.RestartAsync());
         await h.Orchestrator.WhenRcloneReconciledAsync().WaitAsync(Guard);
         Assert.Equal(provisioned, h.Provisioner.EnsureRemoteCalls.Count);
     }
@@ -365,7 +367,7 @@ public sealed class StartupWindowTests
         hostname      = "{key}.example.internal"
         port          = 22
         user          = "someuser"
-        identity_file = "/fake/identity"
+        identity_file = "C:/fake/identity"
 
           [hosts.{key}.mount]
           mode                 = "persistent"

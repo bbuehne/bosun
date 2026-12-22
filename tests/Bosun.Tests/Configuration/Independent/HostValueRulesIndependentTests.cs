@@ -485,7 +485,7 @@ public sealed class HostValueRulesIndependentTests
         ["double-quote-inside"] = "C:\\keys\\\"id\"",
         ["double-quote-breakout"] = "~/.ssh/id_ed25519\" & calc & \"",
         ["double-quote-trailing"] = "~/.ssh/id_ed25519\"",
-        ["percent-variable"] = @"%USERPROFILE%\.ssh\id_ed25519",
+        ["percent-variable"] = @"C:\keys\%USERPROFILE%\id_ed25519", // bs-98hb: a leading %VAR% is also "not absolute"; keep this one rule
         ["percent-lone"] = @"C:\keys\100%\id",
         ["percent-for-variable"] = @"C:\keys\%n\id",
         ["bang"] = @"C:\keys\wow!\id",
@@ -493,7 +493,7 @@ public sealed class HostValueRulesIndependentTests
         ["trailing-lf"] = "~/.ssh/id_ed25519\n",
         ["trailing-crlf"] = "~/.ssh/id_ed25519\r\n",
         ["trailing-cr"] = "~/.ssh/id_ed25519\r",
-        ["leading-lf"] = "\n~/.ssh/id_ed25519",
+        ["lf-inside"] = "~/.ssh/\nid_ed25519", // bs-98hb: a LEADING newline would also be "not absolute"
         ["tab"] = "~/.ssh/id\ted25519",
         ["nul"] = "~/.ssh/id\0ed25519",
         ["escape"] = "~/.ssh/id_ed25519\u001B",
@@ -540,7 +540,7 @@ public sealed class HostValueRulesIndependentTests
             Hostname = "nas example",
             User = "-root",
             Port = 0,
-            IdentityFile = @"%USERPROFILE%\.ssh\id_ed25519",
+            IdentityFile = @"C:\keys\%USERPROFILE%\id_ed25519",
             Session = new SessionConfig { Tmux = true, TmuxSession = "a b" },
         };
 

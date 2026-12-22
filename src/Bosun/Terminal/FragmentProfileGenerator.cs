@@ -56,15 +56,28 @@ public static class FragmentProfileGenerator
     public const string DefaultTmuxSession = "main";
 
     /// <summary>
-    /// Small fixed cap on <see cref="WrapWithReconnectLoop"/>'s retry count (bs-ew1). Necessary
-    /// because the loop's own retry condition ("exit code &gt;= 255") cannot distinguish a dropped
-    /// connection (exactly 255) from <c>ssh.exe</c> failing to launch at all -- verified against a
-    /// real <c>cmd.exe</c>: a not-found command sets <c>errorlevel</c> to 9009, which is also
-    /// &gt;= 255, so an uncapped loop retries a permanently-broken invocation forever with nothing
-    /// ever surfaced in the tab. This is a maintainer recommendation on an open decision, not a
-    /// settled one -- trivially reverted to an unbounded loop if preferred.
+    /// How many attempts in a row may fail quickly before <see cref="WrapWithReconnectLoop"/> gives up
+    /// (bs-ew1, reshaped by bs-ghrz). An attempt "fails quickly" when ssh exits with 255 after running
+    /// for less than <see cref="ReconnectStableSeconds"/>; a connection that lasted longer than that
+    /// starts the count again, so a tab that survives several separate drops is never ended by the
+    /// total. The cap exists to stop endless retries when something is wrong that waiting does not fix
+    /// (a host that is down, a refused key). A missing <c>ssh.exe</c> does not need the cap: that is
+    /// recognised by its own exit code and stops at once.
     /// </summary>
     public const int MaxReconnectAttempts = 5;
+
+    /// <summary>The pause before the first reconnect, in seconds (bs-ghrz). It doubles for each
+    /// further quick failure: 5, 10, 20 and 40 seconds between the five attempts, about 75 seconds
+    /// in all, long enough for a network to come back after a drop or a resume.</summary>
+    public const int ReconnectFirstPauseSeconds = 5;
+
+    /// <summary>A connection that ran at least this long, in seconds, counts as having worked: the
+    /// failure count and the pause start again from the beginning (bs-ghrz).</summary>
+    public const int ReconnectStableSeconds = 60;
+
+    /// <summary>The exit code <c>cmd.exe</c> gives for "command not found" (here <c>ssh</c> is not on
+    /// PATH). It is at least 255, so the first form of the loop retried it like a dropped connection.</summary>
+    private const int CmdCommandNotFoundExitCode = 9009;
 
     /// <summary>
     /// Builds the whole fragment document -- one profile per host in <paramref name="hosts"/>,
@@ -192,12 +205,41 @@ public static class FragmentProfileGenerator
     }
 
     /// <summary>
-    /// Wraps <paramref name="sshInvocation"/> in a <c>cmd.exe</c> loop that retries on exit code 255
-    /// (dropped connection) and stops on anything else, including 0 (user typed <c>exit</c>), up to
-    /// <see cref="MaxReconnectAttempts"/> tries -- docs/CONFIG-SCHEMA.md's <c>session.reconnect</c>
-    /// row.
+    /// Wraps <paramref name="sshInvocation"/> in a <c>cmd.exe</c> loop that reconnects when the
+    /// connection drops (exit code 255), waits longer before each further quick failure, and stops
+    /// on anything else -- docs/CONFIG-SCHEMA.md's <c>session.reconnect</c> row.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// <b>What the loop does (bs-ghrz).</b> After each run of ssh it reads the exit code and the
+    /// clock. Exit 0 or any code other than 255 ends the loop with that code (the user typed
+    /// <c>exit</c>, or ssh refused something reconnecting cannot fix). Exit 9009 -- <c>cmd.exe</c>'s
+    /// "command not found" -- prints that <c>ssh.exe</c> was not found and stops at once. Exit 255 is
+    /// a dropped connection: if the run lasted <see cref="ReconnectStableSeconds"/> or longer the
+    /// failure count and the pause start again, then the count goes up by one; at
+    /// <see cref="MaxReconnectAttempts"/> quick failures in a row the loop gives up with the last exit
+    /// code; otherwise it prints a one-line notice and pauses for <see cref="ReconnectFirstPauseSeconds"/>
+    /// seconds, doubling each time, before the next attempt.
+    /// </para>
+    /// <para>
+    /// <b>The pause is <c>ping -n N+1 127.0.0.1</c>, not <c>timeout</c>.</b> <c>timeout.exe</c> reads the
+    /// console's input and fails at once ("Input redirection is not supported") when stdin is not a
+    /// console, which would turn the pause into no pause. <c>ping</c> against loopback needs no
+    /// input, sends one echo per second, and Ctrl+C ends it (checked in a real console, see the
+    /// bs-ghrz notes), so the wait stays interruptible. Ctrl+C reaches the loop only while ssh is not
+    /// running: ssh puts the console in raw mode and sends Ctrl+C to the remote side.
+    /// </para>
+    /// <para>
+    /// <b>How "lasted long enough" is measured.</b> <c>cmd.exe</c> has no clock but <c>%TIME%</c>, so the
+    /// loop reads it (with <c>!TIME!</c>, because <c>%TIME%</c> would be expanded once, before the loop
+    /// runs) before and after ssh and converts both to seconds since midnight. Limits, all harmless:
+    /// a run that crosses midnight is corrected by adding a day, a run longer than 24 hours reads as
+    /// shorter (it then counts as one quick failure, nothing worse), and a clock change during a run
+    /// skews that one measurement. A blank-padded hour (<c> 9:05</c>) is padded with a zero first, and
+    /// the digits are read with a leading 1 so that 08 and 09 are not taken as octal. The field
+    /// positions (HH:MM:SS) are the same in every Windows locale; only the separators differ, and the
+    /// loop does not read them.
+    /// </para>
     /// <para>
     /// <b>Why this doesn't change what E8 sees.</b> Terminal's <c>commandline</c> field launches a
     /// process directly (no shell interprets it) -- so a retry loop needs an actual shell to host
@@ -215,45 +257,51 @@ public static class FragmentProfileGenerator
     /// not this method's, into the parser.
     /// </para>
     /// <para>
-    /// <b>Why bounded (bs-ew1).</b> The original unbounded loop (<c>for /l %n in (1,0,2)</c>, a step
-    /// of 0 so the counter never advances and the loop never ends on its own) relied on <c>if not
-    /// errorlevel 255 exit /b</c> to stop it -- but that comparison is "&gt;=", not "==" (see below),
-    /// so it stops on ANY exit code &lt; 255, not specifically on 0 or specifically on 255. If
-    /// <c>ssh.exe</c> cannot be launched at all (not on PATH, typo'd config key), verified against a
-    /// real <c>cmd.exe</c> shows <c>errorlevel</c> becomes 9009 -- Windows' own "command not
-    /// recognised" code -- which is itself &gt;= 255, so the loop treats "ssh does not exist" exactly
-    /// like "connection dropped" and retries it forever, with nothing ever surfaced in the tab beyond
-    /// cmd.exe's own one-line "is not recognized" message repeating silently off the top of
-    /// scrollback. Capping at <see cref="MaxReconnectAttempts"/> turns that into a bounded, visible
-    /// failure: after the cap, the tab prints the last exit code and exits, instead of scrolling
-    /// forever.
+    /// <b>Why exit 255 is compared with "neq", not "errorlevel 255" (bs-ew1, bs-ghrz).</b> <c>if errorlevel
+    /// 255</c> is "greater than or equal to 255", so it also matches 9009 and would retry a missing
+    /// <c>ssh.exe</c> forever (verified against a real <c>cmd.exe</c>). The loop copies the code into
+    /// a variable straight after ssh returns and compares it for equality with 255 and with 9009.
     /// </para>
     /// <para>
-    /// <c>if not errorlevel 255 exit /b !errorlevel!</c> relies on ssh's exit code never exceeding
-    /// 255 (the standard POSIX exit-code range, which <c>cmd.exe</c>'s <c>errorlevel</c> comparison
-    /// treats as "&gt;=" rather than "=="): since nothing in that range can exceed 255, this is
-    /// equivalent to "exit code was less than 255", i.e. anything other than the dropped-connection
-    /// code, matching the exact two-code contract in docs/CONFIG-SCHEMA.md.
-    /// </para>
-    /// <para>
-    /// <b>Two non-obvious <c>cmd.exe</c> quirks this depends on, both verified against a real
+    /// <b>Three non-obvious <c>cmd.exe</c> quirks this depends on, verified against a real
     /// <c>cmd.exe</c> in a throwaway script (never committed, never touching this repo).</b>
     /// (1) When this whole string is launched via <c>cmd.exe /d /c "..."</c> -- a single command
     /// line, not a <c>.bat</c> file -- plain <c>%errorlevel%</c> substitution happens ONCE, at parse
     /// time, for the entire line, before anything in it has run; it is therefore always stale (here,
     /// always 0). Delayed expansion (<c>/v:on</c>, and <c>!errorlevel!</c> instead of
-    /// <c>%errorlevel%</c>) is required to read the real, current value -- <c>if errorlevel N</c>
-    /// itself is unaffected either way, since that is a built-in runtime test, not a variable
-    /// substitution. (2) An un-parenthesized <c>if condition action</c> followed by <c>&amp;
-    /// nextStatement</c>, in this same single-line context, does NOT let <c>nextStatement</c> run
-    /// unconditionally the way it would inside a <c>.bat</c> file -- when the condition is false, the
-    /// <c>&amp;</c>-chained statement after it is swallowed along with the untaken branch. Every
-    /// <c>if</c> below is therefore wrapped in its own outer parens (<c>(if ... (...))</c>) so it
-    /// cannot absorb what follows it.
+    /// <c>%errorlevel%</c>) is required to read the real, current value. (2) An un-parenthesized
+    /// <c>if condition action</c> followed by <c>&amp; nextStatement</c>, in this same single-line
+    /// context, does NOT let <c>nextStatement</c> run unconditionally the way it would inside a
+    /// <c>.bat</c> file -- when the condition is false, the <c>&amp;</c>-chained statement after it is
+    /// swallowed along with the untaken branch. Every <c>if</c> below is therefore wrapped in its own
+    /// outer parens so it cannot absorb what follows it. (3) <c>set /a</c> prints its result when it
+    /// is not inside a batch file, so every <c>set /a</c> carries a <c>&gt;nul</c> in front of it (in
+    /// front, because a digit directly before <c>&gt;</c> would be read as a file handle).
+    /// </para>
+    /// <para>
+    /// The text of every message avoids <c>( ) &amp; | &lt; &gt; ^ % !</c>, which <c>cmd.exe</c> would
+    /// read inside the loop.
     /// </para>
     /// </remarks>
-    private static string WrapWithReconnectLoop(string sshInvocation) =>
-        $"cmd.exe /d /v:on /c \"for /l %n in (1,1,{MaxReconnectAttempts}) do ({sshInvocation} & " +
-        "(if not errorlevel 255 (exit /b !errorlevel!)) & " +
-        $"(if %n=={MaxReconnectAttempts} (echo Bosun: giving up after {MaxReconnectAttempts} attempts -- last exit code !errorlevel! & exit /b !errorlevel!)))\"";
+    internal static string WrapWithReconnectLoop(string sshInvocation) =>
+        "cmd.exe /d /q /v:on /c \"" +
+        $"set f=0& set w={ReconnectFirstPauseSeconds}& " +
+        "for /l %n in (1,0,2) do (" +
+        // Start time, then ssh, then its exit code and the end time, with nothing in between that could change them.
+        "set t0=!time: =0!& " + sshInvocation + " & set rc=!errorlevel!& set t1=!time: =0!& " +
+        $"(if !rc!=={CmdCommandNotFoundExitCode} (echo Bosun: ssh.exe was not found -- install the Windows OpenSSH client or add it to PATH & exit /b {CmdCommandNotFoundExitCode})) & " +
+        "(if !rc! neq 255 (exit /b !rc!)) & " +
+        // Seconds ssh ran, via seconds since midnight; +1 day if the clock wrapped.
+        ">nul set /a \"e=(1!t1:~0,2!-100)*3600+(1!t1:~3,2!-100)*60+(1!t1:~6,2!-100), " +
+        "b=(1!t0:~0,2!-100)*3600+(1!t0:~3,2!-100)*60+(1!t0:~6,2!-100), d=e-b\" & " +
+        "(if !d! lss 0 (>nul set /a d+=86400)) & " +
+        // A connection that lasted starts the count and the pause again.
+        $"(if !d! geq {ReconnectStableSeconds} (set f=0& set w={ReconnectFirstPauseSeconds})) & " +
+        ">nul set /a f+=1 & " +
+        $"(if !f! geq {MaxReconnectAttempts} (echo Bosun: giving up after {MaxReconnectAttempts} failed attempts in a row -- last exit code !rc! & exit /b !rc!)) & " +
+        "echo Bosun: connection lost -- reconnecting in !w! s -- Ctrl+C to stop & " +
+        ">nul set /a pn=w+1 & " +
+        "ping -n !pn! 127.0.0.1 >nul & " +
+        ">nul set /a w*=2" +
+        ")\"";
 }

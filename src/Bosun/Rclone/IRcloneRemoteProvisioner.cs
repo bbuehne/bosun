@@ -10,13 +10,10 @@ namespace Bosun.Rclone;
 /// <c>mount.mode = "none"</c>.
 /// </summary>
 /// <remarks>
-/// <b>Not wired into any startup path yet.</b> E3 builds and tests this in isolation; deciding
-/// WHEN it runs (once at startup before probing begins? again on every config reload? on rcd
-/// restart, per docs/ARCHITECTURE.md §6's "rclone rcd dies" row?) is bootstrap/orchestration
-/// logic that belongs to whichever epic wires the whole app together (E5's supervisor bootstrap
-/// or E7). Calling <see cref="EnsureAllRemotesAsync"/> before probing starts, and again whenever
-/// <c>IHostConfigStore.ConfigChanged</c> fires, is the obvious shape, but it is not this epic's
-/// place to guess at that orchestration -- see CLAUDE.md's "ask before inventing behaviour".
+/// <b>Who calls it.</b> This interface only writes remotes; WHEN it runs is not decided here.
+/// <c>RemoteProvisioningCoordinator</c> (Hosting) is the one caller: startup, an rclone recovery,
+/// a config change, a resume and its retry timer all come through it (ADR-012's amendment of
+/// 2026-12-21).
 /// </remarks>
 public interface IRcloneRemoteProvisioner
 {

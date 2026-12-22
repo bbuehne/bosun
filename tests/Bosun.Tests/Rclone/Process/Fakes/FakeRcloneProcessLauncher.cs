@@ -22,6 +22,10 @@ internal sealed class FakeRcloneProcessLauncher : IRcloneProcessLauncher
     public void EnqueueLaunchFailure() =>
         _script.Enqueue(() => throw new RcloneProcessLaunchException("rclone", new InvalidOperationException("boom")));
 
+    /// <summary>The next <see cref="Start"/> throws <paramref name="exception"/> as it is, whatever its type (the
+    /// two launch failures above are the types the service expects; this is for the ones it does not).</summary>
+    public void EnqueueException(Exception exception) => _script.Enqueue(() => throw exception);
+
     public IRcloneProcessHandle Start(RcloneProcessStartInfo startInfo)
     {
         StartCalls.Add(startInfo);

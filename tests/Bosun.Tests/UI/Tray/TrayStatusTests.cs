@@ -23,6 +23,36 @@ public sealed class TrayStatusTests
         Issues = issues.Select(i => new HealthIssue(i.Code, i.Severity, i.Title, "detail", T0)).ToList(),
     };
 
+    // -- bs-v7f3: the tray icon that stands in while the host is still starting --
+
+    [Fact]
+    public void The_starting_status_says_so_and_is_not_an_alarm()
+    {
+        var status = TrayStatus.Starting;
+
+        Assert.Contains("starting", status.Tooltip, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(AggregateHealth.Healthy, status.IconHealth);
+        Assert.True(status.Tooltip.Length <= TrayStatus.MaxTooltipLength);
+    }
+
+    [Fact]
+    public void The_starting_status_is_what_Compose_gives_for_an_app_that_is_still_starting()
+    {
+        var starting = new AppHealth { Level = HealthLevel.Ok, Issues = [], IsStarting = true };
+
+        Assert.Equal(TrayStatus.Compose(AggregateHealth.Healthy, starting, NoRows), TrayStatus.Starting);
+    }
+
+    [Fact]
+    public void The_window_unavailable_status_is_degraded_and_fits_the_shell_limit()
+    {
+        var status = TrayStatus.WindowUnavailable;
+
+        Assert.Equal(AggregateHealth.Degraded, status.IconHealth);
+        Assert.Contains("window", status.Tooltip, StringComparison.OrdinalIgnoreCase);
+        Assert.True(status.Tooltip.Length <= TrayStatus.MaxTooltipLength);
+    }
+
     [Fact]
     public void A_healthy_app_and_healthy_hosts_keep_the_existing_healthy_tooltip()
     {

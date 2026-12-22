@@ -2,7 +2,6 @@ using Bosun.Configuration;
 using Bosun.Diagnostics;
 using Bosun.Health;
 using Bosun.Hosting;
-using Bosun.SessionMonitor;
 using Bosun.Supervisor;
 using Bosun.Watchdog;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,8 +15,7 @@ namespace Bosun.UI;
 /// </summary>
 /// <remarks>
 /// A property that is not nullable is always usable: when the real service could not be resolved it
-/// holds an inert stand-in (<see cref="UnavailableMountSupervisor"/>, <see cref="EmptyHostConfigStore"/>,
-/// <see cref="NoSessionMonitor"/>). The nullable ones are optional features the UI already knows how to
+/// holds an inert stand-in (<see cref="UnavailableMountSupervisor"/>, <see cref="EmptyHostConfigStore"/>). The nullable ones are optional features the UI already knows how to
 /// run without (the host editor, "Copy diagnostics").
 /// </remarks>
 public sealed record UserInterfaceDependencies
@@ -25,8 +23,6 @@ public sealed record UserInterfaceDependencies
     public required IMountSupervisor Supervisor { get; init; }
 
     public required IHostConfigStore ConfigStore { get; init; }
-
-    public required ISessionMonitor SessionMonitor { get; init; }
 
     public required TimeProvider TimeProvider { get; init; }
 
@@ -102,7 +98,6 @@ public static class UserInterfaceDependencyResolver
 
         var configStore = TryResolve<IHostConfigStore>(services, logger, "the host config store", out var configStoreOk);
         var supervisor = TryResolve<IMountSupervisor>(services, logger, "the mount supervisor", out var supervisorOk);
-        var sessionMonitor = TryResolve<ISessionMonitor>(services, logger, "the session monitor", out _, LogLevel.Warning);
 
         // bs-qwv: optional. The orchestrator is the one place that knows which hosts' remotes could
         // not be provisioned; the status rows read it live. Absent, the rows show no such failure.
@@ -116,7 +111,6 @@ public static class UserInterfaceDependencyResolver
                 : () => startup.Current.ProvisioningFailuresByHost,
             Supervisor = supervisor ?? new UnavailableMountSupervisor(),
             ConfigStore = configStore ?? new EmptyHostConfigStore(),
-            SessionMonitor = sessionMonitor ?? new NoSessionMonitor(),
             // The system clock is what the container would have handed out (BosunHostFactory registers
             // TimeProvider.System), and the unregistered TimeProvider is the very fault bs-4js was
             // found with -- so a missing registration must not be what stops the UI.

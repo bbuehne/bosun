@@ -7,13 +7,11 @@ using Bosun.Hosting;
 using Bosun.Rclone.Process;
 using Bosun.Probe;
 using Bosun.Rclone;
-using Bosun.SessionMonitor;
 using Bosun.Status;
 using Bosun.Supervisor;
 using Bosun.Tests.Diagnostics.Fakes;
 using Bosun.Tests.Rclone.Fakes;
 using Bosun.Tests.Rclone.Process.Fakes;
-using Bosun.Tests.SessionMonitor.Fakes;
 using Bosun.Tests.Supervisor.Support;
 using Bosun.Tests.Supervisor.Fakes;
 using Bosun.Tests.UI.Tray.Fakes;
@@ -70,17 +68,14 @@ public sealed class UserInterfaceDependencyResolverTests : IDisposable
     {
         var supervisor = new UnavailableMountSupervisor(); // any IMountSupervisor instance will do
         var store = new EmptyHostConfigStore();
-        var sessions = new FakeSessionMonitor();
         var services = BaseServices();
         services.AddSingleton<IMountSupervisor>(supervisor);
         services.AddSingleton<IHostConfigStore>(store);
-        services.AddSingleton<ISessionMonitor>(sessions);
 
         var deps = Resolve(services);
 
         Assert.Same(supervisor, deps.Supervisor);
         Assert.Same(store, deps.ConfigStore);
-        Assert.Same(sessions, deps.SessionMonitor);
         Assert.False(deps.SupervisorIsStandIn);
         Assert.False(deps.ConfigStoreIsStandIn);
     }
@@ -90,7 +85,6 @@ public sealed class UserInterfaceDependencyResolverTests : IDisposable
     {
         var services = BaseServices();
         services.AddSingleton<IHostConfigStore>(new EmptyHostConfigStore());
-        services.AddSingleton<ISessionMonitor>(new FakeSessionMonitor());
         services.AddSingleton<IMountSupervisor>(_ => throw new InvalidOperationException("supervisor cannot be built"));
 
         var deps = Resolve(services);
@@ -99,7 +93,6 @@ public sealed class UserInterfaceDependencyResolverTests : IDisposable
         Assert.IsType<UnavailableMountSupervisor>(deps.Supervisor);
         // Everything that did resolve is kept: the failure costs one capability, not the lot.
         Assert.False(deps.ConfigStoreIsStandIn);
-        Assert.IsType<FakeSessionMonitor>(deps.SessionMonitor);
     }
 
     [Fact]
@@ -148,7 +141,6 @@ public sealed class UserInterfaceDependencyResolverTests : IDisposable
         services.AddSingleton<IHostConfigStore>(
             _ => throw new InvalidConfigException("hosts.toml", ["line 3, column 1: unexpected token"]));
         services.AddSingleton<IMountSupervisor>(sp => { _ = sp.GetRequiredService<IHostConfigStore>(); return new UnavailableMountSupervisor(); });
-        services.AddSingleton<ISessionMonitor>(sp => { _ = sp.GetRequiredService<IHostConfigStore>(); return new FakeSessionMonitor(); });
         services.AddSingleton<IHostConfigWriter>(sp => { _ = sp.GetRequiredService<IHostConfigStore>(); return null!; });
 
         var deps = Resolve(services);
@@ -156,7 +148,6 @@ public sealed class UserInterfaceDependencyResolverTests : IDisposable
         Assert.True(deps.ConfigStoreIsStandIn);
         Assert.True(deps.SupervisorIsStandIn);
         Assert.IsType<EmptyHostConfigStore>(deps.ConfigStore);
-        Assert.IsType<NoSessionMonitor>(deps.SessionMonitor);
         Assert.Null(deps.ConfigWriter); // no editor that cannot save
     }
 
@@ -167,7 +158,6 @@ public sealed class UserInterfaceDependencyResolverTests : IDisposable
 
         Assert.True(deps.SupervisorIsStandIn);
         Assert.True(deps.ConfigStoreIsStandIn);
-        Assert.IsType<NoSessionMonitor>(deps.SessionMonitor);
         Assert.Null(deps.Diagnostics);
         Assert.Null(deps.ConfigWriter);
         Assert.Null(deps.RestartNotice);
@@ -194,7 +184,6 @@ public sealed class UserInterfaceDependencyResolverTests : IDisposable
         var model = new StatusReadModel(
             new UnavailableMountSupervisor(),
             new EmptyHostConfigStore(),
-            new NoSessionMonitor(),
             time,
             NullLogger<StatusReadModel>.Instance);
 
@@ -242,7 +231,6 @@ public sealed class UserInterfaceDependencyResolverTests : IDisposable
             UserParked = false,
             StatusText = "irrelevant",
             Mode = MountMode.Persistent,
-            SessionCount = 0,
             Category = StatusCategory.Pending,
         };
 

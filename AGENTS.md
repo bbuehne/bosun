@@ -10,8 +10,9 @@ Summary of the non-obvious parts:
   Run `bd ready` at session start.
 - **Graphify** builds the codebase knowledge graph. Consult
   `graphify-out/GRAPH_REPORT.md` before grepping.
-- **`docs/DECISIONS.md` is binding.** Ten ADRs record decisions already made and
-  the reasoning behind them. Do not silently deviate; propose an amendment.
+- **`docs/DECISIONS.md` is binding.** The ADRs there record decisions already made
+  and the reasoning behind them, with later amendments under each. Do not silently
+  deviate; propose an amendment.
 - **`CLAUDE.md` §2 lists ten invariants.** They are correctness requirements. The
   most important is that a mounted drive letter must never point at an
   unreachable host — it hangs File Explorer process-wide.

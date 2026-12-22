@@ -8,7 +8,6 @@ using Bosun.Hosting;
 using Bosun.Import;
 using Bosun.Rclone.Process;
 using Bosun.Repair;
-using Bosun.SessionMonitor;
 using Bosun.Status;
 using Bosun.Supervisor;
 using Bosun.UI;
@@ -90,6 +89,14 @@ public partial class App : Application
     private IHost? _host;
     private ILogger<App>? _logger;
 
+    // bs-v7f3: the tray icon shown while the host is still starting, replaced by _trayIconController once the
+    // services it reads exist. Null before it is built, after the swap, and if it could not be built.
+    private StartupTrayIcon? _startupTrayIcon;
+
+    // bs-v7f3: set when exit begins. The host's start can still be running then (Exit works during startup);
+    // its continuation must not report that as a failure or build a UI into a process that is leaving.
+    private volatile bool _exitBegan;
+
     // Polls the supervisor for the window and tray (bs-ww9.6). Held so OnExit can stop its
     // timer; null when the UI never got as far as being constructed.
     private StatusReadModel? _statusReadModel;
@@ -126,6 +133,12 @@ public partial class App : Application
         base.OnStartup(e);
 
         _launchContext = LaunchContextDetector.Detect(e.Args);
+
+        // bs-v7f3: the handlers go on before anything that can fail, the single-instance lock included. They
+        // need only _bootstrap, and a failure of the lock used to be an exception out of OnStartup that nothing
+        // recorded.
+        AppDomain.CurrentDomain.UnhandledException += OnAppDomainUnhandledException;
+        DispatcherUnhandledException += OnDispatcherUnhandledException;
 
         // bs-6to / ADR-020 Consequences: a Bosun that the watchdog launched to replace a stalled one
         // starts while the old one still holds the single-instance mutex, so it waits -- boundedly --
@@ -165,15 +178,18 @@ public partial class App : Application
         // dialog, no scary log line, no host built, nothing else touched. The user double-clicked
         // Bosun because they wanted to see it; the running instance coming to the foreground *is*
         // that outcome (ADR-018 "Why one instance becomes load-bearing now").
-        if (!SingleInstance.TryBecomePrimary())
+        switch (_bootstrap.TryBecomePrimary(SingleInstance))
         {
-            SingleInstance.Dispose();
-            Shutdown(0);
-            return;
-        }
+            case PrimaryInstanceOutcome.AlreadyRunning:
+                SingleInstance.Dispose();
+                ApplicationExit.Current.Shutdown(0);
+                return;
 
-        AppDomain.CurrentDomain.UnhandledException += OnAppDomainUnhandledException;
-        DispatcherUnhandledException += OnDispatcherUnhandledException;
+            case PrimaryInstanceOutcome.Failed:
+                // Recorded and shown by the bootstrap orchestrator (bs-v7f3); nothing is running to stop.
+                ApplicationExit.Current.Shutdown(-1);
+                return;
+        }
 
         // TryCreateHost covers CreateHost() throwing (bs-ipq): it durably records the failure and
         // blocks on the catastrophic notifier before returning null, so this is the one place in
@@ -181,11 +197,23 @@ public partial class App : Application
         _host = _bootstrap.TryCreateHost();
         if (_host is null)
         {
-            Shutdown(-1);
+            ApplicationExit.Current.Shutdown(-1);
             return;
         }
 
         _logger = _host.Services.GetRequiredService<ILogger<App>>();
+
+        // bs-v7f3 / ADR-012 Decision 3: the tray icon is the always-on surface, so it exists before the slow
+        // part of startup (rclone's health check, provisioning, one probe after another), with a "starting"
+        // tooltip and a working Exit. Nothing here may stop startup.
+        try
+        {
+            _startupTrayIcon = new StartupTrayIcon(() => ApplicationExit.Current.Shutdown(), _logger);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "The startup tray icon could not be built; Bosun starts without a tray icon until its own is ready");
+        }
 
         try
         {
@@ -194,8 +222,20 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
+            if (_exitBegan)
+            {
+                // Exit was chosen while the host was still starting, and the exit path stopped it under this call.
+                _logger.LogInformation(ex, "The host's start ended because Bosun is exiting.");
+                return;
+            }
+
             _logger.LogCritical(ex, "Bosun host failed to start; shutting down.");
-            Shutdown(-1);
+            ApplicationExit.Current.Shutdown(-1);
+            return;
+        }
+
+        if (_exitBegan)
+        {
             return;
         }
 
@@ -205,6 +245,10 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
+            // The real tray icon was never built (it is the last thing that can fail before the swap): leave the
+            // startup icon in place and say what happened, so the user is not left with "starting..." forever.
+            _startupTrayIcon?.Show(TrayStatus.WindowUnavailable);
+
             // ADR-012's fail-soft principle, applied to the UI layer itself: a failure to
             // construct the tray icon or main window must never take the supervisor down with it
             // -- mounting and probing continue headless. There is no catastrophic-failure channel
@@ -243,7 +287,6 @@ public partial class App : Application
         var readModel = new StatusReadModel(
             supervisor,
             configStore,
-            dependencies.SessionMonitor,
             dependencies.TimeProvider,
             services.GetRequiredService<ILogger<StatusReadModel>>(),
             dependencies.ProvisioningFailures);
@@ -341,9 +384,10 @@ public partial class App : Application
 
         // ADR-018 rule 3: closing the window hides it to tray, never exits. The only way to exit
         // is the tray's "Exit" item (TrayIconController) or a future explicit Exit command, both
-        // of which call Application.Shutdown() directly rather than Window.Close() -- Closing is
-        // therefore never raised on the real exit path, only on the user clicking the window's own
-        // X button.
+        // of which call Application.Shutdown(). Closing IS raised on that path too (bs-8wu8):
+        // Shutdown closes every window, and WPF ignores a cancelled Closing while it does. So this
+        // handler also runs on exit, when it saves the window's placement while the window still has
+        // geometry; by the time OnExit runs the window is closed and cannot report it.
         _mainWindow.Closing += (_, closingArgs) =>
         {
             closingArgs.Cancel = true;
@@ -372,6 +416,11 @@ public partial class App : Application
             _mainWindowController,
             autostart,
             services.GetRequiredService<ILogger<TrayIconController>>());
+
+        // bs-v7f3: the real icon is up; the one that stood in for it goes. Only after it, so there is never a
+        // moment with none.
+        _startupTrayIcon?.Dispose();
+        _startupTrayIcon = null;
 
         // bs-2wa / ADR-018 Decision 6: a second launch is a user asking to see Bosun. Raised on
         // EventWaitHandleActivationChannel's dedicated listener thread, never the UI thread -- see
@@ -410,69 +459,76 @@ public partial class App : Application
 #endif
     }
 
+    // Windows ending the session (logoff, shutdown): WPF calls Application.Shutdown itself right after this,
+    // unless the event is cancelled, and Bosun never cancels it. Marking it here is what keeps a window's
+    // Closing from asking a question while the system waits (ApplicationExit's remarks; bs-gc9t).
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        ApplicationExit.Current.MarkExiting();
+        base.OnSessionEnding(e);
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
-        // bs-6to / ADR-020 Decision 7: from this line, the process is forced to exit if exit has not
-        // finished within ShutdownGuard.DefaultBound, whatever it is stuck on. The UI hung on
-        // 2026-10-01 because exit waited on a wedged supervisor and Windows killed the process.
-        _shutdownGuard.BeginShutdown("application exit");
+        // bs-v7f3: Exit can be chosen while the host is still starting; tell that start's continuation.
+        _exitBegan = true;
 
-        // Persists whatever geometry the window currently has, whether or not it is visible right
-        // now -- harmless when HideToTray already persisted it (the common path), and the only
-        // thing that captures a final geometry for a user who exits via the tray's "Exit" item
-        // while the window is open (that path never goes through HideToTray).
-        _mainWindowController?.PersistCurrentPlacement();
-        _trayIconController?.Dispose();
+        // bs-8wu8: every step runs even if an earlier one fails. This used to be a straight line of calls
+        // whose first step (saving the window placement) could throw, which skipped the host stop (the
+        // unmount), the single-instance release and the shutdown guard's completion.
+        new ExitSequence(RecordExitStepFailure)
+            // bs-6to / ADR-020 Decision 7: from this step, the process is forced to exit if exit has not
+            // finished within ShutdownGuard.DefaultBound, whatever it is stuck on. The UI hung on
+            // 2026-10-01 because exit waited on a wedged supervisor and Windows killed the process.
+            .Add("arm the shutdown guard", () => _shutdownGuard.BeginShutdown("application exit"))
 
-        // Stop polling before the host goes away: the read-model reaches into IMountSupervisor and
-        // ISessionMonitor on a timer, and a tick that fires mid-teardown would be reading from
-        // services that are already shutting down (bs-ww9.6).
-        _statusReadModel?.Stop();
+            // Persists whatever geometry the window currently has, whether or not it is visible right
+            // now. Normally the Closing handler has already done this (Shutdown closes the window first),
+            // and a closed window may no longer be able to report its geometry; the controller and the
+            // store both tolerate that.
+            .Add("save the window placement", () => _mainWindowController?.PersistCurrentPlacement())
+            .Add("dispose the tray icon", () => _trayIconController?.Dispose())
+            .Add("dispose the startup tray icon", () => _startupTrayIcon?.Dispose())
 
-        if (_host is not null)
-        {
-            // Run on the thread pool and waited on here, rather than awaited: this method is
-            // synchronous so the process cannot proceed past exit while the stop is still running
-            // (an async void OnExit returns at its first await). The stop never needs the UI thread,
-            // so blocking it cannot deadlock. How long this can take is bounded twice: cooperatively
-            // by HostStopTimeout, which every wait in the stop path honours, and absolutely by
-            // _shutdownGuard, which does not depend on anything below cooperating.
-            var host = _host;
-            Task.Run(async () =>
-            {
-                using var cts = new CancellationTokenSource(HostStopTimeout);
-                try
-                {
-                    await host.StopAsync(cts.Token);
-                    _logger?.LogInformation("Bosun host stopped.");
-                }
-                catch (OperationCanceledException)
-                {
-                    _logger?.LogWarning(
-                        "Bosun host did not stop within {Timeout}; proceeding with shutdown anyway.",
-                        HostStopTimeout);
-                }
-                catch (Exception ex)
-                {
-                    _logger?.LogError(ex, "Bosun host failed while stopping; proceeding with shutdown anyway.");
-                }
-                finally
-                {
-                    host.Dispose();
-                }
-            }).GetAwaiter().GetResult();
-        }
+            // Stop polling before the host goes away: the read-model reaches into IMountSupervisor on a
+            // timer, and a tick that fires mid-teardown would be reading from services that are already
+            // shutting down (bs-ww9.6).
+            .Add("stop the status read model", () => _statusReadModel?.Stop())
+            .Add("stop the host", StopHost)
 
-        // Releases the named Mutex (so a restart or the next launch acquires cleanly rather than
-        // relying on AbandonedMutexException handling) and stops the activation-channel listener
-        // thread. Only meaningful when this was the primary instance -- the secondary-launch path
-        // above already disposed it before reaching Shutdown().
-        SingleInstance.Dispose();
+            // Releases the named Mutex (so a restart or the next launch acquires cleanly rather than
+            // relying on AbandonedMutexException handling) and stops the activation-channel listener
+            // thread. Only meaningful when this was the primary instance -- the secondary-launch path
+            // above already disposed it before reaching Shutdown().
+            .Add("release the single-instance lock", SingleInstance.Dispose)
 
-        // Finished in time: disarm the deadline.
-        _shutdownGuard.Complete();
+            // Finished in time: disarm the deadline.
+            .Add("complete the shutdown guard", _shutdownGuard.Complete)
+            .Run();
 
         base.OnExit(e);
+    }
+
+    private void RecordExitStepFailure(string step, Exception exception)
+    {
+        if (_logger is { } logger)
+        {
+            logger.LogError(exception, "Exit step '{Step}' failed; the remaining steps still ran.", step);
+        }
+        else
+        {
+            _bootstrap.RecordPreLoggerFailure($"Exit step '{step}' failed; the remaining steps still ran.", exception);
+        }
+    }
+
+    private void StopHost()
+    {
+        // Also the path Exit takes while the host is still starting: the start is under way on another
+        // thread, and StopAsync is built to run under it (StartupOrchestrator, bs-k4yc).
+        if (_host is { } host)
+        {
+            HostShutdown.StopAndDispose(host, HostStopTimeout, _logger);
+        }
     }
 
     private void OnAppDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)

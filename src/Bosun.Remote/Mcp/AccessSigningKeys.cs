@@ -40,6 +40,11 @@ public sealed class AccessKeyFetchException : Exception
 /// <item>A <c>kid</c> that is not in the cache triggers at most one fetch per
 /// <see cref="MinRefreshInterval"/>, so a stream of forged tokens cannot make Bosun hammer
 /// Cloudflare. A failed fetch is also not retried inside that interval.</item>
+/// <item>A fetch belongs to the source, not to the request that happened to start it (bs-4xw.24). It
+/// runs on its own, bounded by <see cref="FetchTimeout"/> and by disposal only; requests that need keys
+/// while it runs wait for that same fetch instead of starting another. A caller that gives up (the client
+/// disconnected) stops waiting and nothing else: the fetch finishes, the cache and the rate limit are
+/// updated exactly as if it had stayed.</item>
 /// </list>
 /// The URL is always HTTPS and built from the validated team domain; nothing from a request reaches it.
 /// </summary>
@@ -47,6 +52,7 @@ public sealed class CloudflareAccessKeySource : IAccessSigningKeySource, IDispos
 {
     public static readonly TimeSpan CacheLifetime = TimeSpan.FromHours(1);
     public static readonly TimeSpan MinRefreshInterval = TimeSpan.FromMinutes(1);
+    public static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(10);
     private const int MaxResponseBytes = 256 * 1024;
     private const int MinRsaKeyBits = 2048;
 
@@ -55,12 +61,16 @@ public sealed class CloudflareAccessKeySource : IAccessSigningKeySource, IDispos
     private readonly bool _ownsHttp;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _sync = new();
+    private readonly CancellationTokenSource _disposed = new();
 
+    // All of the below is guarded by _sync. Nothing awaits while holding it.
     private Dictionary<string, SecurityKey> _keys = new(StringComparer.Ordinal);
     private DateTimeOffset? _fetchedAt;
     private DateTimeOffset? _lastAttemptAt;
     private bool _lastAttemptFailed;
+    private Task<AccessKeyFetchException?>? _inFlight;
+    private bool _isDisposed;
 
     public CloudflareAccessKeySource(Uri certsUri, HttpClient http, TimeProvider time, ILogger logger, bool ownsHttpClient = false)
     {
@@ -82,76 +92,125 @@ public sealed class CloudflareAccessKeySource : IAccessSigningKeySource, IDispos
 
     public async Task<SecurityKey?> FindKeyAsync(string keyId, CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        Task<AccessKeyFetchException?> fetch;
+        lock (_sync)
         {
+            ObjectDisposedException.ThrowIf(_isDisposed, this);
+
             var now = _time.GetUtcNow();
             var cacheFresh = _fetchedAt is { } fetched && now - fetched < CacheLifetime;
             var recentAttempt = _lastAttemptAt is { } attempt && now - attempt < MinRefreshInterval;
 
-            if (cacheFresh)
+            if (cacheFresh && _keys.TryGetValue(keyId, out var cached))
             {
-                if (_keys.TryGetValue(keyId, out var cached))
-                {
-                    return cached;
-                }
-
-                if (recentAttempt)
-                {
-                    return null;
-                }
+                return cached;
             }
-            else if (recentAttempt && _lastAttemptFailed)
+
+            if (_inFlight is { } running)
+            {
+                fetch = running;
+            }
+            else if (cacheFresh && recentAttempt)
+            {
+                return null;
+            }
+            else if (!cacheFresh && recentAttempt && _lastAttemptFailed)
             {
                 throw new AccessKeyFetchException("The Access signing keys could not be fetched a moment ago; not retrying yet.");
             }
-
-            await RefreshAsync(now, cancellationToken).ConfigureAwait(false);
-            return _keys.GetValueOrDefault(keyId);
+            else
+            {
+                _lastAttemptAt = now;
+                // The task needs _sync to finish, so it cannot clear _inFlight before it is assigned here.
+                fetch = _inFlight = Task.Run(() => FetchAsync(now));
+            }
         }
-        finally
+
+        // Only this caller's wait is cancellable; the fetch itself is not.
+        if (await fetch.WaitAsync(cancellationToken).ConfigureAwait(false) is { } failure)
         {
-            _gate.Release();
+            throw new AccessKeyFetchException(failure.Message, failure);
+        }
+
+        lock (_sync)
+        {
+            return _keys.GetValueOrDefault(keyId);
         }
     }
 
-    private async Task RefreshAsync(DateTimeOffset now, CancellationToken cancellationToken)
+    /// <summary>One fetch of the key set. Never throws: the failure, if any, is the result, so a fetch
+    /// nobody is waiting for any more cannot leave an unobserved exception behind.</summary>
+    private async Task<AccessKeyFetchException?> FetchAsync(DateTimeOffset startedAt)
     {
-        _lastAttemptAt = now;
+        Dictionary<string, SecurityKey>? keys = null;
+        AccessKeyFetchException? failure = null;
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            using var timeout = new CancellationTokenSource(FetchTimeout, _time);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token, timeout.Token);
 
             using var request = new HttpRequestMessage(HttpMethod.Get, _certsUri);
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 throw new AccessKeyFetchException($"The Access key endpoint answered {(int)response.StatusCode}.");
             }
 
-            var body = await ReadBoundedAsync(response, timeout.Token).ConfigureAwait(false);
-            var keys = Parse(body);
+            var body = await ReadBoundedAsync(response, linked.Token).ConfigureAwait(false);
+            keys = Parse(body);
             if (keys.Count == 0)
             {
                 throw new AccessKeyFetchException("The Access key endpoint returned no usable RSA keys.");
             }
-
-            _keys = keys;
-            _fetchedAt = now;
-            _lastAttemptFailed = false;
-            _logger.LogInformation("Loaded {Count} Access signing key(s).", keys.Count);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        catch (AccessKeyFetchException ex)
         {
-            _lastAttemptFailed = true;
-            if (ex is AccessKeyFetchException)
+            failure = ex;
+        }
+        catch (OperationCanceledException ex)
+        {
+            failure = new AccessKeyFetchException(
+                _disposed.IsCancellationRequested
+                    ? "The Access signing keys were not fetched because the listener is stopping."
+                    : $"The Access key endpoint did not answer within {FetchTimeout.TotalSeconds:0} seconds.",
+                ex);
+        }
+        catch (Exception ex)
+        {
+            failure = new AccessKeyFetchException("The Access signing keys could not be fetched.", ex);
+        }
+
+        lock (_sync)
+        {
+            if (keys is not null)
             {
-                throw;
+                _keys = keys;
+                _fetchedAt = startedAt;
+                _lastAttemptFailed = false;
+            }
+            else
+            {
+                _lastAttemptFailed = true;
             }
 
-            throw new AccessKeyFetchException("The Access signing keys could not be fetched.", ex);
+            _inFlight = null;
         }
+
+        // At most one per MinRefreshInterval, because that is how often a fetch can start. The exception's
+        // own message and type only: the response body and the URL's query are never logged.
+        if (keys is not null)
+        {
+            _logger.LogInformation("Loaded {Count} Access signing key(s).", keys.Count);
+        }
+        else
+        {
+            _logger.LogWarning(
+                "Could not fetch the Access signing keys: {Reason} ({Cause}). Requests that need them are refused until a fetch succeeds.",
+                failure!.Message,
+                failure.InnerException?.GetType().Name ?? "none");
+        }
+
+        return failure;
     }
 
     private static async Task<byte[]> ReadBoundedAsync(HttpResponseMessage response, CancellationToken cancellationToken)
@@ -222,7 +281,17 @@ public sealed class CloudflareAccessKeySource : IAccessSigningKeySource, IDispos
 
     public void Dispose()
     {
-        _gate.Dispose();
+        lock (_sync)
+        {
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            _isDisposed = true;
+        }
+
+        _disposed.Cancel();
         if (_ownsHttp)
         {
             _http.Dispose();

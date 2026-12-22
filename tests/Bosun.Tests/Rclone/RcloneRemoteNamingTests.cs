@@ -99,6 +99,22 @@ public sealed class RcloneRemoteNamingTests
         Assert.Throws<InvalidOperationException>(() => RcloneRemoteNaming.MountFsFor(HostWith(remotePath: null)));
     }
 
+    [Theory]
+    [InlineData("bosun-nas:/srv/www", "bosun-nas:/srv/www", true)]
+    [InlineData("bosun-nas:/srv/www", "bosun-nas{aB-_1}:/srv/www", true)] // an RCLONE_SFTP_* variable is set
+    [InlineData(@"bosun-nas:data\sub", "bosun-nas:data/sub", true)] // rclone's ToSlash on Windows
+    [InlineData("bosun-nas:/srv/{x}", "bosun-nas:/srv/{x}", true)]
+    [InlineData("bosun-nas:/srv/{x}", "bosun-nas:/srv/{y}", false)] // braces in the path are the path
+    [InlineData("bosun-nas:/srv/www", "bosun-other:/srv/www", false)]
+    [InlineData("bosun-nas:/srv/www", "bosun-other{aB-_1}:/srv/www", false)]
+    [InlineData("bosun-nas:/srv/www", "bosun-nas:/srv", false)]
+    [InlineData("bosun-nas:/srv/www", "bosun-nas:srv/www", false)]
+    [InlineData("bosun-nas:/srv/www", "bosun-nas:/srv/WWW", false)]
+    [InlineData("bosun-nas:/srv/www", "", false)]
+    [InlineData("bosun-nas:/srv/www", null, false)]
+    public void IsSameMountFs_allows_only_the_differences_rclone_itself_makes(string requested, string? reported, bool same) =>
+        Assert.Equal(same, RcloneRemoteNaming.IsSameMountFs(requested, reported));
+
     private static Bosun.Configuration.HostConfig HostWith(string? remotePath) => new()
     {
         Key = "example-nas",

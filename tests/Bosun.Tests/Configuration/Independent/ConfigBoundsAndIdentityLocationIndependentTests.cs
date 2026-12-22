@@ -330,7 +330,7 @@ public sealed class ConfigBoundsAndIdentityLocationIndependentTests
         ["unc-mixed-forward-then-back"] = @"/\server/share/id_ed25519",
         ["unc-server-only"] = @"\\server",
         ["unc-bare-double-slash"] = "//",
-        ["unc-ip-literal"] = @"\\192.0.2.10\c$\keys\id",
+        ["unc-ip-literal"] = @"\\192.0.2.10\keys\id", // no admin-share "$": that is also refused by invalid-identity-file-characters (bs-98hb)
         ["unc-three-separators"] = @"\\\server\share\id",
         ["long-path-local-drive"] = @"\\?\C:\keys\id_ed25519",
         ["long-path-unc"] = @"\\?\UNC\server\share\id_ed25519",
@@ -429,10 +429,6 @@ public sealed class ConfigBoundsAndIdentityLocationIndependentTests
 
     private static readonly Dictionary<string, string> LocalLookingPaths = new()
     {
-        ["root-relative-backslash"] = @"\keys\id_ed25519",
-        ["root-relative-slash"] = "/keys/id_ed25519",
-        ["relative"] = @"keys\id_ed25519",
-        ["letter-without-colon"] = @"Q\keys\id_ed25519",
         ["drive-c"] = @"C:\other\id_ed25519",
         ["drive-nobody-mounts"] = @"V:\keys\id_ed25519",
     };
@@ -454,6 +450,31 @@ public sealed class ConfigBoundsAndIdentityLocationIndependentTests
 
         Assert.Contains(path, probe.Calls);
         AssertSingleRule(result, NotFound);
+    }
+
+    private static readonly Dictionary<string, string> NotAbsolutePaths = new()
+    {
+        ["root-relative-backslash"] = @"\keys\id_ed25519",
+        ["root-relative-slash"] = "/keys/id_ed25519",
+        ["relative"] = @"keys\id_ed25519",
+        ["letter-without-colon"] = @"Q\keys\id_ed25519",
+    };
+
+    public static TheoryData<string> NotAbsolutePathNames => new(NotAbsolutePaths.Keys);
+
+    [Theory]
+    [MemberData(nameof(NotAbsolutePathNames))]
+    public void IdentityFile_ThatIsNotAbsolute_IsRejected_WithoutAskingTheFileSystem(string name)
+    {
+        // bs-98hb: Bosun, ssh and rclone resolve a relative path against three different folders.
+        // One leading separator and a bare drive letter are not absolute on Windows either.
+        var path = NotAbsolutePaths[name];
+        var probe = new ExistenceProbe();
+
+        var result = ConfigValidator.Validate(BaselineWithGammaKey(path), probe.Exists);
+
+        AssertSingleRule(result, "identity-file-not-absolute");
+        AssertNeverAsked(probe, path);
     }
 
     [Fact]
@@ -586,7 +607,7 @@ public sealed class ConfigBoundsAndIdentityLocationIndependentTests
         ["two-letters"] = ("WW:", @"W:\keys\id_ed25519"),
         ["leading-space"] = (" W:", @"W:\keys\id_ed25519"),
         ["trailing-space"] = ("W: ", @"W:\keys\id_ed25519"),
-        ["digit"] = ("1:", @"1:\keys\id_ed25519"),
+        ["digit"] = ("1:", @"C:\keys\id_digit"), // a "1:\..." key is not absolute (bs-98hb), so the key sits on C:
     };
 
     public static TheoryData<string> MalformedDriveNames => new(MalformedDrives.Keys);

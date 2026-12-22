@@ -82,10 +82,11 @@ public sealed class MainWindowController
     public void Initialize(LaunchContext context, ConfigReadinessState configState)
     {
         var virtualScreen = _screenProvider.GetVirtualScreenBounds();
+        var monitors = GetMonitorsOrNone();
         var saved = _store.TryLoad();
         var placement = saved is null
-            ? WindowPlacementClamper.CreateDefault(virtualScreen)
-            : WindowPlacementClamper.Clamp(saved, virtualScreen);
+            ? WindowPlacementClamper.CreateDefault(virtualScreen, monitors)
+            : WindowPlacementClamper.Clamp(saved, virtualScreen, monitors);
 
         _window.ApplyPlacement(placement);
         _initialized = true;
@@ -103,6 +104,20 @@ public sealed class MainWindowController
 
         _logger?.LogInformation(
             "Main window initialized for launch context {LaunchContext}, config state {ConfigState}", context, configState);
+    }
+
+    // bs-gc9t: the monitors are an improvement on the bounding box, never a requirement for starting.
+    private IReadOnlyList<ScreenBounds> GetMonitorsOrNone()
+    {
+        try
+        {
+            return _screenProvider.GetMonitorWorkAreas();
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Could not read the monitor layout; placing the main window by the virtual screen alone");
+            return [];
+        }
     }
 
     /// <summary>
@@ -129,11 +144,18 @@ public sealed class MainWindowController
     }
 
     /// <summary>Shows the window, gives it a taskbar presence (ADR-018 rule 4), and brings it to
-    /// the foreground. Idempotent -- calling this on an already-visible window is harmless.</summary>
+    /// the foreground. Idempotent -- calling this on an already-visible window is harmless. A minimized
+    /// window is restored first (bs-gc9t): Show and Activate leave it on the taskbar, so a tray click or
+    /// a second launch would otherwise appear to do nothing.</summary>
     public void ShowAndActivate()
     {
         _window.ShowInTaskbar = true;
         _window.Show();
+        if (_window.IsMinimized)
+        {
+            _window.Restore();
+        }
+
         _window.Activate();
     }
 
@@ -168,6 +190,15 @@ public sealed class MainWindowController
     /// final geometry).</summary>
     public void PersistCurrentPlacement()
     {
-        _store.Save(_window.GetPlacement());
+        // Never throws (bs-8wu8): this runs when the window is hidden and again on exit, where an exception
+        // used to skip every later exit step. A window that is already closed can fail to report its geometry.
+        try
+        {
+            _store.Save(_window.GetPlacement());
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Could not persist the main window's placement");
+        }
     }
 }

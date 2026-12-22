@@ -84,6 +84,30 @@ public sealed class MainWindowControllerTests
     }
 
     [Fact]
+    public void ShowAndActivate_RestoresAMinimizedWindow_BeforeActivatingIt()
+    {
+        var (controller, window, _) = CreateSut();
+        window.Show();
+        window.IsMinimized = true;
+
+        controller.ShowAndActivate();
+
+        Assert.Equal(1, window.RestoreCallCount);
+        Assert.False(window.IsMinimized);
+        Assert.Equal(1, window.ActivateCallCount);
+    }
+
+    [Fact]
+    public void ShowAndActivate_LeavesAWindowThatIsNotMinimizedAlone()
+    {
+        var (controller, window, _) = CreateSut();
+
+        controller.ShowAndActivate();
+
+        Assert.Equal(0, window.RestoreCallCount);
+    }
+
+    [Fact]
     public void ShowAndActivate_ShowsTheWindow_GivesItTaskbarPresence_AndActivatesIt()
     {
         var (controller, window, _) = CreateSut();
@@ -165,6 +189,33 @@ public sealed class MainWindowControllerTests
         Assert.Equal(1, store.SaveCallCount);
         Assert.True(window.IsVisible);
         Assert.Equal(0, window.HideCallCount);
+    }
+
+    // -- bs-8wu8: exit must not be stopped by a window that cannot report its geometry --
+
+    [Fact]
+    public void PersistCurrentPlacement_DoesNotThrow_WhenTheWindowCannotReportItsGeometry()
+    {
+        var (controller, window, store) = CreateSut();
+        window.GetPlacementThrows = new ArgumentException("the window is closed");
+
+        var exception = Record.Exception(controller.PersistCurrentPlacement);
+
+        Assert.Null(exception);
+        Assert.Equal(0, store.SaveCallCount);
+    }
+
+    [Fact]
+    public void HideToTray_StillHidesTheWindow_WhenTheWindowCannotReportItsGeometry()
+    {
+        var (controller, window, _) = CreateSut();
+        controller.ShowAndActivate();
+        window.GetPlacementThrows = new InvalidOperationException("the window is closed");
+
+        controller.HideToTray();
+
+        Assert.False(window.IsVisible);
+        Assert.False(window.ShowInTaskbar);
     }
 
     // -- bs-ww9.1.3 / ADR-012: first run (no hosts.toml) shows the window whatever the launch context --

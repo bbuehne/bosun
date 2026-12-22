@@ -43,15 +43,36 @@ public sealed class TcpPortOwnerResolver(ITcpConnectionReader reader) : IPortOwn
 /// the same CIM route <c>CimSshProcessEnumerator</c> uses for <c>ssh.exe</c> command lines.
 /// </summary>
 /// <remarks>Query failures propagate: <see cref="RcPortGuard"/> treats an inspector that throws
-/// as "unknown holder", which can never be killed. Only "no such process" returns null.</remarks>
+/// as "unknown holder", which can never be killed. Only "no such process" returns null.
+/// <para>
+/// <b>Every WMI call here is bounded (bs-qdry).</b> The caller is <see cref="RcPortGuard"/>, on the supervise
+/// loop's own path and, for the first start, on host startup; a WMI service that never answers would otherwise
+/// block either for ever. Connecting, enumerating and calling <c>GetOwner</c> each carry
+/// <see cref="QueryTimeout"/>; a timeout is a <see cref="ManagementException"/>, which the guard already reads
+/// as "unknown holder".
+/// </para></remarks>
 public sealed class CimProcessInspector : IProcessInspector
 {
+    /// <summary>How long one WMI connect, enumeration or method call may take. Generous for a single-row
+    /// query that normally answers in milliseconds.</summary>
+    internal static readonly TimeSpan QueryTimeout = TimeSpan.FromSeconds(10);
+
+    internal static ManagementScope CreateScope() =>
+        new(@"\\.\root\cimv2", new ConnectionOptions { Timeout = QueryTimeout });
+
+    internal static EnumerationOptions CreateEnumerationOptions() => new() { Timeout = QueryTimeout };
+
+    internal static InvokeMethodOptions CreateInvokeOptions() => new(context: null, QueryTimeout);
+
     public ProcessDescription? Describe(int processId)
     {
         // Handle is Win32_Process's key property; without it in the SELECT the returned object has
         // no path and GetOwner below throws InvalidOperationException (found by the integration test).
         using var searcher = new ManagementObjectSearcher(
-            $"SELECT Handle, ProcessId, Name, ExecutablePath, CommandLine, CreationDate FROM Win32_Process WHERE ProcessId = {processId}");
+            CreateScope(),
+            new ObjectQuery(
+                $"SELECT Handle, ProcessId, Name, ExecutablePath, CommandLine, CreationDate FROM Win32_Process WHERE ProcessId = {processId}"),
+            CreateEnumerationOptions());
         using var results = searcher.Get();
 
         foreach (ManagementBaseObject row in results)
@@ -79,9 +100,11 @@ public sealed class CimProcessInspector : IProcessInspector
     {
         try
         {
-            var args = new object?[2];
-            var returnCode = instance.InvokeMethod("GetOwner", args);
-            if (Convert.ToUInt32(returnCode) == 0 && args[0] is string user && args[1] is string domain)
+            using var outParameters = instance.InvokeMethod("GetOwner", inParameters: null, CreateInvokeOptions());
+            if (outParameters is not null
+                && Convert.ToUInt32(outParameters["ReturnValue"]) == 0
+                && outParameters["User"] is string user
+                && outParameters["Domain"] is string domain)
             {
                 return $"{domain}\\{user}";
             }

@@ -87,7 +87,7 @@ public sealed class DriveTypeGuardTests
 
         // The same derivation the window and tray use: a persistent host that cannot be mounted
         // is MountFailing, its row text carries the reason, and the aggregate icon is Error.
-        var row = StatusDerivation.DeriveRow(snapshot, host, sessionCount: 0);
+        var row = StatusDerivation.DeriveRow(snapshot, host);
         Assert.Equal(StatusCategory.MountFailing, row.Category);
         Assert.Contains("Fixed", row.StatusText, StringComparison.Ordinal);
         Assert.Equal(AggregateHealth.Error, StatusDerivation.DeriveAggregateHealth([row]));

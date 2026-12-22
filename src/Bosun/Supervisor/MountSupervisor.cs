@@ -335,6 +335,13 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         /// <see cref="TryBeginMountAsync"/>.</summary>
         public BackoffState MountRetryBackoff = BackoffState.Initial;
 
+        /// <summary>How many enables of this host have run (bs-nhvs). An enable that waits, on a retry timer or in
+        /// the command queue, remembers the value it was scheduled at and is dropped if another enable has run
+        /// since: that one tried the host, and if it failed it armed its own pause. Disposing the timer is not
+        /// enough, because it does not withdraw a command the timer has already queued. See
+        /// <see cref="EnableIfCurrentAsync"/>.</summary>
+        public long EnablesRun;
+
         /// <summary>Consecutive mount-ATTEMPT failures (bs-ww9.4) -- incremented alongside
         /// <see cref="MountRetryBackoff"/>.<c>RecordFailure()</c> at both failure sites in
         /// <see cref="TryBeginMountAsync"/> (deep probe failure, <c>mount/mount</c> failure), and
@@ -525,7 +532,17 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     // IMountSupervisor
     // ------------------------------------------------------------------------------------------
 
-    public Task StartAsync(CancellationToken cancellationToken = default) => EnqueueAndWait(async ct =>
+    /// <summary>
+    /// Adopts or clears the mounts that survived a crash, then enables every host in turn. One channel action,
+    /// run as a preemptible tick (<see cref="RunTickAsync"/>, bs-v3ka): a suspend that arrives while it is
+    /// probing a host cancels that probe at once instead of waiting for it, so what an earlier host of the
+    /// same start has already mounted is drained inside the suspend budget (Invariant I8). See
+    /// <see cref="StartHostsAsync"/>.
+    /// </summary>
+    public Task StartAsync(CancellationToken cancellationToken = default) =>
+        EnqueueAndWait(ct => RunTickAsync(StartHostsAsync, ct), cancellationToken);
+
+    private async Task StartHostsAsync(CancellationToken ct, CancellationToken preemption)
     {
         if (started)
         {
@@ -554,7 +571,21 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // (docs/ARCHITECTURE.md §6).
         await AdoptOrClearExistingMountsAsync(ct).ConfigureAwait(false);
 
-        foreach (var host in hosts.Values)
+        if (suspended)
+        {
+            // bs-j2tc: a suspend ran before this start (the host set was empty then, so it drained nothing).
+            // What adoption has just taken up would stand through the sleep, so it is taken down by the same
+            // sweep a suspend makes, counted from now. Nothing is enabled below: no host is probed or mounted
+            // while the system is suspended, and the resume enables every host that is still Disabled.
+            // Unreachable through StartupOrchestrator (the event source starts after the start is queued);
+            // checked, not assumed, because the start is also called directly.
+            logger.LogInformation(
+                "The system was suspended before the supervisor's start ran: mounts adopted at startup are " +
+                "drained like any suspended host, and no host is enabled until resume (Invariant I8)");
+            await SweepHostsForSuspendAsync(timeProvider.GetUtcNow(), ct).ConfigureAwait(false);
+        }
+
+        foreach (var host in hosts.Values.ToList())
         {
             if (!host.AdministrativelyEnabled || host.State == MountState.Mounted)
             {
@@ -563,11 +594,17 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 continue;
             }
 
-            await EnableHostAsync(host, "startup", ct).ConfigureAwait(false);
+            if (suspended)
+            {
+                // Left Disabled: ResumeAsync enables every administratively enabled host that is.
+                continue;
+            }
+
+            await EnableHostAsync(host, "startup", ct, preemption).ConfigureAwait(false);
         }
 
         ArmReconciliationTimer();
-    }, cancellationToken);
+    }
 
     public Task StopAsync(CancellationToken cancellationToken = default) => EnqueueAndWait(_ =>
     {
@@ -885,6 +922,18 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         suspended = true;
 
+        await SweepHostsForSuspendAsync(arrivalUtc, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The part of a suspend that takes hosts down: every host in <c>Mounting</c> or <c>Mounted</c> goes to
+    /// <c>Draining</c>, every host already draining gets the suspend budget, and one batch of unmounts goes out
+    /// (ARCHITECTURE section 4 rule 5). Runs after <see cref="suspended"/> has been set, from
+    /// <see cref="RunSuspendAsync"/>, and from <see cref="StartAsync"/> when a suspend ran before the start did
+    /// and the start then adopted mounts (bs-j2tc).
+    /// </summary>
+    private async Task SweepHostsForSuspendAsync(DateTimeOffset arrivalUtc, CancellationToken ct)
+    {
         // Taken BEFORE the sweep below: a host that this very call moves into Draining already
         // carries the suspend budget (DrainCause.Suspend) and must not be treated as "already
         // draining for an ordinary reason".
@@ -1022,6 +1071,13 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             {
                 case MountState.Disabled:
                     host.Backoff = BackoffState.Initial;
+
+                    // bs-nhvs: a Disabled host may be waiting out a mount-retry pause. Resume is a fresh start
+                    // (as the repair is): the ladder goes back to its first rung and the armed timer is dropped,
+                    // so a host that failed to mount before the sleep is not still paced at 300 s afterwards.
+                    host.MountRetryBackoff = BackoffState.Initial;
+                    host.ProbeTimer?.Dispose();
+                    host.ProbeTimer = null;
                     await EnableHostAsync(host, "resume: previously enabled", ct).ConfigureAwait(false);
                     break;
                 case MountState.Ready:
@@ -1088,13 +1144,23 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // core/version. This replaces the old shallow-only force-probe loop.
         await ReDeriveAfterTransitionAsync("network change", ct).ConfigureAwait(false);
 
-        foreach (var host in hosts.Values.Where(h => h.State is MountState.Ready or MountState.Unreachable).ToList())
+        foreach (var host in hosts.Values.Where(h => h.State is MountState.Ready or MountState.Unreachable
+            || (h.State == MountState.Disabled && h.AdministrativelyEnabled)).ToList())
         {
             // bs-5ga.1: before the Backoff reset and the forced probe, so a skipped host keeps both its
             // backoff and its armed timer. The resume that follows the suspend re-probes it.
             if (StopForPendingSuspend("Network change", $"re-probing {host.Key} and the hosts after it"))
             {
                 break;
+            }
+
+            if (host.State == MountState.Disabled)
+            {
+                // bs-nhvs: an enabled host that is Disabled is waiting out a mount-retry pause (or, while the
+                // system is suspended, for the resume). A network change is the event most likely to have
+                // cured what the failed mount met, so the pause is cut short and the ladder starts again.
+                await RetryDisabledHostNowAsync(host, "network change: retry after a failed mount", ct).ConfigureAwait(false);
+                continue;
             }
 
             // No tier split -- same reasoning as ResumeAsync above. ADR-014 splits the recurring
@@ -1131,6 +1197,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
     public Task RepairAllAsync(CancellationToken cancellationToken = default) => EnqueueAndWait(async ct =>
     {
+        // bs-745r: the caller's token is not the supervisor's. A caller that has given up (the repair's time limit,
+        // a window closed) is told the repair did not finish; the command it queued must not then run, or start
+        // another host, behind that answer. It is checked before each host (so a command whose caller left while it
+        // was still queued does nothing), and the work already done stays done, as when a suspend stops the repair
+        // (StopForPendingSuspend): a drained host is re-enabled by its own drain, and a host not reached is left
+        // exactly as it was.
         if (MountingSuspended)
         {
             logger.LogWarning("Repair (unmount all and re-probe) refused: the system is suspended");
@@ -1157,6 +1229,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 throw RepairStopped(host.Key);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             await BeginDrainAsync(host, "repair: unmount all and re-probe", DrainCause.Repair, ct).ConfigureAwait(false);
             drained.Add(host);
         }
@@ -1170,6 +1243,8 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             {
                 throw RepairStopped(host.Key);
             }
+
+            cancellationToken.ThrowIfCancellationRequested();
 
             switch (host.State)
             {
@@ -1605,6 +1680,11 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     private int loopRunning;
     private int startedFlag;
     private int loopExited;
+    private readonly TaskCompletionSource loopExitedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes when the command loop has ended for any reason; nothing runs on the channel after
+    /// that. Test seam: a test that waits for the supervisor to settle must not wait for a loop that is gone.</summary>
+    internal Task LoopExited => loopExitedSignal.Task;
 
     /// <summary>
     /// True from the moment <see cref="StartAsync"/> has begun until <see cref="StopAsync"/> has run:
@@ -1801,6 +1881,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // The flag first, then the channel, then the sweep -- see EnqueueAndWait for why that order.
         Volatile.Write(ref loopExited, 1);
         channel.Writer.TryComplete();
+        loopExitedSignal.TrySetResult();
 
         var failed = 0;
         foreach (var (id, completion) in pendingCommands)
@@ -1919,11 +2000,33 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     // Disabled -> Probing -> Ready | Unreachable
     // ------------------------------------------------------------------------------------------
 
-    private async Task EnableHostAsync(HostRuntime host, string trigger, CancellationToken ct)
+    /// <param name="preemption">Only the supervisor's start passes one (bs-v3ka); <c>default</c> everywhere else.
+    /// With one, the initial probe is preemptible by a suspend: it runs BEFORE the host enters
+    /// <see cref="MountState.Probing"/>, and a probe the suspend preempted leaves the host
+    /// <see cref="MountState.Disabled"/> (no transition, no counter, no backoff), where resume enables it, exactly as
+    /// the pending-suspend return below does. That is how the start avoids a <c>Probing -&gt; Disabled</c> edge
+    /// (ADR-023 D2, not taken). The cost is that <c>Probing</c> is entered once the probe has answered, not while
+    /// it runs, so a start's hosts read "waiting to start" instead of "checking" during their first probe.</param>
+    private async Task EnableHostAsync(
+        HostRuntime host, string trigger, CancellationToken ct, CancellationToken preemption = default)
     {
         if (host.State != MountState.Disabled)
         {
             logger.LogDebug("Ignoring enable for {HostKey}: not Disabled (currently {State})", host.Key, host.State);
+            return;
+        }
+
+        // bs-nhvs: an enable is a probe towards a mount, so it needs a host that is still wanted: administratively
+        // enabled and still THE runtime the supervisor holds under its key. A queued enable (a mount-retry timer
+        // that had fired, the re-enable after a drain) can run after the host was removed from config or set to
+        // mode none, or after its key was put back as a new runtime; acting on the old object would probe, and for
+        // a persistent host mount, something nothing in config asks for.
+        if (!host.AdministrativelyEnabled || !hosts.TryGetValue(host.Key, out var supervised) || !ReferenceEquals(supervised, host))
+        {
+            logger.LogInformation(
+                "Not enabling {HostKey} ({Trigger}): it is no longer an enabled host of this supervisor (removed from " +
+                "config or set to mode none since the enable was queued)",
+                host.Key, trigger);
             return;
         }
 
@@ -1940,6 +2043,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             return;
         }
 
+        // bs-nhvs: from here this enable acts, so every enable still waiting for this host is out of date.
+        host.EnablesRun++;
+
         // ADR-022 decisions 2 and 3: the remount record belongs to THIS probe, the first one after the
         // suspend drain. A failed probe drops it (below). A successful one hands it to
         // OnEnteredReadyAsync -> ResolveRemountRecordAsync, which mounts, or, under the 2026-11-01
@@ -1948,16 +2054,38 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // already, so the mode test is belt and braces for a persistent host, which mounts itself.
         var hadRemountRecord = host.RemountAfterResume && host.Config.Mount.Mode == MountMode.OnDemand;
 
-        SetState(host, MountState.Probing, trigger);
+        ShallowProbeResult result;
+        if (preemption.CanBeCanceled)
+        {
+            result = await ProbeShallowSafelyAsync(
+                host.Config.Hostname, host.Config.Port, ProbeTimeout(), ct, preemption).ConfigureAwait(false);
 
-        var result = await ProbeShallowSafelyAsync(
-            host.Config.Hostname, host.Config.Port, ProbeTimeout(), ct).ConfigureAwait(false);
+            // Decided by the token alone (ADR-023 decision 3): whatever the probe returned, a Success too, is
+            // discarded. Nothing has changed yet -- the host is still Disabled and the remount record untouched.
+            if (preemption.IsCancellationRequested)
+            {
+                logger.LogInformation(
+                    "The initial probe of {HostKey} ({Trigger}) was preempted by a pending suspend (Invariant I8, " +
+                    "bs-v3ka): its result is discarded and the host stays Disabled -- resume enables it",
+                    host.Key, trigger);
+                return;
+            }
+
+            SetState(host, MountState.Probing, trigger);
+        }
+        else
+        {
+            SetState(host, MountState.Probing, trigger);
+
+            result = await ProbeShallowSafelyAsync(
+                host.Config.Hostname, host.Config.Port, ProbeTimeout(), ct).ConfigureAwait(false);
+        }
 
         if (result.Outcome == ShallowProbeOutcome.Success)
         {
             host.Backoff = BackoffState.Initial;
             SetState(host, MountState.Ready, $"initial probe succeeded ({trigger})");
-            await OnEnteredReadyAsync(host, ct).ConfigureAwait(false);
+            await OnEnteredReadyAsync(host, ct, preemption).ConfigureAwait(false);
         }
         else
         {
@@ -1990,11 +2118,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// a network change), exactly as rule 6 intends; it only skips the one arrival immediately
     /// following the user's own "take it down" instruction.
     /// </remarks>
-    private async Task OnEnteredReadyAsync(HostRuntime host, CancellationToken ct)
+    private async Task OnEnteredReadyAsync(HostRuntime host, CancellationToken ct, CancellationToken preemption = default)
     {
         if (host.Config.Mount.Mode == MountMode.Persistent && !host.UserParked)
         {
-            await TryBeginMountAsync(host, "persistent tier: auto-mount on becoming Ready", ct).ConfigureAwait(false);
+            await TryBeginMountAsync(host, "persistent tier: auto-mount on becoming Ready", ct, preemption)
+                .ConfigureAwait(false);
             if (host.State != MountState.Ready)
             {
                 // Moved on to Mounting/Mounted/Draining -- that path owns its own timers now.
@@ -2380,7 +2509,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
     }
 
-    private async Task TryBeginMountAsync(HostRuntime host, string trigger, CancellationToken ct)
+    /// <param name="preemption">Only the supervisor's start passes one (bs-v3ka); <c>default</c> everywhere else. With
+    /// one, the pre-mount deep probe is preemptible by a suspend, and a probe it preempted is not a failed probe: the
+    /// result is discarded and the mount is abandoned on the existing <c>Mounting -&gt; Draining</c> edge exactly as when
+    /// the probe passed and a suspend is pending (ADR-023 D1).</param>
+    private async Task TryBeginMountAsync(
+        HostRuntime host, string trigger, CancellationToken ct, CancellationToken preemption = default)
     {
         if (host.State != MountState.Ready)
         {
@@ -2478,8 +2612,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         // The PRE-MOUNT deep probe (IProbe.ProbeDeepAsync): lists the mount's exact fs string, so it
         // also proves mount.remote_path exists. The mounted probes below use ProbeMountedAsync (bs-8cm).
-        var deep = await ProbeDeepSafelyAsync(host.Key, ProbeTimeout(), ct).ConfigureAwait(false);
-        if (deep.Outcome != DeepProbeOutcome.Success)
+        var deep = await ProbeDeepSafelyAsync(host.Key, ProbeTimeout(), ct, preemption).ConfigureAwait(false);
+
+        // Decided by the token alone, never by what the probe returned (ADR-023 decision 3): a probe a suspend
+        // cancelled reports Cancelled or throws, and either would otherwise be counted as a failed mount.
+        var preempted = preemption.IsCancellationRequested;
+        if (!preempted && deep.Outcome != DeepProbeOutcome.Success)
         {
             logger.LogWarning(
                 "Deep probe failed for {HostKey} while entering Mounting ({Outcome}: {Detail}); draining rather " +
@@ -2522,10 +2660,10 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             return;
         }
 
-        if (MountingSuspended)
+        if (preempted || MountingSuspended)
         {
-            // ADR-023 decision D1 / Invariant I8: the deep probe is not preempted, so a suspend can
-            // arrive while it runs. The mount is the one thing that must not follow it -- a drive
+            // ADR-023 decision D1 / Invariant I8: the deep probe is not preempted (except the start's, bs-v3ka),
+            // so a suspend can arrive while it runs. The mount is the one thing that must not follow it -- a drive
             // created now would be torn down at once by the suspend, or would survive the sleep if
             // that teardown runs out of budget. Checked AFTER the deep probe's failure branch, so a
             // genuine deep-probe failure still wins and is still a mount failure; checked BEFORE
@@ -2545,9 +2683,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             }
 
             logger.LogInformation(
-                "Abandoning the mount of {HostKey} ({Trigger}): its deep probe passed but a suspend is pending " +
-                "(Invariant I8); mount/mount is not sent. Draining as a suspend, not a mount failure (ADR-023)",
-                host.Key, trigger);
+                "Abandoning the mount of {HostKey} ({Trigger}): a suspend is pending and its deep probe " +
+                "{ProbeState} (Invariant I8); mount/mount is not sent. Draining as a suspend, not a mount failure (ADR-023)",
+                host.Key, trigger, preempted ? "was preempted" : "passed");
             await BeginDrainAsync(
                 host, "system suspend pending: mount abandoned before mount/mount", DrainCause.Suspend, ct)
                 .ConfigureAwait(false);
@@ -3409,6 +3547,10 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             }
         }
 
+        // bs-nhvs: replaced, not added to. A step taken while an earlier retry timer is still armed (the suspend
+        // sweep re-drives a host that is already draining) would otherwise leave two timers, each re-arming
+        // itself, so two retry loops would run against the one drain.
+        host.ProbeTimer?.Dispose();
         host.ProbeTimer = CreateOneShotTimer(nextDelay, () => Enqueue(ct2 => AttemptDrainStepAsync(host, ct2)));
     }
 
@@ -4266,6 +4408,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // still Mounting/Mounted/Draining -- applied now, the moment the drain is confirmed, so
         // everything downstream (a paced remount, an immediate re-enable, or eviction below) already
         // sees it. See PendingConfig's remarks for why this could not simply be applied eagerly.
+        var configReplacedDuringDrain = host.PendingConfig is not null;
         if (host.PendingConfig is not null)
         {
             host.Config = host.PendingConfig;
@@ -4287,7 +4430,16 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // in the seconds before the machine sleeps; the host stays Disabled and resume enables it.
         if (host.AdministrativelyEnabled && !MountingSuspended)
         {
-            if (host.DrainCause == DrainCause.MountFailure)
+            if (host.DrainCause == DrainCause.MountFailure && configReplacedDuringDrain)
+            {
+                // bs-nhvs: the mount failed, and the definition was edited while the failed mount drained. The
+                // edit may be the correction, so the pause is skipped and the ladder starts again, exactly as for
+                // an edit that arrives while the host waits Disabled (RetryDisabledHostNowAsync). Queued, as
+                // every re-enable here is; EnableHostAsync probes first (I1).
+                host.MountRetryBackoff = BackoffState.Initial;
+                EnqueueEnable(host, "config change: definition replaced after a failed mount");
+            }
+            else if (host.DrainCause == DrainCause.MountFailure)
             {
                 // bs-fix-e5 defect 1: a failed mount attempt must not immediately re-arm into
                 // another one (ADR-005 / docs/ARCHITECTURE.md §6 "drive letter already in use:
@@ -4304,11 +4456,35 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 var trigger = host.DrainCause == DrainCause.Repair
                     ? "repair: re-probe after drain"
                     : "auto re-enable after drain";
-                Enqueue(ct2 => EnableHostAsync(host, trigger, ct2));
+                EnqueueEnable(host, trigger);
             }
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>Queues a re-enable that is dropped if another enable of the host runs before its turn comes.</summary>
+    private void EnqueueEnable(HostRuntime host, string trigger)
+    {
+        var scheduledAt = host.EnablesRun;
+        Enqueue(ct => EnableIfCurrentAsync(host, trigger, scheduledAt, ct));
+    }
+
+    /// <summary>bs-nhvs: an enable that waited its turn (a fired retry timer, the re-enable a drain queues). If the
+    /// host was enabled by something else in the meantime (a network change, an edit, a resume), that attempt
+    /// stands: running this one too would retry a mount that has just failed with no pause at all
+    /// (docs/ARCHITECTURE.md section 4, "a failed mount is never retried immediately").</summary>
+    private Task EnableIfCurrentAsync(HostRuntime host, string trigger, long scheduledAt, CancellationToken ct)
+    {
+        if (host.EnablesRun != scheduledAt)
+        {
+            logger.LogDebug(
+                "Dropping the queued enable of {HostKey} ({Trigger}): the host was enabled by something else since",
+                host.Key, trigger);
+            return Task.CompletedTask;
+        }
+
+        return EnableHostAsync(host, trigger, ct);
     }
 
     /// <summary>Paces the re-enable that follows a <see cref="DrainCause.MountFailure"/> drain using
@@ -4324,9 +4500,10 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         host.ProbeTimer?.Dispose();
 
         var delaySeconds = host.MountRetryBackoff.NextDelaySeconds(global.BackoffSeconds);
+        var scheduledAt = host.EnablesRun;
         host.ProbeTimer = CreateOneShotTimer(
             TimeSpan.FromSeconds(Math.Max(delaySeconds, 0)),
-            () => Enqueue(ct => OnMountRetryElapsedAsync(host, ct)));
+            () => Enqueue(ct => OnMountRetryElapsedAsync(host, scheduledAt, ct)));
     }
 
     /// <summary>The paced re-enable after a failed mount attempt (<see cref="ArmMountRetryTimer"/>).
@@ -4335,7 +4512,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// <see cref="MountState.Disabled"/> and <see cref="ResumeAsync"/> enables every enabled
     /// <c>Disabled</c> host. (Even if this did enable the host, <see cref="TryBeginMountAsync"/> would
     /// still refuse to mount; skipping here just avoids probe traffic in the seconds before sleep.)</summary>
-    private Task OnMountRetryElapsedAsync(HostRuntime host, CancellationToken ct)
+    private Task OnMountRetryElapsedAsync(HostRuntime host, long scheduledAt, CancellationToken ct)
     {
         if (MountingSuspended)
         {
@@ -4345,7 +4522,27 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             return Task.CompletedTask;
         }
 
-        return EnableHostAsync(host, "mount-retry backoff elapsed", ct);
+        return EnableIfCurrentAsync(host, "mount-retry backoff elapsed", scheduledAt, ct);
+    }
+
+    /// <summary>bs-nhvs: the enable of a <see cref="MountState.Disabled"/> host that is waiting out a mount-retry
+    /// pause, brought forward by an event that may have cured the failure (a network change, a mount-affecting
+    /// edit). The pause is dropped and the ladder (<see cref="HostRuntime.MountRetryBackoff"/>) starts again, as
+    /// <see cref="ResumeAsync"/> does. Nothing is mounted from here: <see cref="EnableHostAsync"/> probes first,
+    /// and <see cref="TryBeginMountAsync"/> deep-probes (I1). A no-op while the system is suspended or a suspend
+    /// is pending (I8): the resume enables the host.</summary>
+    private async Task RetryDisabledHostNowAsync(HostRuntime host, string trigger, CancellationToken ct)
+    {
+        if (host.State != MountState.Disabled || !host.AdministrativelyEnabled || MountingSuspended)
+        {
+            return;
+        }
+
+        host.ProbeTimer?.Dispose();
+        host.ProbeTimer = null;
+        host.MountRetryBackoff = BackoffState.Initial;
+        host.Backoff = BackoffState.Initial;
+        await EnableHostAsync(host, trigger, ct).ConfigureAwait(false);
     }
 
     // ------------------------------------------------------------------------------------------
@@ -4410,7 +4607,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 ? RcloneRemoteNaming.MountFsFor(host.Config)
                 : null;
             var servesItsOwnRemote = expectedFs is not null &&
-                string.Equals(expectedFs, mount.Fs, StringComparison.Ordinal);
+                RcloneRemoteNaming.IsSameMountFs(expectedFs, mount.Fs);
 
             if (host is not null && host.Config.Mount.Mode != MountMode.None && servesItsOwnRemote)
             {
@@ -4573,6 +4770,14 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         var actual = new HashSet<string>(mounts.Select(m => m.MountPoint), MountPointComparer.Instance);
 
+        // bs-nhvs: what each mount serves, by mount point, for the check below that a Mounted host's letter still
+        // serves ITS remote (ADR-017: reconciliation catches a mount pointing at the wrong host).
+        var servedBy = new Dictionary<string, string>(MountPointComparer.Instance);
+        foreach (var m in mounts)
+        {
+            servedBy.TryAdd(m.MountPoint, m.Fs);
+        }
+
         foreach (var host in hosts.Values.ToList())
         {
             var drive = host.Config.Mount.Drive;
@@ -4596,6 +4801,29 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                         ? "reconciliation: mount missing from listmounts after the user restarted rclone"
                         : "reconciliation: mount missing from listmounts",
                     restartedByUser ? DrainCause.Repair : DrainCause.Automatic,
+                    ct).ConfigureAwait(false);
+            }
+            else if (host.State == MountState.Mounted
+                && actuallyMounted
+                && host.Config.Mount.RemotePath is not null
+                && servedBy.TryGetValue(drive, out var servedFs)
+                && !RcloneRemoteNaming.IsSameMountFs(RcloneRemoteNaming.MountFsFor(host.Config), servedFs))
+            {
+                // bs-nhvs: the letter is mounted, but it serves another remote than this host's own (a mount
+                // made by other means, or left over for a host that held the letter before). Nothing hangs and
+                // nothing looks wrong, which is the dangerous shape: the user reads and writes another machine.
+                // The same test adoption applies at startup, here applied to a mount the supervisor believes
+                // is its own. Drained like a mount rclone no longer reports; the host is re-enabled behind a
+                // fresh probe and remounts its own remote (I1). Automatic, so the user is told.
+                logger.LogWarning(
+                    "Reconciliation: {HostKey} believed Mounted at {Drive}, but that mount serves {ActualFs} and " +
+                    "the host's own remote is {ExpectedFs}; draining it so the drive is not left pointing at the " +
+                    "wrong host",
+                    host.Key, drive, servedFs, RcloneRemoteNaming.MountFsFor(host.Config));
+                await BeginDrainAsync(
+                    host,
+                    "reconciliation: the drive serves a different remote than the host's own",
+                    DrainCause.Automatic,
                     ct).ConfigureAwait(false);
             }
             else if (host.State is not (MountState.Mounted or MountState.Mounting or MountState.Draining) && actuallyMounted)
@@ -5005,6 +5233,23 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                     // resetting Backoff here does not violate "a config save must never look like a
                     // successful probe" (that protects hosts whose OWN definition did not change).
                     host.Config = newHostConfig;
+
+                    // bs-nhvs: a Disabled, enabled host here is waiting out a mount-retry pause for the
+                    // definition that has just been replaced. The edit may be exactly the correction, so it
+                    // is tried now, with the ladder reset, instead of up to 300 s later.
+                    if (host.State == MountState.Disabled)
+                    {
+                        await RetryDisabledHostNowAsync(host, "config change: mount-affecting field changed", ct)
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
+                    // bs-nhvs: refused a mount because another host was still unmounting this letter. The letter
+                    // is a different one now, so the wait is over whichever way the old drain ends; the mount is
+                    // tried again below, and TryBeginMountAsync holds it again if the NEW letter is also busy.
+                    var wasHeldForLetter = host.MountHeldForDrainingLetter;
+                    host.MountHeldForDrainingLetter = false;
+
                     if (host.State is MountState.Ready or MountState.Unreachable)
                     {
                         host.Backoff = BackoffState.Initial;
@@ -5022,6 +5267,14 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                             && !host.UserParked)
                         {
                             await TryBeginMountAsync(host, "config change: tier changed to persistent", ct)
+                                .ConfigureAwait(false);
+                        }
+                        else if (wasHeldForLetter
+                            && newMode == MountMode.Persistent
+                            && host.State == MountState.Ready
+                            && !host.UserParked)
+                        {
+                            await TryBeginMountAsync(host, "config change: the drive letter it was held for was replaced", ct)
                                 .ConfigureAwait(false);
                         }
                     }
@@ -5161,7 +5414,13 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 // single channel continuation that started it, and ConfigChangedAsync's own
                 // continuation cannot interleave with that one -- see the class remarks on global
                 // channel serialisation).
+                //
+                // bs-nhvs: a Disabled host may be waiting out a mount-retry pause (ProbeTimer is that timer
+                // here). The host is no longer enabled, so the retry must not fire: its handler would otherwise
+                // probe, and mount, a host the config says is off.
                 host.Config = newHostConfig;
+                host.ProbeTimer?.Dispose();
+                host.ProbeTimer = null;
                 return;
         }
     }

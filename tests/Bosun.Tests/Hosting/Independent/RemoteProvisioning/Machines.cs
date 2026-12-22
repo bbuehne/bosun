@@ -11,7 +11,7 @@ public sealed class RemoteProvisioningCollection
 }
 
 /// <summary>The four fields a remote is made from: which machine, and as whom.</summary>
-internal sealed record Address(string Hostname, int Port = 22, string User = "someuser", string IdentityFile = "/fake/identity")
+internal sealed record Address(string Hostname, int Port = 22, string User = "someuser", string IdentityFile = "C:/fake/identity")
 {
     public RemoteDefinition ToDefinition() => new(Hostname, Port, User, IdentityFile);
 }

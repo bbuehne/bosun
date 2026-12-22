@@ -58,10 +58,15 @@ target on the command line. See `docs/DECISIONS.md`, ADR-013 Amendment 1.
 
 ## Configuration
 
-Copy `config/hosts.example.toml` to `config/hosts.toml` and edit. The schema is
-documented in [`docs/CONFIG-SCHEMA.md`](docs/CONFIG-SCHEMA.md).
+Bosun reads `%LOCALAPPDATA%\Bosun\hosts.toml`. The first time it starts and finds
+nothing there it writes a template with no hosts in it; add hosts from its window, or
+copy `config/hosts.example.toml` over that file and edit. Bosun applies a saved change
+to the file while it runs. The schema is documented in
+[`docs/CONFIG-SCHEMA.md`](docs/CONFIG-SCHEMA.md).
 
-`config/hosts.toml` is gitignored and never leaves your machine.
+The file lives outside the repository and never leaves your machine. A
+`config/hosts.toml` inside a checkout is gitignored for the same reason; it is only a
+development override, used when a build is pointed at it.
 
 ## Design
 

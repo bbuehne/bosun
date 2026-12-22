@@ -11,9 +11,9 @@ namespace Bosun.Rclone;
 /// <para>
 /// <b>Architectural boundary (read before adding a caller):</b> this interface may EXPOSE
 /// <see cref="MountAsync"/> and <see cref="UnmountAsync"/> -- bs-tg9 requires it -- but only
-/// <c>IMountSupervisor</c> (E5, not yet built) is permitted to CALL them. Nothing in E3 calls
-/// either method. If a future change needs another component to mount or unmount, that is an
-/// architecture question to raise, not a convenience wrapper to add here.
+/// <c>IMountSupervisor</c> (E5) is permitted to CALL them. Nothing else calls either method.
+/// If a change needs another component to mount or unmount, that is an architecture question
+/// to raise, not a convenience wrapper to add here.
 /// </para>
 /// <para>
 /// <b>Invariants I6/I7</b> are enforced inside <see cref="RcloneClient.MountAsync"/> at the

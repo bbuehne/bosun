@@ -25,7 +25,6 @@ public sealed class HostActionDispatcherFailureTests
         UserParked = false,
         StatusText = "irrelevant",
         Mode = MountMode.Persistent,
-        SessionCount = 0,
         Category = StatusCategory.Pending,
     };
 

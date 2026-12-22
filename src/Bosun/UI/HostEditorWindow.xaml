@@ -155,7 +155,7 @@
             <CheckBox x:Name="DeepProbeCheckBox" Content="Verify SFTP really works, not just that the host answers" Margin="0,8,0,0" />
 
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
-                <Button x:Name="CancelButton" Content="Cancel" Width="90" Margin="0,0,8,0" Click="OnCancelClick" IsCancel="True" />
+                <Button x:Name="CancelButton" Content="Cancel" Width="90" Margin="0,0,8,0" IsCancel="True" />
                 <Button x:Name="SaveButton" Content="Save" Width="90" Click="OnSaveClick" IsDefault="True" />
             </StackPanel>
 

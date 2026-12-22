@@ -5,8 +5,7 @@ using Bosun.Supervisor;
 namespace Bosun.Status;
 
 /// <summary>
-/// Pure derivation: <see cref="HostMountSnapshot"/> (+ that host's <see cref="HostConfig"/> and
-/// its live session count) in, <see cref="HostStatusRow"/> out; a list of rows in,
+/// Pure derivation: <see cref="HostMountSnapshot"/> (+ that host's <see cref="HostConfig"/>) in, <see cref="HostStatusRow"/> out; a list of rows in,
 /// <see cref="AggregateHealth"/> out. No I/O, no clock, no WPF -- everything here is a plain
 /// function of its arguments, which is what makes it exhaustively table-testable (bs-ww9.6).
 /// </summary>
@@ -32,9 +31,11 @@ public static class StatusDerivation
     /// when it did not fail or was never attempted. Host-specific by nature, so it appears only on this
     /// host's row and never in the app-wide banner.</param>
     public static HostStatusRow DeriveRow(
-        HostMountSnapshot snapshot, HostConfig hostConfig, int sessionCount, string? provisioningFailure = null)
+        HostMountSnapshot snapshot, HostConfig hostConfig, string? provisioningFailure = null)
     {
-        var drive = hostConfig.Mount.Drive;
+        // bs-8y7x: the supervisor's own letter. While a letter change drains, the config already names the new one
+        // but the drive that is up (and that Open in Explorer must open) is still the old one.
+        var drive = snapshot.Drive ?? hostConfig.Mount.Drive;
         var mode = hostConfig.Mount.Mode;
 
         var (category, text) = DeriveCategoryAndText(snapshot, hostConfig, drive, mode, provisioningFailure);
@@ -47,7 +48,6 @@ public static class StatusDerivation
             Mode = mode,
             Drive = drive,
             UserParked = snapshot.UserParked,
-            SessionCount = sessionCount,
             LastTransitionUtc = snapshot.LastTransitionUtc,
             LastTransitionTrigger = snapshot.LastTransitionTrigger,
             Category = category,
@@ -66,10 +66,22 @@ public static class StatusDerivation
         HostMountSnapshot snapshot, HostConfig hostConfig, string? drive, MountMode mode, string? provisioningFailure)
     {
         // Rung 0: mode = "none" is not one of the six causes at all -- there is no drive and never
-        // will be. Checked first so nothing below has to special-case a null drive.
-        if (mode == MountMode.None)
+        // will be. Checked first so nothing below has to special-case a null drive. Except while a drive is still
+        // up or going down (bs-8y7x): setting a mounted host to none drains it, and "no mount configured" would
+        // hide a live drive letter for as long as that takes.
+        if (mode == MountMode.None && snapshot.State is not (MountState.Mounted or MountState.Mounting or MountState.Draining))
         {
             return (StatusCategory.NotConfigured, $"{hostConfig.DisplayName}: no mount configured");
+        }
+
+        // Rung 0a (bs-8y7x): mounted, but the host has recently failed the supervisor's checks. The icon is amber
+        // for exactly this (ContributionOf), so the row says why; "is mounted" alone left an amber icon with no
+        // cause. Ahead of the rungs below: a drive that may be heading for an unmount is the most urgent thing
+        // to know about a drive that is up.
+        if (snapshot.State == MountState.Mounted
+            && (snapshot.ConsecutiveMountedFailures > 0 || snapshot.ConsecutiveDeepProbeFailures > 0))
+        {
+            return (StatusCategory.ProbesFailing, $"{drive} is mounted, but {ProbeFailureSentence(snapshot)}");
         }
 
         // Rung 0b (bs-qwv): this host's rclone remote could not be written. Ahead of "mounted"
@@ -205,6 +217,55 @@ public static class StatusDerivation
             _ => $"{drive}: {snapshot.State}",
         };
         return (StatusCategory.Pending, pendingText);
+    }
+
+    private static string ProbeFailureSentence(HostMountSnapshot snapshot)
+    {
+        var clauses = new List<string>(2);
+        if (snapshot.ConsecutiveMountedFailures > 0)
+        {
+            var n = snapshot.ConsecutiveMountedFailures;
+            clauses.Add($"the host did not answer its last {(n == 1 ? "check" : $"{n} checks")}");
+        }
+
+        if (snapshot.ConsecutiveDeepProbeFailures > 0)
+        {
+            var n = snapshot.ConsecutiveDeepProbeFailures;
+            clauses.Add($"the drive's connection failed its last {(n == 1 ? "check" : $"{n} checks")}");
+        }
+
+        return string.Join("; ", clauses);
+    }
+
+    /// <summary>
+    /// The row for a host that is no longer in the config but whose drive is still up or coming down (bs-8y7x):
+    /// a deleted host's mount drains on the supervisor, and until it is gone the drive letter must stay on screen
+    /// so the user sees it go rather than a letter in Explorer that nothing explains. Names the host by its key,
+    /// since its display name left with its config.
+    /// </summary>
+    public static HostStatusRow DeriveRemovedRow(HostMountSnapshot snapshot)
+    {
+        var drive = snapshot.Drive ?? "its drive";
+        var text = snapshot.State == MountState.Draining
+            ? $"{snapshot.HostKey} was removed from the config -- unmounting {drive}..."
+            : $"{snapshot.HostKey} was removed from the config -- {drive} is still mounted and will be unmounted";
+
+        return new HostStatusRow
+        {
+            HostKey = snapshot.HostKey,
+            DisplayName = snapshot.HostKey,
+            State = snapshot.State,
+            Mode = MountMode.None,
+            Drive = snapshot.Drive,
+            UserParked = false,
+            LastTransitionUtc = snapshot.LastTransitionUtc,
+            LastTransitionTrigger = snapshot.LastTransitionTrigger,
+            Category = StatusCategory.Pending,
+            StatusText = text,
+            ConsecutiveMountedFailures = snapshot.ConsecutiveMountedFailures,
+            ConsecutiveDeepProbeFailures = snapshot.ConsecutiveDeepProbeFailures,
+            ConsecutiveIdleFailures = snapshot.ConsecutiveIdleFailures,
+        };
     }
 
     private static string ProvisioningFailureSentence(string reason) =>
