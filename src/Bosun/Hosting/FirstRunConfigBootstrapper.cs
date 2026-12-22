@@ -1,5 +1,6 @@
 using System.IO;
 using Bosun.Configuration;
+using Microsoft.Extensions.Logging;
 
 namespace Bosun.Hosting;
 
@@ -7,6 +8,31 @@ namespace Bosun.Hosting;
 /// only -- tests always inject a fake pointed at a temp directory.</summary>
 public sealed class FirstRunConfigBootstrapper : IFirstRunConfigBootstrapper
 {
+    private readonly ILogger<FirstRunConfigBootstrapper>? _logger;
+
+    public FirstRunConfigBootstrapper(ILogger<FirstRunConfigBootstrapper>? logger = null)
+    {
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// <b>A crash inside the writer's replace (bs-425x).</b> <c>HostConfigWriter</c> replaces the file with
+    /// <c>File.Replace</c>, which is two renames: <c>hosts.toml</c> becomes <c>hosts.toml.bak</c>, then the
+    /// temp file (<c>.hosts.toml.tmp-*</c>) becomes <c>hosts.toml</c>. A crash or power loss between them
+    /// leaves no <c>hosts.toml</c>, the user's previous file as <c>.bak</c> and the new text in the temp
+    /// file. Treating that as "first run" would write the template, and the next save would then put the
+    /// template in <c>.bak</c>: the configuration would be gone. So a missing <c>hosts.toml</c> with a
+    /// <c>.bak</c> AND a leftover temp file (the signature of this crash) is repaired by renaming the
+    /// backup back, with a warning, and the template is not written. If the rename fails the exception
+    /// escapes, naming the backup, and startup reports an unreadable configuration as it would for any
+    /// other read failure. Without a leftover temp file the user deleted the file on purpose, and the
+    /// template is written as before (the <c>.bak</c> is then left alone for them).
+    /// <para>
+    /// Leftover temp files are removed once <c>hosts.toml</c> is in place, so the signature cannot go stale
+    /// and meet a later deliberate delete. This runs before the store and the writer exist and after the
+    /// single-instance guard is held, so no running save owns a temp file.
+    /// </para>
+    /// </summary>
     public bool EnsureConfigExists(string configPath)
     {
         ArgumentException.ThrowIfNullOrEmpty(configPath);
@@ -21,13 +47,55 @@ public sealed class FirstRunConfigBootstrapper : IFirstRunConfigBootstrapper
         // immediately afterward without a separate existence check of its own.
         Directory.CreateDirectory(directory);
 
-        if (File.Exists(fullPath))
+        var backupPath = fullPath + HostConfigWriter.BackupSuffix;
+
+        if (!File.Exists(fullPath) && File.Exists(backupPath) && LeftoverTempFiles(directory, fullPath).Count > 0)
         {
-            return false;
+            try
+            {
+                File.Move(backupPath, fullPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException(
+                    $"'{fullPath}' is missing and could not be restored from its backup '{backupPath}' " +
+                    $"({ex.Message}). A save was interrupted; copy the backup back to '{fullPath}' by hand, " +
+                    "then start Bosun again.", ex);
+            }
+
+            _logger?.LogWarning(
+                "{ConfigPath} was missing but {BackupPath} and a temp file from an interrupted save were found; " +
+                "restored it from the backup instead of writing a first-run template. The interrupted save's " +
+                "changes were not applied.", fullPath, backupPath);
         }
 
-        File.WriteAllText(fullPath, FirstRunConfigTemplate.Content);
-        return true;
+        var existed = File.Exists(fullPath);
+        if (!existed)
+        {
+            File.WriteAllText(fullPath, FirstRunConfigTemplate.Content);
+        }
+
+        RemoveLeftoverTempFiles(directory, fullPath);
+        return !existed;
+    }
+
+    private static List<string> LeftoverTempFiles(string directory, string fullPath) =>
+        Directory.EnumerateFiles(directory, "." + Path.GetFileName(fullPath) + ".tmp-*").ToList();
+
+    private void RemoveLeftoverTempFiles(string directory, string fullPath)
+    {
+        foreach (var temp in LeftoverTempFiles(directory, fullPath))
+        {
+            try
+            {
+                File.SetAttributes(temp, FileAttributes.Normal);
+                File.Delete(temp);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger?.LogWarning(ex, "Could not remove the leftover temp file {TempFile}", temp);
+            }
+        }
     }
 }
 

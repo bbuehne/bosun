@@ -115,6 +115,15 @@ per load and shows the Degraded `config.unknown-keys` health issue, and `IHostCo
 to save or delete while there are any, because a save rewrites the file from the model and would drop
 them (ADR-019, bs-0vp amendment).
 
+The store keeps the exact text `Current` was built from. A reload that reads the same text is not a
+change (this is how Bosun's own write, and every extra event a rename-over raises, is ignored). The
+watcher reports renames and deletes as well as writes, because editors, and Bosun itself, save by
+renaming a temp file over `hosts.toml` (bs-425x). `IHostConfigWriter` also compares the file on disk
+with that text before it writes, and refuses if they differ, whether or not an event arrived. Each
+successful save replaces the file with `File.Replace`, which keeps the file it replaces as
+`hosts.toml.bak` (one backup, replaced on each successful save); if the backup cannot be kept the save
+is refused, and the disk is looked at again before every attempt (ADR-019, bs-425x amendment).
+
 ### `IRcloneClient`
 Thin typed wrapper over the rclone rc HTTP API. The endpoints in use:
 
