@@ -23,17 +23,38 @@ public static class BitviseProfileFile
     /// <summary>Far above any real profile, far below anything that is not one.</summary>
     public const long DefaultMaxBytes = 1024 * 1024;
 
-    public static async Task<BitviseProfileReadResult> ReadAsync(
+    /// <summary>
+    /// Opens and reads <paramref name="path"/> entirely on a thread-pool thread. Opening is the part that blocks
+    /// on a slow or unreachable share (<c>FileStream</c>'s constructor does it synchronously whatever
+    /// <c>useAsync</c> says), so the caller's thread, the UI thread, does none of it.
+    /// </summary>
+    public static Task<BitviseProfileReadResult> ReadAsync(
         string path,
         long maxBytes = DefaultMaxBytes,
+        CancellationToken cancellationToken = default) =>
+        ReadAsync(path, maxBytes, OpenForRead, cancellationToken);
+
+    /// <summary>The same, with the way the file is opened supplied (so a test can see which thread opens it).</summary>
+    internal static Task<BitviseProfileReadResult> ReadAsync(
+        string path,
+        long maxBytes,
+        Func<string, Stream> open,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(open);
 
+        return Task.Run(() => Read(path, maxBytes, open, cancellationToken), cancellationToken);
+    }
+
+    private static Stream OpenForRead(string path) =>
+        new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 4096, useAsync: false);
+
+    private static BitviseProfileReadResult Read(string path, long maxBytes, Func<string, Stream> open, CancellationToken cancellationToken)
+    {
         try
         {
-            await using var stream = new FileStream(
-                path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 4096, useAsync: true);
+            using var stream = open(path);
 
             if (stream.CanSeek && stream.Length > maxBytes)
             {
@@ -46,7 +67,8 @@ public static class BitviseProfileFile
             var chunk = new byte[8192];
             while (true)
             {
-                var read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                var read = stream.Read(chunk, 0, chunk.Length);
                 if (read == 0)
                 {
                     break;

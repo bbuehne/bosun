@@ -83,4 +83,47 @@ public sealed class BitviseProfileFileTests : IDisposable
         Assert.False(result.Succeeded);
         Assert.Contains(path, result.Error, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void The_file_is_opened_and_read_off_the_callers_thread()
+    {
+        var path = Write("thread.bscp", new byte[10]);
+
+        // A dedicated thread stands in for the UI thread: a pool thread could legitimately be reused.
+        int callerThread = 0;
+        int? openedOn = null;
+        BitviseProfileReadResult? result = null;
+        var thread = new Thread(() =>
+        {
+            callerThread = Environment.CurrentManagedThreadId;
+            result = BitviseProfileFile.ReadAsync(
+                path,
+                BitviseProfileFile.DefaultMaxBytes,
+                p =>
+                {
+                    openedOn = Environment.CurrentManagedThreadId;
+                    return new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.Read);
+                }).GetAwaiter().GetResult();
+        });
+        thread.Start();
+        thread.Join();
+
+        Assert.True(result!.Succeeded);
+        Assert.NotNull(openedOn);
+        Assert.NotEqual(callerThread, openedOn);
+    }
+
+    [Fact]
+    public async Task A_stream_whose_length_is_unknown_is_still_stopped_at_the_limit()
+    {
+        var result = await BitviseProfileFile.ReadAsync("unused", maxBytes: 100, _ => new NonSeekableStream(new byte[500]));
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("larger than", result.Error, StringComparison.Ordinal);
+    }
+
+    private sealed class NonSeekableStream(byte[] content) : MemoryStream(content)
+    {
+        public override bool CanSeek => false;
+    }
 }
