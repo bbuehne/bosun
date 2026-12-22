@@ -78,6 +78,8 @@ public static class HostValidationFieldMapper
         "identity-file-not-found" => [HostFormFieldId.IdentityFile],
         "identity-file-network-path" => [HostFormFieldId.IdentityFile],
         "identity-file-on-mounted-drive" => [HostFormFieldId.IdentityFile],
+        "identity-file-not-absolute" => [HostFormFieldId.IdentityFile],
+        "invalid-tab-color" => [HostFormFieldId.TabColor],
         "negative-probe-interval" => [HostFormFieldId.ProbeIntervalSeconds],
         "tmux-requires-session" => [HostFormFieldId.TmuxSession],
         "invalid-hostname" => [HostFormFieldId.Hostname],

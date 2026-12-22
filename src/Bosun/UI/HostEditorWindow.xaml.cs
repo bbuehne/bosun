@@ -56,6 +56,7 @@ public partial class HostEditorWindow : Window
             [HostFormFieldId.IdleUnmountSeconds] = (IdleUnmountSecondsTextBox, IdleUnmountSecondsError),
             [HostFormFieldId.TmuxSession] = (TmuxSessionTextBox, TmuxSessionError),
             [HostFormFieldId.ProbeIntervalSeconds] = (ProbeIntervalSecondsTextBox, ProbeIntervalSecondsError),
+            [HostFormFieldId.TabColor] = (TabColorTextBox, null),
         };
 
         // Enum names are not UI text: bound directly, this showed "OnDemand" and left all three
