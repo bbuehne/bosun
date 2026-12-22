@@ -2155,6 +2155,60 @@ automatic rclone restart, with bs-7nc's limits.
 *Not changed:* the `rc/noopauth` liveness check, the watchdog, bs-7nc's stuck-drain restart and the manual
 Restart rclone repair.
 
+### Amendment (2026-12-22, bs-qdry; proposed, for the maintainer to confirm): rcd supervision survives an unexpected error, and `mount/listmounts` is read strictly
+
+*Context.* The whole-project code review of 2026-12-21 found that `RcloneProcessService`'s supervise loop caught only
+its own cancellation. Any other exception faulted the loop task for good: nothing restarted rcd again, and *Restart
+rclone* and shutdown rethrew the exception when they awaited the task. This is the failure shape ADR-020's context
+describes (a loop that dies and says nothing), one level down. No trigger has been observed; the possible sources are
+the launcher (`Process.Kill` documents `Win32Exception` and `AggregateException`, and the launcher caught only
+`InvalidOperationException`), the port guard, and a `StatusChanged` subscriber that throws.
+
+*Proposed engineering decisions* (an implementer's reading of the review; none of this has been put to the maintainer):
+
+- *An unexpected exception ends one pass of the loop, not the supervision.* It is logged at Error with the exception
+  (repeats of the same exception type once per `FaultReminderInterval`, as bs-qcs does for start faults), a new fault kind
+  `SupervisionFailed` is published, and whatever process was running is killed and released. The loop then waits
+  `RestartDelay` and tries again exactly as after a crash. Subscribers to `StatusChanged` therefore learn that rcd can
+  no longer be trusted and the mounting gate closes (I1, I2); the next `Healthy` is the usual reconcile-from-scratch
+  signal. The first start, a requested restart and shutdown are covered the same way, so *Restart rclone* and shutdown
+  work after a fault. An `OperationCanceledException` that is not the loop's own token is a fault, not a shutdown
+  (ADR-020's context).
+- *One failing `StatusChanged` subscriber no longer breaks the service.* Each subscriber is invoked on its own; an
+  exception is logged and the others still hear the change (the `Healthy` event is what makes the supervisor reconcile).
+- *The health banner has no wording of its own for `SupervisionFailed` yet.* `AppHealthService` falls through to "rclone
+  is not running" with the fault message as the detail. A tailored title is a follow-up outside the rclone service.
+- *No growing restart delay, for now.* The review asked whether an rcd that becomes healthy and stops again within
+  seconds, restarted every 5 s for ever, should back off. A version was built (5 s, then doubling to 60 s, starting over after
+  60 s healthy, on a resume and on a manual Restart rclone) and dropped. It would have changed a documented rule (a fixed
+  `RestartDelay`; this ADR's text and ARCHITECTURE §6 say "restart it"), and two independent whole-application spec
+  suites assume a restart five seconds after each crash (`StartupWorld.RetryRcloneAsync`, and
+  `An_rclone_that_keeps_crashing_costs_a_bounded_number_of_calls_each_time` in the remote-provisioning world), so adding it
+  means rewriting specs outside the rclone service. Whether a crash loop should be slowed is a trade between how long drives
+  stay down after a one-off crash and how much churn (every restart drops every mount and runs a full reconcile) a real
+  crash loop causes; neither the issue nor the ADRs settles it. A crash loop is not silent: each stop is a Warning in the log
+  and the health banner says "rclone stopped unexpectedly". If the maintainer wants a limit, the existing precedent is
+  bs-7nc's one automatic restart per 10 minutes, which is a different mechanism from a delay. A pinning test
+  (`An_rcd_that_keeps_stopping_soon_after_it_becomes_healthy_is_restarted_after_the_same_delay_every_time`) makes
+  adding one a deliberate change.
+- *`mount/listmounts` with no `mountPoints` list is a failed read.* rclone's `mount/listmounts` builds
+  `mountPoints := []MountInfo{}` (cmd/mountlib/rc.go, read from rclone master, not measured against a running rcd) and
+  returns it under `mountPoints`, so "nothing mounted" is `{"mountPoints":[]}`, never an absent key. `RcloneClient`
+  used to read an absent key, `null`, or a non-array as an empty list, and skipped entries that were not objects; both now
+  throw `RcloneRcException`. Every caller already treats an exception as "could not read": a drain's verification assumes
+  the drive is still mounted (§4 rule 4), the reconciliation skips the tick, startup crash recovery logs and carries on, and
+  the diagnostics bundle writes `unavailable`. So a body Bosun did not understand can no longer make the reconciliation
+  drain or remount a host.
+- *Smaller fixes in the same area.* A process that failed its health wait, or exited on its own, has its handle disposed
+  (it was leaked). The "did not confirm exit" warning is reachable (it never was). A `Process.Kill` that throws is logged and
+  the wait for the exit decides, instead of ending shutdown. The port-owner WMI calls (connect, query, `GetOwner`) carry a
+  10 s timeout; a timeout is a `ManagementException`, which `RcPortGuard` already reads as "unknown holder" (never killed).
+  Timeouts are timeout sources built with the `TimeProvider` constructor, not a timer calling `Cancel()`, which could throw
+  `ObjectDisposedException` on a timer thread when its source was disposed first.
+
+*Not changed:* the `rc/noopauth` liveness check, the watchdog, the 5 s restart delay, bs-7nc's and bs-92d's automatic
+restarts and the manual Restart rclone repair.
+
 ---
 
 ## ADR-021 · Restore Claude Code sessions that Windows Terminal lost

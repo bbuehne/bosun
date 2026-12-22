@@ -172,14 +172,47 @@ public sealed class RcloneClientTests
     }
 
     [Fact]
-    public async Task ListMountsAsync_returns_empty_when_mountPoints_is_absent()
+    public async Task ListMountsAsync_returns_empty_for_the_empty_list_rclone_sends_when_nothing_is_mounted()
     {
+        // rclone (cmd/mountlib/rc.go) builds a non-nil empty slice, so "nothing mounted" is this body, with the key.
         var (client, handler) = CreateClient();
-        handler.EnqueueJson(HttpStatusCode.OK, "{}");
+        handler.EnqueueJson(HttpStatusCode.OK, """{"mountPoints":[]}""");
 
         var result = await client.ListMountsAsync(CancellationToken.None);
 
         Assert.Empty(result);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"mountPoints":null}""")]
+    [InlineData("""{"mountPoints":"none"}""")]
+    [InlineData("""{"mount_points":[]}""")]
+    public async Task ListMountsAsync_fails_when_the_reply_has_no_mountPoints_list_instead_of_reading_it_as_nothing_mounted(string body)
+    {
+        // bs-qdry: "nothing is mounted" read from a reply that did not say so makes the reconciliation drain or
+        // remount every host. A reply that does not carry the list is a failed read.
+        var (client, handler) = CreateClient();
+        handler.EnqueueJson(HttpStatusCode.OK, body);
+
+        var failure = await Assert.ThrowsAsync<RcloneRcException>(() => client.ListMountsAsync(CancellationToken.None));
+
+        Assert.Equal("mount/listmounts", failure.Endpoint);
+        Assert.Contains("mountPoints", failure.Message);
+    }
+
+    [Theory]
+    [InlineData("""{"mountPoints":[null]}""")]
+    [InlineData("""{"mountPoints":["N:"]}""")]
+    [InlineData("""{"mountPoints":[{"Fs":"bosun-example-nas:/s","MountPoint":"N:"},7]}""")]
+    public async Task ListMountsAsync_fails_when_an_entry_is_not_an_object_instead_of_skipping_a_mount(string body)
+    {
+        var (client, handler) = CreateClient();
+        handler.EnqueueJson(HttpStatusCode.OK, body);
+
+        var failure = await Assert.ThrowsAsync<RcloneRcException>(() => client.ListMountsAsync(CancellationToken.None));
+
+        Assert.Equal("mount/listmounts", failure.Endpoint);
     }
 
     [Fact]
@@ -283,7 +316,8 @@ public sealed class RcloneClientTests
     {
         var credential = new RcloneRcCredential("bosun-test-user", "bosun-test-pass");
         var (client, handler) = CreateClient(credential);
-        handler.EnqueueJson(HttpStatusCode.OK, """{"version":"v1.75.0","mountPoint":"N:"}""");
+        // One reply shape that every endpoint can parse; mount/listmounts needs its (empty) list, since bs-qdry.
+        handler.EnqueueJson(HttpStatusCode.OK, """{"version":"v1.75.0","mountPoint":"N:","mountPoints":[]}""");
 
         switch (endpoint)
         {

@@ -79,6 +79,13 @@ public enum RcloneProcessFaultKind
     /// checks in a row failed (bs-u68d, ADR-020's amendment). <see cref="RcloneProcessService"/> killed it
     /// itself and restarts it by the same path a crash takes. Retried automatically.</summary>
     StoppedAnswering,
+
+    /// <summary>An unexpected error (not one of the faults above) ended a pass of the supervision: from the
+    /// launcher, the port guard, a status subscriber or the kill (bs-qdry). The error is in the log and the message;
+    /// whatever process was running has been stopped. <see cref="RcloneProcessService"/> keeps supervising and
+    /// retries after the restart delay. The health banner has no wording of its own for it and says "rclone is
+    /// not running" with this message as the detail.</summary>
+    SupervisionFailed,
 }
 
 public sealed class RcloneProcessStatusChangedEventArgs(
