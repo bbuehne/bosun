@@ -424,4 +424,25 @@ public sealed class MountRetryAndEditsTests
         Assert.Equal(0, h.Rclone.UnmountCallCountFor("P:"));
         Assert.Single(h.Rclone.MountCalls);
     }
+    /// <summary>
+    /// <b>Protects:</b> a healthy mount that rclone lists under its canonical name (a <c>{hash}</c> suffix, when an
+    /// <c>RCLONE_SFTP_*</c> variable is set) is left alone. <b>Catches:</b> plain string equality, which would drain and
+    /// remount every drive on every tick.
+    /// </summary>
+    [Fact]
+    public async Task Reconciliation_leaves_a_host_alone_when_rclone_adds_its_own_suffix_to_the_remote_name()
+    {
+        var h = new SupervisorHarness(Config(HostFixtures.Persistent("prod", drive: "P:")));
+        await h.StartAsync();
+        var fs = h.Rclone.MountCalls[^1].Fs;
+        h.Rclone.SimulateMountLost("P:");
+        h.Rclone.SeedExistingMount("P:", fs.Replace(":", "{aB-_1}:"));
+
+        await h.AdvanceAsync(TimeSpan.FromSeconds(60));
+        await h.AdvanceAsync(TimeSpan.FromSeconds(60));
+
+        Assert.Equal(0, h.Rclone.UnmountCallCountFor("P:"));
+        Assert.Single(h.Rclone.MountCalls);
+        Assert.Equal(MountState.Mounted, h.Snapshot("prod").State);
+    }
 }

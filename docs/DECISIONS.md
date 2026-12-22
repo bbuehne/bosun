@@ -843,7 +843,10 @@ the restart nudge, the snapshot).
    edit to a free letter, is mounted by that edit (it stayed `Ready` for ever: the drain's completion releases hosts by the
    letter they are configured for now). (e) Reconciliation compares what a letter serves, not only whether it is listed:
    ADR-017 says it catches a mount pointing at the wrong host, and adoption at startup already compares `fs`. A `Mounted`
-   host whose letter serves another `fs` is drained as `Automatic`, so it is re-probed and remounted (I1).
+   host whose letter serves another `fs` is drained as `Automatic`, so it is re-probed and remounted (I1). Not plain
+   equality: rclone 1.75.0 adds a `{hash}` suffix to the remote's name when a backend option is overridden (any
+   `RCLONE_SFTP_*` environment variable) and turns backslashes into slashes (read from its source), and equality would
+   then unmount every healthy drive on every tick. Adoption uses the same comparison.
    (f) `ArmDrainRetryTimer` disposes the timer it replaces. Defensive: every caller today already did, so two retry loops
    are not reachable, and no test can show the difference.
 

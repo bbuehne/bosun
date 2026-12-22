@@ -1167,7 +1167,9 @@ is expected — rclone can lose a mount, or a mount can survive a Bosun crash.
 Reconcile toward intended state; log every correction. That includes a mount at a host's
 letter that serves another host's remote (`bs-nhvs`, ADR-017): a `Mounted` host whose
 letter is listed with a different `fs` than its own is drained like one whose mount is
-missing, and remounts its own remote behind a fresh probe. While the system is
+missing, and remounts its own remote behind a fresh probe. The comparison allows for rclone's
+canonical form (`RcloneRemoteNaming.IsSameMountFs`), so a healthy drive is never taken for a
+foreign one. While the system is
 suspended the tick skips and makes no rc call, as the idle probe does (ADR-023
 D5 and its `bs-bx06` amendment); the first tick after resume runs as usual.
 

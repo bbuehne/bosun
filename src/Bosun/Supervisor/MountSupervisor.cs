@@ -4572,7 +4572,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 ? RcloneRemoteNaming.MountFsFor(host.Config)
                 : null;
             var servesItsOwnRemote = expectedFs is not null &&
-                string.Equals(expectedFs, mount.Fs, StringComparison.Ordinal);
+                RcloneRemoteNaming.IsSameMountFs(expectedFs, mount.Fs);
 
             if (host is not null && host.Config.Mount.Mode != MountMode.None && servesItsOwnRemote)
             {
@@ -4772,7 +4772,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 && actuallyMounted
                 && host.Config.Mount.RemotePath is not null
                 && servedBy.TryGetValue(drive, out var servedFs)
-                && !string.Equals(servedFs, RcloneRemoteNaming.MountFsFor(host.Config), StringComparison.Ordinal))
+                && !RcloneRemoteNaming.IsSameMountFs(RcloneRemoteNaming.MountFsFor(host.Config), servedFs))
             {
                 // bs-nhvs: the letter is mounted, but it serves another remote than this host's own (a mount
                 // made by other means, or left over for a host that held the letter before). Nothing hangs and
