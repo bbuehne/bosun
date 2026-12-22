@@ -713,8 +713,10 @@ this one governs.
    superseded, or was sent to an rcd that has since been replaced, asks for no read-back of its own: the request that took over does.
 2. **Calls are counted whatever rcd they were sent to** (`bs-dh6n` D2). A call still connecting when rcd was replaced can be
    served by the new process, so the overlap rule, the read-back and the 30 s window include calls from an earlier rcd. Calls that
-   are not about the remote itself are the exception, and only one kind: a connection that broke while rcd is reported not
-   healthy, or after it was replaced, ended with the process it was connected to and opens no window. A timeout or a
+   are not about the remote itself are the exception, and only one kind: a connection that broke when the call was sent to a
+   healthy rcd that has since stopped being healthy or been replaced ended with the process it was connected to and opens no
+   window. A call sent while rcd was not healthy may have reached the one that is starting, so it opens one if its
+   connection breaks; a connection that was never made (refused) opens none, because nothing was sent. A timeout or a
    cancellation opens a window whatever the generation or the health. *Why a host cannot be refused for ever*, from reading
    `RcloneClient.PostAsync`: every call has an explicit timeout (`ConfigTimeout` 10 s for `config/get` and
    `config/create`, driven by a `TimeProvider` timer) and shutdown cancellation; `EnsureRemoteAsync` is a get then a create, so a

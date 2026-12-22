@@ -555,6 +555,40 @@ public sealed class RemoteProvisioningCoordinatorTests
         Assert.True(rig.Confirmed(edited));
     }
 
+    [Theory]
+    [InlineData(false, HttpRequestError.Unknown, false)] // sent to an rcd still starting: it may be alive and hold the request
+    [InlineData(false, HttpRequestError.ConnectionError, true)] // refused: nothing was ever sent
+    [InlineData(true, HttpRequestError.Unknown, true)] // sent to a healthy rcd that then went away: its requests died with it
+    public async Task A_broken_connection_opens_the_window_unless_the_request_cannot_still_be_applied(
+        bool healthyWhenSent, HttpRequestError error, bool confirmedAtOnce)
+    {
+        var old = HostFixtures.Persistent("nas") with { Hostname = "nas.a.example.com" };
+        using var rig = new Rig(old);
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        Assert.True(rig.Confirmed(old));
+
+        rig.Healthy = healthyWhenSent;
+        rig.Provisioner.FailWith("nas", new HttpRequestException(error, "the connection broke"));
+        var began = rig.Provisioner.Hold("nas");
+        _ = rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        await began;
+        rig.Healthy = false;
+        rig.Provisioner.Release("nas");
+        await rig.Coordinator.WhenCallsSettledAsync();
+
+        rig.Provisioner.Mend("nas");
+        rig.Healthy = true;
+        var edited = old with { Hostname = "nas.b.example.com" };
+        rig.Store.Set(HostFixtures.Build(HostFixtures.Global(), edited));
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        Assert.Equal(confirmedAtOnce, rig.Confirmed(edited));
+
+        rig.Time.Advance(TimeSpan.FromSeconds(30));
+        await rig.Coordinator.WhenCallsSettledAsync();
+        await rig.Coordinator.WhenIdleAsync();
+        Assert.True(rig.Confirmed(edited));
+    }
+
     [Fact]
     public async Task A_subscriber_that_throws_does_not_end_the_pass_or_skip_the_retry()
     {

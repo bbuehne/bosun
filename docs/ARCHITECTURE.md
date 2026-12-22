@@ -182,7 +182,8 @@ for it that writes something different was open at any moment between this call'
 return (recorded as calls start); otherwise it is read back by a call that ran alone once the last
 one has returned. A call whose outcome is unknown (a timeout, a cancellation, a connection that
 broke after the request went out), from whatever rcd it was sent to, keeps the host unconfirmed for
-30 seconds after it returned. What it learns goes into the `RemoteLedger` that `MountSupervisor`
+30 seconds after it returned. The one exception is a connection that broke because the rcd it went to
+is gone: the call was sent while rcd was healthy, and rcd has since stopped being so or been replaced. What it learns goes into the `RemoteLedger` that `MountSupervisor`
 reads (§4 rule 1a): a host is mounted when its own remote is confirmed, and startup and an rclone
 recovery do not wait for the slowest host before that can happen. Failures are retried per host on
 `global.backoff_seconds`, on the injected clock; any other request restarts that ladder. It never

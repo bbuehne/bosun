@@ -4842,7 +4842,10 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                         "Host {HostKey} was removed from config while it drained but is in the newest config again; " +
                         "it is supervised again once the drain ends", host.Key);
                     host.DrainCause = DrainCause.ConfigChanged;
-                    host.AdministrativelyEnabled = host.Config.Mount.Mode != MountMode.None;
+
+                    // From the definition being applied, not host.Config (the one still being unmounted): a host put
+                    // back with mode = "none" must stay disabled, and "none -> none" below changes nothing.
+                    host.AdministrativelyEnabled = newHostConfig.Mount.Mode != MountMode.None;
                 }
 
                 await ApplyHostConfigChangeAsync(host, newHostConfig, ct).ConfigureAwait(false);

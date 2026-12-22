@@ -133,8 +133,12 @@ internal sealed class RemoteProvisioningCoordinator : IDisposable
     /// amendment of 2026-12-21.</summary>
     internal static readonly TimeSpan UnknownOutcomeWindow = TimeSpan.FromSeconds(30);
 
-    private sealed class CallRecord(long sequence, int generation, RemoteDefinition definition, DateTimeOffset startedAt)
+    private sealed class CallRecord(long sequence, int generation, RemoteDefinition definition, DateTimeOffset startedAt, bool sentWhileHealthy)
     {
+        /// <summary>rcd was reported healthy when the call was sent, so it went to that process and not to one still
+        /// starting.</summary>
+        public bool SentWhileHealthy { get; } = sentWhileHealthy;
+
         /// <summary>What the call writes. Two calls that write the same thing leave the remote the same in whatever
         /// order they land, so they do not make each other uncertain.</summary>
         public RemoteDefinition Definition { get; } = definition;
@@ -549,7 +553,7 @@ internal sealed class RemoteProvisioningCoordinator : IDisposable
                     ledger.MarkUnknown(key);
                 }
 
-                record = new CallRecord(++callSequence, generation, definition, now);
+                record = new CallRecord(++callSequence, generation, definition, now, rcloneHealthy());
                 if (!calls.TryGetValue(key, out var open))
                 {
                     calls[key] = open = [];
@@ -647,13 +651,15 @@ internal sealed class RemoteProvisioningCoordinator : IDisposable
 
                 // A timeout, a broken connection or a cancelled call say nothing about rcd: it may have applied the
                 // request, or may yet. Whatever generation the call went to: one that was still connecting when rcd
-                // was replaced can be served by the new process. The one exception is a connection that broke while
-                // rcd is reported not healthy, or after it was replaced: the process it went to is gone (that is what
-                // broke it), and a replacement starts with no request pending. A call that was still connecting when
-                // rcd was replaced and is then served by the new one is a success, not an exception, and the overlap
-                // rule covers it.
+                // was replaced can be served by the new process. The one exception is a connection that broke when the
+                // call went to an rcd that was healthy and has since stopped being so or been replaced: the process it
+                // went to is gone (that is what broke it), and a replacement starts with no request pending. A call
+                // sent while rcd was not healthy may have reached the one that is starting, so it has no exception.
+                // A call that was still connecting when rcd was replaced and is then served by the new one is a
+                // success, not an exception, and the overlap rule covers it.
                 if (failure is not null && IsOutcomeUnknown(failure) && !stopped
-                    && !(failure is HttpRequestException or System.IO.IOException && (!rcloneHealthy() || record.Generation != rcdGeneration)))
+                    && !(failure is HttpRequestException or System.IO.IOException
+                        && record.SentWhileHealthy && (!rcloneHealthy() || record.Generation != rcdGeneration)))
                 {
                     unknownOutcomeUntil[key] = now + UnknownOutcomeWindow;
                 }
@@ -743,9 +749,10 @@ internal sealed class RemoteProvisioningCoordinator : IDisposable
 
     /// <summary>True when rcd may have applied the call, or may yet. A timeout, a connection that broke after the
     /// request went out, or a cancelled call say nothing about rcd. An error rcd itself answered with says it did
-    /// not apply it.</summary>
+    /// not apply it, and so does a connection that was never made (refused, or no such name).</summary>
     private static bool IsOutcomeUnknown(Exception ex) =>
-        ex is RcloneRcTimeoutException or OperationCanceledException or TimeoutException or HttpRequestException or System.IO.IOException;
+        ex is not HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError }
+        && ex is (RcloneRcTimeoutException or OperationCanceledException or TimeoutException or HttpRequestException or System.IO.IOException);
 
     /// <summary>Applies one host's result to the ledger and the failure list, as one step with respect to
     /// <see cref="Invalidate"/> and to a newer request. Records nothing when the pass has been cancelled, or

@@ -329,7 +329,7 @@ internal sealed class RcdDouble(TimeProvider clock, Gates gates) : IRcloneClient
             throw Broken();
         }
 
-        var process = Read(() => live) ?? throw new HttpRequestException("no rcd is listening");
+        var process = Read(() => live) ?? throw new HttpRequestException(HttpRequestError.ConnectionError, "no rcd is listening");
         await HeldOrDeadAsync(call, process).ConfigureAwait(false);
         var answer = Read(() => ReferenceEquals(live, process) ? act(process) : throw Broken());
         await HeldOrDeadAsync($"answer:{call}", process).ConfigureAwait(false);
@@ -348,7 +348,7 @@ internal sealed class RcdDouble(TimeProvider clock, Gates gates) : IRcloneClient
     private async Task<T> QuietlyAsync<T>(Func<Process, T> answer)
     {
         await Task.CompletedTask.ConfigureAwait(false);
-        return Read(() => answer(live ?? throw new HttpRequestException("no rcd is listening")));
+        return Read(() => answer(live ?? throw new HttpRequestException(HttpRequestError.ConnectionError, "no rcd is listening")));
     }
 
     private T Read<T>(Func<T> read)
