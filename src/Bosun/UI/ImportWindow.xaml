@@ -1,0 +1,85 @@
+<Window x:Class="Bosun.UI.ImportWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Import hosts" Width="760" Height="500" MinWidth="560" MinHeight="380"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip"
+        Icon="pack://application:,,,/Assets/bosun.ico">
+    <!--
+        bs-coy8.3 / ADR-019: pick a connection saved by another tool and carry it into the ordinary
+        new-host form. Chrome only: which source is read from where, which rows can be picked, what runs
+        after the pick (ssh -G for an OpenSSH name, the .ppk conversion) and every sentence shown live in
+        ImportHostsController and ImportTexts, which tests/Bosun.Tests/UI/HostEditor covers without a
+        Window. This window shows a busy state while it reads, blocks a second action while one runs,
+        cancels the read when it is closed, and never touches itself once it is closed.
+    -->
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid Grid.Row="0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="220" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Grid.Column="0" Text="Import from:" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <ComboBox x:Name="SourceComboBox" Grid.Column="1" DisplayMemberPath="Name"
+                      SelectionChanged="OnSourceSelectionChanged" />
+            <Button x:Name="ChooseFileButton" Grid.Column="2" Content="Choose file..." Margin="8,0,0,0" Padding="10,2"
+                    Visibility="Collapsed" Click="OnChooseFileClick" />
+        </Grid>
+
+        <TextBlock x:Name="IntroTextBlock" Grid.Row="1" TextWrapping="Wrap" Foreground="#555555" Margin="0,8,0,0" />
+        <TextBlock x:Name="SshNoteTextBlock" Grid.Row="2" TextWrapping="Wrap" Foreground="#555555" FontSize="11"
+                   Margin="0,4,0,0" Visibility="Collapsed" />
+
+        <StackPanel Grid.Row="3" Margin="0,10,0,6">
+            <TextBlock x:Name="StatusTextBlock" TextWrapping="Wrap" />
+            <ProgressBar x:Name="BusyBar" IsIndeterminate="True" Height="4" Margin="0,4,0,0" Visibility="Collapsed" />
+        </StackPanel>
+
+        <ListView x:Name="EntriesListView" Grid.Row="4" SelectionMode="Single"
+                  SelectionChanged="OnEntrySelectionChanged"
+                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <!-- A row that was found but cannot be imported is shown, greyed out, and cannot be picked. -->
+                    <Setter Property="IsEnabled" Value="{Binding IsSelectable}" />
+                    <Setter Property="ToolTip" Value="{Binding Note}" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.View>
+                <GridView>
+                    <GridViewColumn Header="Name" Width="150" DisplayMemberBinding="{Binding Name}" />
+                    <GridViewColumn Header="Host" Width="150" DisplayMemberBinding="{Binding Host}" />
+                    <GridViewColumn Header="User" Width="90" DisplayMemberBinding="{Binding User}" />
+                    <GridViewColumn Header="Port" Width="50" DisplayMemberBinding="{Binding Port}" />
+                    <GridViewColumn Header="Note" Width="260">
+                        <GridViewColumn.CellTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Note}" TextTrimming="CharacterEllipsis" />
+                            </DataTemplate>
+                        </GridViewColumn.CellTemplate>
+                    </GridViewColumn>
+                </GridView>
+            </ListView.View>
+        </ListView>
+
+        <TextBlock x:Name="NoticesTextBlock" Grid.Row="5" TextWrapping="Wrap" Foreground="#8A6D00" FontSize="11"
+                   Margin="0,6,0,0" Visibility="Collapsed" />
+
+        <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button x:Name="CancelButton" Content="Cancel" Width="90" Margin="0,0,8,0" IsCancel="True" />
+            <Button x:Name="ImportButton" Content="Import" Width="90" IsDefault="True" IsEnabled="False"
+                    Click="OnImportClick" />
+        </StackPanel>
+    </Grid>
+</Window>

@@ -87,39 +87,52 @@ public sealed class HostEditorController
         return ToFormModel(existing, isNewHost: false);
     }
 
-    /// <summary>Builds a new-host form pre-filled from a successful Bitvise/Tunnelier import
-    /// (bs-ww9.9, ADR-019). Starts from exactly the same <see cref="NewHostDefaults.Create"/>
-    /// baseline as <see cref="CreateNewHostForm"/>, then overlays whatever the parse found on top
-    /// -- hostname always (that is what made <see cref="BitviseImportResult.Succeeded"/> true),
-    /// username only when one was found, and port always (it already defaults to 22 on the result
-    /// itself when the parser could not identify one).</summary>
+    /// <summary>Builds a new-host form pre-filled from an imported connection (bs-ww9.9, bs-coy8.3,
+    /// ADR-019). Starts from exactly the same <see cref="NewHostDefaults.Create"/> baseline as
+    /// <see cref="CreateNewHostForm"/>, then overlays what the source gave: host name and port always,
+    /// the user name, key file and remote folder only when there is one.</summary>
     /// <remarks>
-    /// Deliberately never touches <see cref="HostFormModel.IdentityFile"/>. ADR-019's "import
-    /// cannot supply the key" is not a detail this method chooses to skip -- there is no field on
-    /// <see cref="BitviseImportResult"/> that could carry it, because Bitvise keeps keypairs in its
-    /// own store (<c>HKCU\Software\Bitvise\Keypairs</c>), not as files, so nothing was ever
-    /// extracted to overlay. The identity file stays at <see cref="NewHostDefaults"/>'s empty
-    /// default, and the caller (<c>HostEditorWindow</c>) is responsible for saying so plainly near
-    /// the field rather than leaving it mysteriously blank.
+    /// <para>
+    /// The mount mode, drive letter and every other default stay as <see cref="NewHostDefaults"/> made
+    /// them: an import never turns mounting on or picks a tier, so a folder read from WinSCP fills the
+    /// remote path field and nothing else. This method only builds the form; nothing is saved until the
+    /// user presses Save in <c>HostEditorWindow</c>.
+    /// </para>
+    /// <para>
+    /// The key file is filled in only when <see cref="ImportedConnection.KeyFilePath"/> names a file
+    /// Bosun can use: a <c>.ppk</c> that was not converted is left out (the import flow has already put
+    /// the reason in the notice), because neither ssh nor rclone reads it. ADR-019 still holds: this is a
+    /// path the user already has or a copy they agreed to write, never key material.
+    /// </para>
     /// </remarks>
-    public HostFormModel CreateImportedHostForm(string hostKey, BitviseImportResult imported)
+    public HostFormModel CreateImportedHostForm(string hostKey, ImportedConnection imported)
     {
         ArgumentNullException.ThrowIfNull(imported);
-        if (!imported.Succeeded)
+        if (!imported.IsUsable || string.IsNullOrWhiteSpace(imported.Hostname))
         {
             throw new ArgumentException(
-                "Cannot build a form from a failed import -- the caller must check " +
-                $"{nameof(BitviseImportResult.Succeeded)} first.", nameof(imported));
+                "Cannot build a form from an import that cannot be used -- the caller must check " +
+                $"{nameof(ImportedConnection.IsUsable)} first.", nameof(imported));
         }
 
         var form = CreateNewHostForm(hostKey);
-        form.Hostname = imported.Hostname ?? form.Hostname;
-        if (!string.IsNullOrWhiteSpace(imported.Username))
+        form.Hostname = imported.Hostname;
+        form.Port = imported.Port.ToString(CultureInfo.InvariantCulture);
+        if (!string.IsNullOrWhiteSpace(imported.User))
         {
-            form.User = imported.Username;
+            form.User = imported.User;
         }
 
-        form.Port = imported.Port.ToString(CultureInfo.InvariantCulture);
+        if (!string.IsNullOrWhiteSpace(imported.KeyFilePath) && !imported.KeyFileNeedsConversion)
+        {
+            form.IdentityFile = imported.KeyFilePath;
+        }
+
+        if (!string.IsNullOrWhiteSpace(imported.RemoteFolder))
+        {
+            form.RemotePath = imported.RemoteFolder;
+        }
+
         return form;
     }
 

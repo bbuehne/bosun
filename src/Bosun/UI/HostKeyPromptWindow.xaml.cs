@@ -12,9 +12,9 @@ public partial class HostKeyPromptWindow : Window
     private readonly HostEditorController _controller;
 
     /// <param name="controller">Used to reject a key that already names another host.</param>
-    /// <param name="initialKey">Pre-fills the key field -- used by the Bitvise import flow
+    /// <param name="initialKey">Pre-fills the key field -- used by the import flow
     /// (bs-ww9.9, ADR-019), which derives a suggested short name from the imported profile's file
-    /// name (<see cref="Bosun.Import.BitviseShortNameDeriver"/>). <see langword="null"/> or blank
+    /// name (<see cref="Bosun.Import.ShortNameDeriver"/>). <see langword="null"/> or blank
     /// for the ordinary "Add Host" flow, which starts empty as before.</param>
     public HostKeyPromptWindow(HostEditorController controller, string? initialKey = null)
     {

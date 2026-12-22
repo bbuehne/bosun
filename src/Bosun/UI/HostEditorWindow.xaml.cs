@@ -31,8 +31,8 @@ public partial class HostEditorWindow : Window
     private bool _closed;
 
     /// <param name="importNotice">When non-null/blank, shown as a banner beneath the identity-file
-    /// field (bs-ww9.9, ADR-019) -- used by the "Import from Bitvise..." flow to say plainly that
-    /// the key could not be imported, rather than leaving the field mysteriously blank.
+    /// field (bs-ww9.9, bs-coy8.3, ADR-019) -- used by the "Import..." flow to say plainly where the values came from and what
+    /// could not be imported (a key that was not converted, say), rather than leaving a field mysteriously blank.
     /// <see langword="null"/> for the ordinary add/edit flows, which show nothing.</param>
     public HostEditorWindow(
         HostEditorController controller,
@@ -354,4 +354,4 @@ public partial class HostEditorWindow : Window
 internal sealed record ModeChoice(MountMode Mode, string Label);
 
 /// <summary>An rclone vfs-cache-mode value plus the sentence shown for it.</summary>
-internal sealed record CacheChoice(string Value, string Label);
+internal sealed record CacheChoice(string Value, string Label);
