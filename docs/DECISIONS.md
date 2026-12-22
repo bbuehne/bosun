@@ -860,8 +860,11 @@ the restart nudge, the snapshot).
    equality: rclone 1.75.0 adds a `{hash}` suffix to the remote's name when a backend option is overridden (any
    `RCLONE_SFTP_*` environment variable) and turns backslashes into slashes (read from its source), and equality would
    then unmount every healthy drive on every tick. Adoption uses the same comparison.
-   (f) `ArmDrainRetryTimer` disposes the timer it replaces. Defensive: every caller today already did, so two retry loops
-   are not reachable, and no test can show the difference.
+   (f) `ArmDrainRetryTimer` disposes the timer it replaces. Without it, a drain retry that fired while a suspend was queued
+   ahead of it left two retry loops against one drain.
+   (g) An enable that waited its turn (a fired retry timer, or the re-enable a drain queues) is dropped if another enable of
+   the host has run since it was scheduled. Disposing a timer does not withdraw a command it has already queued, so a
+   network change, an edit or a resume could be followed at once by a second attempt at a mount that had just failed.
 
    *Reported items found to be already fixed or not defects.* "A host re-added while its removal drains is evicted when the
    drain confirms" was fixed by `bs-dh6n` (Amendment 2 item 4: the put-back host's cause is set to `ConfigChanged` and

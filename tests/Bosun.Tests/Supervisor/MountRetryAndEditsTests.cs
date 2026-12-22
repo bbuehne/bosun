@@ -353,9 +353,10 @@ public sealed class MountRetryAndEditsTests
     /// <summary>
     /// <b>Protects:</b> a drain that is stuck retries on one timer. A suspend re-drives a host that is already
     /// draining; it must replace the retry timer it finds, not add a second one. <b>Catches:</b> two retry loops,
-    /// seen as two unmount attempts per interval. A guard, not a reproduction: every caller that arms the retry
-    /// timer today disposes the earlier one first (the suspend's budget does so before it re-drives), so this
-    /// passes with <c>ArmDrainRetryTimer</c>'s own disposal removed as well.
+    /// seen as two unmount attempts per interval. A guard: in this order the
+    /// suspend's budget disposes the earlier timer first, so this passes with <c>ArmDrainRetryTimer</c>'s own
+    /// disposal removed. <c>WaitingToRetrySpecTests.A_drain_retry_that_has_already_fired_does_not_become_a_second_loop_behind_a_suspend</c>
+    /// covers the order in which it does not.
     /// </summary>
     [Fact]
     public async Task A_suspend_that_re_drives_a_draining_host_leaves_one_retry_loop()

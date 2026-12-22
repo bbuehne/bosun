@@ -32,6 +32,9 @@ internal sealed class WorldRclone(Tape tape, Checkpoints checkpoints) : IRcloneC
     private readonly Dictionary<string, WorldMount> table = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<WorldMount> survivors = [];
     private readonly List<string> violations = [];
+    private readonly Dictionary<string, int> refusals = new(StringComparer.Ordinal);
+    private readonly HashSet<string> stuck = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> unmounting = new(StringComparer.OrdinalIgnoreCase);
     private FakeRcloneProcessHandle? live;
     private int generation;
 
@@ -74,6 +77,83 @@ internal sealed class WorldRclone(Tape tape, Checkpoints checkpoints) : IRcloneC
     /// <summary>A mount the first rcd already has when the supervisor asks (crash recovery).</summary>
     public void SurviveFromAnEarlierRun(HostSpec host) =>
         survivors.Add(new WorldMount(host.Key, host.Drive!, host.Fs, host.Hostname));
+
+    /// <summary>Writes a suspend on the tape and says, for that very moment, which mounts still need an unmount: the
+    /// ones that are up and whose unmount rcd is not already working on. One step, because the supervisor runs
+    /// meanwhile: a drive looked at before the entry is written can have had its unmount in between.</summary>
+    public IReadOnlyList<WorldMount> RecordSuspend()
+    {
+        lock (gate)
+        {
+            tape.Record(Happened.Suspend);
+            return [.. table.Values.Where(m => !unmounting.Contains(m.Drive))];
+        }
+    }
+
+    /// <summary>The next <paramref name="times"/> <c>mount/mount</c> calls for the host are answered with an error;
+    /// zero ends it.</summary>
+    public void RefuseMounts(string hostKey, int times)
+    {
+        lock (gate)
+        {
+            refusals[hostKey] = times;
+        }
+    }
+
+    /// <summary>From now on rcd says yes to an unmount of <paramref name="drive"/> and goes on listing it.</summary>
+    public void Stick(string drive)
+    {
+        lock (gate)
+        {
+            stuck.Add(drive);
+        }
+    }
+
+    public void UnstickAll()
+    {
+        lock (gate)
+        {
+            stuck.Clear();
+        }
+    }
+
+    public bool IsStuck(string drive)
+    {
+        lock (gate)
+        {
+            return stuck.Contains(drive);
+        }
+    }
+
+    /// <summary>A mount of another host appears at <paramref name="drive"/>, a letter that is free.</summary>
+    public void Take(string drive, HostSpec by)
+    {
+        lock (gate)
+        {
+            table.Add(drive, new WorldMount(by.Key, drive, by.Fs, by.Hostname));
+        }
+    }
+
+    /// <summary>The mount at <paramref name="drive"/> goes away without anybody asking. With
+    /// <paramref name="servedInstead"/> the letter shows that host's files from now on, behind Bosun's back.</summary>
+    /// <returns>False, and nothing happens, when nothing is mounted there.</returns>
+    public bool Replace(string drive, HostSpec? servedInstead)
+    {
+        lock (gate)
+        {
+            if (!table.Remove(drive))
+            {
+                return false;
+            }
+
+            if (servedInstead is not null)
+            {
+                table[drive] = new WorldMount(servedInstead.Key, drive, servedInstead.Fs, servedInstead.Hostname);
+            }
+
+            return true;
+        }
+    }
 
     /// <summary>Where the remote of <paramref name="hostKey"/> points in the rcd that is running now.</summary>
     public string? RemoteHostname(string hostKey)
@@ -208,6 +288,15 @@ internal sealed class WorldRclone(Tape tape, Checkpoints checkpoints) : IRcloneC
             throw;
         }
 
+        lock (gate)
+        {
+            if (refusals.GetValueOrDefault(host) > 0)
+            {
+                refusals[host]--;
+                throw new RcloneRcException("mount/mount", 500, "scripted refusal");
+            }
+        }
+
         if (!Complete(request, sentTo))
         {
             throw new HttpRequestException("rcd went away during mount/mount, or has no such remote");
@@ -216,20 +305,38 @@ internal sealed class WorldRclone(Tape tape, Checkpoints checkpoints) : IRcloneC
         return new RcloneMountResult { MountPoint = request.MountPoint };
     }
 
-    public Task UnmountAsync(string mountPoint, CancellationToken cancellationToken)
+    public async Task UnmountAsync(string mountPoint, CancellationToken cancellationToken)
     {
         lock (gate)
         {
             tape.Record(Happened.Unmount, table.GetValueOrDefault(mountPoint)?.Host, mountPoint);
-            if (live is null)
+            unmounting.Add(mountPoint);
+        }
+
+        try
+        {
+            await checkpoints.PassAsync($"unmount:{mountPoint}", cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            lock (gate)
             {
-                return Task.FromException(Refused());
+                unmounting.Remove(mountPoint);
             }
 
+            throw;
+        }
+
+        lock (gate)
+        {
+            unmounting.Remove(mountPoint);
+            ThrowIfDead();
+
             // What rcd answers for a letter it does not hold; the supervisor may not take it as proof.
-            return table.Remove(mountPoint)
-                ? Task.CompletedTask
-                : Task.FromException(new InvalidOperationException($"mount not found: {mountPoint}"));
+            if (!stuck.Contains(mountPoint) && !table.Remove(mountPoint))
+            {
+                throw new InvalidOperationException($"mount not found: {mountPoint}");
+            }
         }
     }
 
@@ -387,7 +494,7 @@ internal sealed class WorldProbe(Tape tape, Checkpoints checkpoints, WorldRclone
 
 /// <summary>One host of a test configuration. Its hostname is <c>key.site.example.com</c>, so an edit that
 /// moves it to another machine changes <paramref name="Site"/> and a probe can still name the host.</summary>
-internal sealed record HostSpec(string Key, MountMode Mode, string? Drive, string Site = "a", string RemotePath = "/srv/share")
+internal sealed record HostSpec(string Key, MountMode Mode, string? Drive, string Site = "a", string RemotePath = "/srv/share", string? DisplayName = null)
 {
     public string Hostname => $"{Key}.{Site}.example.com";
 
@@ -418,7 +525,7 @@ internal sealed record HostSpec(string Key, MountMode Mode, string? Drive, strin
                """;
         return $"""
             [hosts.{Key}]
-            display_name  = "{Key}"
+            display_name  = "{DisplayName ?? Key}"
             hostname      = "{Hostname}"
             port          = 22
             user          = "someuser"
