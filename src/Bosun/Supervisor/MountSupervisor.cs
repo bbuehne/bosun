@@ -1647,6 +1647,11 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     private int loopRunning;
     private int startedFlag;
     private int loopExited;
+    private readonly TaskCompletionSource loopExitedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes when the command loop has ended for any reason; nothing runs on the channel after
+    /// that. Test seam: a test that waits for the supervisor to settle must not wait for a loop that is gone.</summary>
+    internal Task LoopExited => loopExitedSignal.Task;
 
     /// <summary>
     /// True from the moment <see cref="StartAsync"/> has begun until <see cref="StopAsync"/> has run:
@@ -1843,6 +1848,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // The flag first, then the channel, then the sweep -- see EnqueueAndWait for why that order.
         Volatile.Write(ref loopExited, 1);
         channel.Writer.TryComplete();
+        loopExitedSignal.TrySetResult();
 
         var failed = 0;
         foreach (var (id, completion) in pendingCommands)

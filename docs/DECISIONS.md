@@ -549,7 +549,8 @@ was lost: an rcd that recovered (the gate stayed shut, no remote was provisioned
    can only be queued behind the start, never ahead of it (a suspend ahead of the start would run against an empty host
    set). The suspend then closes the I8 gate on the caller's thread (`SuspendAsync`, ADR-023), `EnableHostAsync` skips
    every host it has not yet begun, and the suspend drains what is up as soon as the start releases the channel.
-4. A start that is **cancelled** detaches everything the sequence attached. A **shutdown** tears down what was attached
+4. A start that is **cancelled** detaches everything the sequence attached. *(Amended 2026-12-22, `bs-xpx3`: it now tears
+   down everything the sequence started, as a shutdown does: see Amendment 3 item 3.)* A **shutdown** tears down what was attached
    and, under a lock shared with the attach steps, nothing is attached after it. A start that fails for any other reason
    leaves the subscriptions in place: the supervisor may be running, and removing its suspend handling would breach I8.
 
@@ -808,6 +809,24 @@ the restart nudge, the snapshot).
    *Still not preempted.* The calls that are not probes: the adoption's `mount/listmounts` (10 s) and per-orphan `mount/unmount`
    (30 s), a `mount/mount` already sent (60 s), and drains. A suspend arriving inside one of them still waits for it, as Gap 2
    describes, and that remains the accepted limit.
+
+3. **A cancelled start is torn down like a shutdown (`bs-xpx3`).** The text above made a cancelled start detach the
+   subscriptions of the sequence and nothing else: the config handlers of `FragmentRewriteCoordinator`,
+   `ConfigReloadHealthReporter` and the provisioning coordinator stayed subscribed, rclone's rcd and the supervisor kept
+   running, and the supervisor's own start (which keeps running on its channel after its caller has given up) went on mounting
+   hosts with the system events already detached, so no suspend could take those drives down (I8). The generic host does not
+   promise a `StopAsync` after a cancelled start (and `App.xaml.cs` passes no token today, so the path is not reached in the
+   running application). Decision, keeping the path rather than removing it: on cancellation the orchestrator does what
+   `StopAsync` does (marks itself stopped under `lifecycleGate`, `BeginShutdown`, cancels the shutdown token, detaches every
+   subscription, disposes the fragment, provisioning and config-reload components, cancels the supervisor loop, stops rcd), with
+   one difference: it does not queue `IMountSupervisor.StopAsync`, because that command would wait behind the supervisor's own
+   start, which may be inside a call nothing cancels. Cancelling the loop's token cancels the calls the start is in (the
+   supervisor's own token is what every rc call is given), and stopping rcd takes every mount with it, as at exit
+   (ARCHITECTURE section 6). The teardown is bounded (10 s) and its failure is logged; the cancellation still reaches the host.
+   A `StopAsync` that follows waits for that teardown and does nothing else. Only `IMountSupervisor` still calls
+   `mount/mount` and `mount/unmount`; nothing new reaches `Mounting`. No state or edge was added. Alternative not taken:
+   removing the cancellation path (the start would ignore its token); rejected because the host does pass one, and a start
+   that cannot be cancelled blocks the host's own startup timeout.
 
 ---
 

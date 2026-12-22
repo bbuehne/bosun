@@ -346,13 +346,13 @@ public sealed class StartupWindowTests
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start.WaitAsync(Guard));
 
-        // The system-event adapter and its source are gone; a config reload or an rclone status
-        // change now reaches nothing.
+        // The system-event adapter and its source are gone, and so is rclone (bs-xpx3: a cancelled start is torn
+        // down like a shutdown); a config reload or an rclone status change now reaches nothing.
         Assert.True(h.EventSource.Disposed);
         var provisioned = h.Provisioner.EnsureRemoteCalls.Count;
         h.ConfigStore.Publish(ConfigParser.Parse(ValidConfig(Persistent("nas", "P:"), Persistent("backup", "Q:")), "edit"));
         h.Launcher.EnqueueSuccess(new FakeRcloneProcessHandle());
-        Assert.True(await h.RcloneService.RestartAsync());
+        Assert.False(await h.RcloneService.RestartAsync());
         await h.Orchestrator.WhenRcloneReconciledAsync().WaitAsync(Guard);
         Assert.Equal(provisioned, h.Provisioner.EnsureRemoteCalls.Count);
     }

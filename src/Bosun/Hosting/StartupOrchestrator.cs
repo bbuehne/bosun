@@ -120,7 +120,9 @@ namespace Bosun.Hosting;
 /// the definition the supervisor holds for it is not mounted, and is mounted the moment it is (the retry,
 /// paced by <c>global.backoff_seconds</c>, needs no user action). The supervisor's channel is never held for
 /// it, so a suspend is exactly as prompt as before (I8).</item>
-/// <item>A start that is <b>cancelled</b> detaches everything it attached; one that is stopped
+/// <item>A start that is <b>cancelled</b> is torn down like a shutdown (bs-xpx3): everything it attached is
+/// detached and disposed, the supervisor's loop is cancelled (not asked to stop by a command that would queue
+/// behind its own start) and rcd is stopped, which takes every mount with it; one that is stopped
 /// (<see cref="StopAsync"/>) tears down what was attached and, under <c>lifecycleGate</c>, attaches
 /// nothing afterwards.</item>
 /// </list>
@@ -257,10 +259,12 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         }
         catch (Exception)
         {
-            // Startup was cancelled (the host is giving up), so nothing is going to run Bosun:
-            // detach what the sequence attached before it got this far (bs-k4yc), and let the
-            // cancellation reach the host.
-            DetachRuntimeSubscriptions();
+            // Startup was cancelled (the host is giving up), so nothing is going to run Bosun, and nothing is
+            // promised a StopAsync (bs-xpx3): what the sequence started is torn down here, as a shutdown would,
+            // and the cancellation reaches the host. A mount sent after this point could not be taken down for
+            // a suspend (the events are detached), and the supervisor's own start may still be inside a call,
+            // so the supervisor is stopped by cancelling its loop, not by a command queued behind that start.
+            await TearDownAfterCancelledStartAsync().ConfigureAwait(false);
             throw;
         }
     }
@@ -274,20 +278,83 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         // mountSupervisor.StopAsync/rcloneProcessService.StopAsync would post to a channel/await a
         // loop task that the FIRST call already tore down, and nothing would ever be there to
         // dequeue or complete it -- a real, reachable deadlock, not a theoretical one.
+        bool alreadyStopped;
+        Task? earlier;
         lock (lifecycleGate)
         {
-            if (stopped)
+            alreadyStopped = stopped;
+            earlier = cancelledStartTeardown;
+            if (!alreadyStopped)
+            {
+                // Under the same lock the sequence takes to attach a subscription, so none is attached
+                // after this point (bs-k4yc): a shutdown that arrives while the supervisor's start is
+                // still running tears down everything attached before it and nothing after.
+                stopped = true;
+            }
+        }
+
+        if (alreadyStopped)
+        {
+            if (earlier is null)
             {
                 logger.LogDebug("StopAsync called again after already stopping; ignoring");
                 return;
             }
 
-            // Under the same lock the sequence takes to attach a subscription, so none is attached
-            // after this point (bs-k4yc): a shutdown that arrives while the supervisor's start is
-            // still running tears down everything attached before it and nothing after.
-            stopped = true;
+            // A start that was cancelled has already torn everything down (bs-xpx3); this shutdown only
+            // waits for that to be finished, within its own deadline.
+            logger.LogDebug("StopAsync after a cancelled start: waiting for its teardown");
+            try
+            {
+                await earlier.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                LogStopFailure(ex, "The teardown of the cancelled start", cancellationToken);
+            }
+
+            return;
         }
 
+        await ShutDownAsync(queueSupervisorStop: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The generic host cancelled the start (bs-xpx3). What a shutdown does, except that the supervisor is not
+    /// asked to stop with a command: that command would queue behind the supervisor's own start, which may be inside
+    /// a call that is not cancelled. Its loop is cancelled instead, and rclone's rcd is stopped, which takes every
+    /// mount with it (as at exit). Bounded: a cancelled start is on the way out and must not hang the host.</summary>
+    private async Task TearDownAfterCancelledStartAsync()
+    {
+        using var budget = new CancellationTokenSource(CancelledStartTeardownBudget);
+        Task teardown;
+        lock (lifecycleGate)
+        {
+            if (stopped)
+            {
+                // A StopAsync is already doing it.
+                return;
+            }
+
+            stopped = true;
+            teardown = cancelledStartTeardown = ShutDownAsync(queueSupervisorStop: false, budget.Token);
+        }
+
+        try
+        {
+            await teardown.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Tearing down a cancelled start failed; the cancellation still reaches the host");
+        }
+    }
+
+    private static readonly TimeSpan CancelledStartTeardownBudget = TimeSpan.FromSeconds(10);
+
+    private Task? cancelledStartTeardown;
+
+    private async Task ShutDownAsync(bool queueSupervisorStop, CancellationToken cancellationToken)
+    {
         // bs-6to: from here "rclone is not running" and "the supervisor loop has stopped" are the
         // shutdown itself, not faults. Said first, before anything below stops either of them, so
         // the banner never flashes a Faulted state on a normal exit.
@@ -310,7 +377,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         provisioning?.Dispose();
         configReloadHealth?.Dispose();
 
-        if (mountSupervisor is not null)
+        if (mountSupervisor is not null && queueSupervisorStop)
         {
             // Must happen BEFORE cancelling the loop below: IMountSupervisor.StopAsync posts to
             // the same command channel RunAsync pumps, and deadlocks forever if nothing is still

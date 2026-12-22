@@ -6,7 +6,7 @@ namespace Bosun.Tests.Hosting.Independent.StartupWindow;
 /// <summary>
 /// bs-k4yc, requirement 4: a shutdown while the supervisor's start is running, on its own or after the
 /// start was cancelled, leaves no subscription behind and no drive up. A cancelled start that no shutdown
-/// follows is not tested here.
+/// follows is in <c>CancelledStartSpecTests</c>.
 /// </summary>
 /// <remarks>Bosun does not unmount one by one at exit: rcd is stopped and its mounts go with it. The world
 /// models that, so "no drive up" here means that rcd really was stopped after the last mount.</remarks>
