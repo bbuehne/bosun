@@ -554,12 +554,32 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // (docs/ARCHITECTURE.md §6).
         await AdoptOrClearExistingMountsAsync(ct).ConfigureAwait(false);
 
-        foreach (var host in hosts.Values)
+        if (suspended)
+        {
+            // bs-j2tc: a suspend ran before this start (the host set was empty then, so it drained nothing).
+            // What adoption has just taken up would stand through the sleep, so it is taken down by the same
+            // sweep a suspend makes, counted from now. Nothing is enabled below: no host is probed or mounted
+            // while the system is suspended, and the resume enables every host that is still Disabled.
+            // Unreachable through StartupOrchestrator (the event source starts after the start is queued);
+            // checked, not assumed, because the start is also called directly.
+            logger.LogInformation(
+                "The system was suspended before the supervisor's start ran: mounts adopted at startup are " +
+                "drained like any suspended host, and no host is enabled until resume (Invariant I8)");
+            await SweepHostsForSuspendAsync(timeProvider.GetUtcNow(), ct).ConfigureAwait(false);
+        }
+
+        foreach (var host in hosts.Values.ToList())
         {
             if (!host.AdministrativelyEnabled || host.State == MountState.Mounted)
             {
                 // Mode == none, or already adopted as Mounted above -- nothing further to do at
                 // startup for either case.
+                continue;
+            }
+
+            if (suspended)
+            {
+                // Left Disabled: ResumeAsync enables every administratively enabled host that is.
                 continue;
             }
 
@@ -885,6 +905,18 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         suspended = true;
 
+        await SweepHostsForSuspendAsync(arrivalUtc, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The part of a suspend that takes hosts down: every host in <c>Mounting</c> or <c>Mounted</c> goes to
+    /// <c>Draining</c>, every host already draining gets the suspend budget, and one batch of unmounts goes out
+    /// (ARCHITECTURE section 4 rule 5). Runs after <see cref="suspended"/> has been set, from
+    /// <see cref="RunSuspendAsync"/>, and from <see cref="StartAsync"/> when a suspend ran before the start did
+    /// and the start then adopted mounts (bs-j2tc).
+    /// </summary>
+    private async Task SweepHostsForSuspendAsync(DateTimeOffset arrivalUtc, CancellationToken ct)
+    {
         // Taken BEFORE the sweep below: a host that this very call moves into Draining already
         // carries the suspend budget (DrainCause.Suspend) and must not be treated as "already
         // draining for an ordinary reason".

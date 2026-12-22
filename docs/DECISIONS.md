@@ -583,7 +583,7 @@ queue is first-in first-out, so the suspend action runs before the resume; it ca
 What is not given back is the time the mount stood through the sleep. Shortening it needs a `Probing -> Disabled` edge that
 the state machine (ARCHITECTURE section 4) does not have.
 
-*Also not changed, and out of scope:* `MountSupervisor.StartAsync` adopts mounts even if a suspend action has already
+*Also not changed, and out of scope here (since closed, see Amendment 3 below):* `MountSupervisor.StartAsync` adopts mounts even if a suspend action has already
 run ahead of it (`bs-j2tc`; unreachable through the orchestrator, which now queues the start before any event can arrive); and
 two config changes can still be applied out of order, which the next amendment (`bs-dh6n`) addresses.
 
@@ -767,6 +767,21 @@ over the client's 10 s timeouts.
 **Tests.** Independent: `Hosting/Independent/RemoteProvisioning/*`. Own: `RemoteProvisioningCoordinatorTests` (same-definition
 overlap, a round's own completion, a timeout after the replacement), `RemoteGateTests` (the remount record, the put-back host,
 the restart nudge, the snapshot).
+
+### Amendment 3 (2026-12-22, bs-j2tc, bs-v3ka, bs-xpx3): the start and a suspend, and a start that is cancelled
+
+*Proposed engineering decisions, for the maintainer to confirm or change.* Each item says what changed from the text above.
+
+1. **A start that runs after a suspend has run (`bs-j2tc`).** `MountSupervisor.StartAsync` used to adopt surviving mounts whatever
+   the supervisor's state, and a suspend that had already run had drained an empty host set, so nothing took those mounts down
+   before the sleep. Now, when `suspended` is set as the start's adoption finishes, the start takes down what it adopted with the
+   same sweep a suspend makes (every `Mounted` or `Mounting` host to `Draining` with `DrainCause.Suspend`, one batch of unmounts,
+   the budget counted from that moment), enables no host (none is probed or mounted while suspended), and leaves the hosts
+   `Disabled`, which `ResumeAsync` enables, as it does for every host a suspend left `Disabled`. An on-demand drive adopted this way
+   gets the ADR-022 record, as a suspend would give it. This is unreachable through `StartupOrchestrator` (the event source starts
+   after the start is queued, so a suspend can only be queued behind it) and is closed for the callers that reach the supervisor
+   directly. No state or edge was added. A suspend that is only *pending* when the start runs is unchanged: it is queued behind the
+   start and drains what the start adopted.
 
 ---
 

@@ -795,6 +795,13 @@ right before building any UI.
    orphan unmounts), `mount/mount` once sent, commands, and the probe an enable is
    already running are not preempted: the call they have in flight finishes.
 
+   **A start that runs after a suspend has run** (`bs-j2tc`, ADR-012's amendment 3 of 2026-12-22). The
+   supervisor's start adopts surviving mounts (§6). If the system is already suspended at that point, the
+   suspend drained an empty host set, so the start takes down what it adopted with the sweep a suspend makes
+   (every `Mounted` host to `Draining` as `Suspend`, one batch of unmounts), enables no host, and leaves the
+   hosts `Disabled` for the resume to enable. Not reachable through the startup orchestrator; no new state or
+   transition.
+
    **A command that works through several hosts stops between them** (ADR-023
    amendment, `bs-5ga.1`). Resume, a network change, "Unmount all & re-probe" and the
    deferred-remount sweep check for a pending suspend before they start the next unit
