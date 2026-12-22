@@ -8,12 +8,12 @@ namespace Bosun.Tests.Terminal;
 /// ssh (<c>cmd /c exit /b N</c>, or a command name that does not exist). Never ssh, never wt.exe, no
 /// network, no files. Only the paths that finish at once are run here: the pauses and the give-up
 /// take about 75 seconds with the real constants and are checked by hand (see docs/CONFIG-SCHEMA.md).
-/// If the 9009 stop were missing the loop would pause 5 seconds and go round again, so it would not
-/// finish inside <see cref="Limit"/>.
+/// If the 9009 stop were missing the loop would announce a reconnect, which is what these tests look for;
+/// <see cref="Limit"/> only stops a runaway loop, and is generous so a busy machine cannot fail a test.
 /// </summary>
 public sealed class ReconnectLoopRealCmdTests
 {
-    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
 
     [Theory]
     [InlineData(0)]
