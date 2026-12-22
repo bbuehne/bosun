@@ -1190,6 +1190,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
     public Task RepairAllAsync(CancellationToken cancellationToken = default) => EnqueueAndWait(async ct =>
     {
+        // bs-745r: the caller's token is not the supervisor's. A caller that has given up (the repair's time limit,
+        // a window closed) is told the repair did not finish; the command it queued must not then run, or start
+        // another host, behind that answer. It is checked before each host (so a command whose caller left while it
+        // was still queued does nothing), and the work already done stays done, as when a suspend stops the repair
+        // (StopForPendingSuspend): a drained host is re-enabled by its own drain, and a host not reached is left
+        // exactly as it was.
         if (MountingSuspended)
         {
             logger.LogWarning("Repair (unmount all and re-probe) refused: the system is suspended");
@@ -1216,6 +1222,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 throw RepairStopped(host.Key);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             await BeginDrainAsync(host, "repair: unmount all and re-probe", DrainCause.Repair, ct).ConfigureAwait(false);
             drained.Add(host);
         }
@@ -1229,6 +1236,8 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             {
                 throw RepairStopped(host.Key);
             }
+
+            cancellationToken.ThrowIfCancellationRequested();
 
             switch (host.State)
             {

@@ -854,6 +854,19 @@ the restart nudge, the snapshot).
    queued enable stops; the identity half of the check is additional, since nothing today re-adds the key with a different
    runtime while an enable for the old one is queued.
 
+5. **"Unmount all & re-probe" waits as long as its work can take, says only what it knows, and a command its caller left does
+   not run (`bs-745r`).** The limit was a fixed 90 s, justified by a 10 s unmount timeout; the real timeouts are 30 s for
+   `mount/unmount` and 10 s for `mount/listmounts`, and the command works through hosts one at a time. Proposed: the limit is
+   computed from the hosts at the click (`RepairCommands.SupervisorTimeoutFor`): per mounted host two rounds of unmount and
+   verification (the first call may itself outlast the drain's limit, and the forced unmount follows in the same step); per
+   other enabled host two probes at the longest configurable probe timeout (30 s) and a `mount/mount` (60 s), since the repair
+   re-probes them itself; plus 10 s. When the limit passes the message no longer says nothing was unmounted (it may have drained
+   some), and the token the supervisor was given is cancelled: `RepairAllAsync` checks the caller's token before each host, so a
+   command still queued does nothing and one under way stops before the next host, leaving what it did in place (the drained
+   hosts are re-enabled by their own drains). Only `RepairAllAsync` honours its caller's token this way: a general rule in
+   `EnqueueAndWait` would also skip a queued suspend whose caller timed out, which must still unmount (I8). A supervisor that
+   has stopped is reported as unable to finish, not as having done nothing. The 3-minute watchdog is unchanged.
+
 ---
 
 ## ADR-013 — The Terminal profile contract: the config key is the identity
@@ -2110,7 +2123,7 @@ left open, recorded so they are not relitigated:
   is a small code-built window so that No and "closed with no answer" are different results. The
   log says "declined" only for No, and "not confirmed" otherwise.
 - *A stuck Unmount all does not lock out Restart Bosun.* Each repair has its own in-flight guard,
-  and Unmount all gives up after 90 s and says so.
+  and Unmount all gives up after 90 s and says so. *(Amended 2026-12-22, `bs-745r`: the limit follows the hosts and the real timeouts, see ADR-012 Amendment 3 item 5.)*
 
 ### Amendment (2026-11-09, bs-u68d): an rcd that stops answering is restarted
 
