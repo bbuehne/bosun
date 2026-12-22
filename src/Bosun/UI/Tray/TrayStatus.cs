@@ -13,6 +13,23 @@ public sealed record TrayStatus(AggregateHealth IconHealth, string Tooltip)
     public const int MaxTooltipLength = 127;
 
     /// <summary>
+    /// What the tray shows from the moment Bosun's process is up until its services are (bs-v7f3): the same
+    /// "starting" tooltip <see cref="Compose"/> gives while the app is still starting, with no host rows to
+    /// read yet. Shown by <c>StartupTrayIcon</c>, which exists so that a slow start (rclone's health check,
+    /// remote provisioning, one probe after another) still has a tray icon and an Exit.
+    /// </summary>
+    public static TrayStatus Starting { get; } =
+        Compose(AggregateHealth.Healthy, new AppHealth { Level = HealthLevel.Ok, Issues = [], IsStarting = true }, []);
+
+    /// <summary>
+    /// What the tray shows when startup finished but the real tray icon and window could not be built (bs-v7f3).
+    /// Mounting and probing carry on without them (ADR-012's fail-soft rule); the one thing the user can still
+    /// do is read this and Exit.
+    /// </summary>
+    public static TrayStatus WindowUnavailable { get; } = new(
+        AggregateHealth.Degraded, "Bosun — running, but its window could not be built; see the log");
+
+    /// <summary>
     /// Combines the host roll-up with the app's own health (bs-yyg, ADR-020 Decision 4). The tray
     /// icon is the only always-on surface (ADR-018 rule 5), so an app-level fault must reach it even
     /// when every host row looks fine -- the supervisor loop dying leaves rows frozen at whatever

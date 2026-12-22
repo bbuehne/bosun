@@ -95,6 +95,36 @@ public sealed class BootstrapOrchestrator
     }
 
     /// <summary>
+    /// Takes the single-instance lock, turning a failure to do so into a recorded, presented startup failure
+    /// instead of an unrecorded crash (bs-v7f3).
+    /// </summary>
+    /// <remarks>
+    /// <see cref="SingleInstanceOrchestrator.TryBecomePrimary"/> can throw: the named lock or the activation
+    /// event can be refused (access denied, a name taken by another account's object). Without a handler that
+    /// is an exception out of <c>OnStartup</c> with nothing recorded. It is the same catastrophic class as the
+    /// host failing to build -- there is no logger and no tray icon yet -- so it gets the same channel, and
+    /// the caller exits. Continuing without the lock is not an option: <see cref="TryCreateHost"/> refuses to
+    /// build a host unless this process owns it, because two supervisors would race for the same drive letters.
+    /// </remarks>
+    public PrimaryInstanceOutcome TryBecomePrimary(SingleInstanceOrchestrator singleInstance)
+    {
+        ArgumentNullException.ThrowIfNull(singleInstance);
+
+        try
+        {
+            return singleInstance.TryBecomePrimary() ? PrimaryInstanceOutcome.Primary : PrimaryInstanceOutcome.AlreadyRunning;
+        }
+        catch (Exception ex)
+        {
+            ReportTerminalPreLoggerFailure(
+                "Bosun could not start: it could not tell whether another copy is already running " +
+                "(the single-instance lock could not be taken).",
+                ex);
+            return PrimaryInstanceOutcome.Failed;
+        }
+    }
+
+    /// <summary>
     /// Durably records a failure that happened before the logger became available -- used both by
     /// <see cref="TryCreateHost"/> and by <c>App</c>'s <c>AppDomain</c>/<c>Dispatcher</c>
     /// unhandled-exception handlers for the (rare) case where one fires in that same window.
@@ -144,3 +174,15 @@ public sealed class BootstrapOrchestrator
     }
 }
 
+/// <summary>What <see cref="BootstrapOrchestrator.TryBecomePrimary"/> found.</summary>
+public enum PrimaryInstanceOutcome
+{
+    /// <summary>This process holds the lock; startup continues.</summary>
+    Primary,
+
+    /// <summary>Another copy is running and has been asked to show its window; this process just exits.</summary>
+    AlreadyRunning,
+
+    /// <summary>The lock could not be taken at all. The failure has been recorded and shown; this process exits.</summary>
+    Failed,
+}
