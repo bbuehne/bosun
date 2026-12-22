@@ -3,7 +3,11 @@ namespace Bosun.Tests.Hosting.Independent.StartupWindow;
 /// <summary>What happened, across every double, in one order.</summary>
 internal enum Happened
 {
+    /// <summary>The test is about to raise a suspend. Bosun runs meanwhile and may not know of it yet.</summary>
     Suspend,
+
+    /// <summary>Bosun has been told: from here on no mount may be sent (I8).</summary>
+    SuspendSeen,
     Resume,
     ConfigPublished,
     RcdLaunched,

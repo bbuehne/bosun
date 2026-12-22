@@ -106,7 +106,9 @@ internal sealed class SupervisorWorld : IAsyncDisposable
         // A drive whose unmount rcd is working on has had its unmount.
         var up = Rclone.RecordSuspend();
         upAtSuspend.Add(startQueued ? [.. up.Select(m => (m, Rclone.IsStuck(m.Drive)))] : []);
-        return Supervisor.SuspendAsync(callersToken);
+        var suspend = Supervisor.SuspendAsync(callersToken);
+        Tape.Record(Happened.SuspendSeen);
+        return suspend;
     }
 
     public Task Resume()
@@ -245,6 +247,7 @@ internal sealed class SupervisorWorld : IAsyncDisposable
 
         var entries = Tape.Entries;
         var asleep = false;
+        var toldOfIt = false;
         var lastWake = -1;
         var suspends = 0;
         foreach (var entry in entries)
@@ -253,18 +256,28 @@ internal sealed class SupervisorWorld : IAsyncDisposable
             {
                 case Happened.Suspend:
                     asleep = true;
+                    toldOfIt = false;
                     foreach (var (mount, stuck) in upAtSuspend[suspends++])
                     {
                         AssertUnmountedNext(entries, entry.Index, mount, stuck);
                     }
 
                     break;
+                case Happened.SuspendSeen:
+                    toldOfIt = true;
+                    break;
                 case Happened.Resume:
                     lastWake = asleep ? entry.Index : lastWake;
                     asleep = false;
                     break;
                 case Happened.MountSent:
-                    Assert.False(asleep, Explain($"mount/mount while suspended (I8): {entry}"));
+                    Assert.False(asleep && toldOfIt, Explain($"mount/mount while suspended (I8): {entry}"));
+                    if (asleep && entry.Ok)
+                    {
+                        // Sent before the suspend reached the supervisor: allowed, but the drive may not outlive it.
+                        AssertUnmountedNext(entries, entry.Index, new WorldMount(entry.Host!, entry.Drive!, "", ""), Rclone.IsStuck(entry.Drive!));
+                    }
+
                     AssertFreshlyProbed(entries, entry, lastWake);
                     AssertWanted(entry, entry.Index);
                     break;
