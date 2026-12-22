@@ -39,11 +39,16 @@ public sealed record RemoteMcpServerOptions
     /// </summary>
     public string? AllowedServiceTokenClientId { get; init; }
 
-    /// <summary>The token issuer this configuration expects: <c>https://&lt;AccessTeamDomain&gt;</c>.</summary>
-    public string Issuer => "https://" + AccessTeamDomain;
+    /// <summary>
+    /// The token issuer this configuration expects: <c>https://&lt;AccessTeamDomain&gt;</c>, in lower case.
+    /// The issuer is compared exactly and Access writes the team domain in lower case, while a DNS name
+    /// written with capitals is the same name and passes validation; without the lower-casing such a value
+    /// validated and then refused every token (bs-4xw.24).
+    /// </summary>
+    public string Issuer => "https://" + AccessTeamDomain.ToLowerInvariant();
 
     /// <summary>Where the team's signing keys are published.</summary>
-    public Uri CertsUri => new($"https://{AccessTeamDomain}/cdn-cgi/access/certs");
+    public Uri CertsUri => new($"https://{AccessTeamDomain.ToLowerInvariant()}/cdn-cgi/access/certs");
 
     /// <summary>
     /// Checks the options. Returns one readable message per problem; an empty list means the options

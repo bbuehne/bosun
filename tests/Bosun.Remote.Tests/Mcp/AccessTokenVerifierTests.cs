@@ -45,7 +45,7 @@ public sealed class AccessTokenVerifierTests : IDisposable
 
     [Fact]
     public Task A_token_signed_with_an_untrusted_key_is_rejected()
-        => AssertRejected(_kit.SignRs256(AccessTestKit.PersonClaims(), with: _kit.AttackerKey), AccessTokenRejection.InvalidToken);
+        => AssertRejected(_kit.SignRs256(AccessTestKit.PersonClaims(), with: _kit.AttackerKey), AccessTokenRejection.InvalidSignature);
 
     [Fact]
     public Task A_token_with_an_unknown_kid_is_rejected()
@@ -69,7 +69,7 @@ public sealed class AccessTokenVerifierTests : IDisposable
         var parts = _kit.SignRs256(AccessTestKit.PersonClaims("someone-else@example.com")).Split('.');
         var genuine = _kit.SignRs256(AccessTestKit.PersonClaims()).Split('.');
         // Genuine signature, swapped-in payload.
-        await AssertRejected($"{genuine[0]}.{parts[1]}.{genuine[2]}", AccessTokenRejection.InvalidToken);
+        await AssertRejected($"{genuine[0]}.{parts[1]}.{genuine[2]}", AccessTokenRejection.InvalidSignature);
     }
 
     [Theory]
@@ -87,7 +87,7 @@ public sealed class AccessTokenVerifierTests : IDisposable
     {
         var claims = AccessTestKit.PersonClaims();
         claims["iss"] = "https://evil.cloudflareaccess.com";
-        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.InvalidToken);
+        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.WrongIssuer);
     }
 
     [Fact]
@@ -95,7 +95,7 @@ public sealed class AccessTokenVerifierTests : IDisposable
     {
         var claims = AccessTestKit.PersonClaims();
         claims["iss"] = "https://" + AccessTestKit.TeamDomain + ".evil.example";
-        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.InvalidToken);
+        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.WrongIssuer);
     }
 
     [Fact]
@@ -103,7 +103,7 @@ public sealed class AccessTokenVerifierTests : IDisposable
     {
         var claims = AccessTestKit.PersonClaims();
         claims["aud"] = new JsonArray("a-different-application");
-        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.InvalidToken);
+        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.WrongAudience);
     }
 
     [Fact]
@@ -111,7 +111,7 @@ public sealed class AccessTokenVerifierTests : IDisposable
     {
         var claims = AccessTestKit.PersonClaims();
         claims.Remove("aud");
-        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.InvalidToken);
+        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.WrongAudience);
     }
 
     [Fact]
@@ -119,7 +119,7 @@ public sealed class AccessTokenVerifierTests : IDisposable
     {
         var claims = AccessTestKit.PersonClaims();
         claims["exp"] = AccessTestKit.Now.AddMinutes(-5).ToUnixTimeSeconds();
-        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.InvalidToken);
+        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.Expired);
     }
 
     [Fact]
@@ -135,7 +135,7 @@ public sealed class AccessTokenVerifierTests : IDisposable
     {
         var claims = AccessTestKit.PersonClaims();
         claims["nbf"] = AccessTestKit.Now.AddMinutes(10).ToUnixTimeSeconds();
-        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.InvalidToken);
+        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.NotYetValid);
     }
 
     [Fact]
@@ -151,7 +151,7 @@ public sealed class AccessTokenVerifierTests : IDisposable
     {
         var claims = AccessTestKit.PersonClaims();
         claims.Remove("exp");
-        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.InvalidToken);
+        return AssertRejected(_kit.SignRs256(claims), AccessTokenRejection.Expired);
     }
 
     [Fact]
@@ -162,7 +162,7 @@ public sealed class AccessTokenVerifierTests : IDisposable
 
         _kit.Time.Advance(TimeSpan.FromHours(2));
 
-        await AssertRejected(token, AccessTokenRejection.InvalidToken);
+        await AssertRejected(token, AccessTokenRejection.Expired);
     }
 
     // ---- identity ----

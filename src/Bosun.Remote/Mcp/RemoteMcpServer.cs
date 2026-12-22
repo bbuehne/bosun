@@ -22,9 +22,14 @@ namespace Bosun.Remote.Mcp;
 /// <item>Options are validated first; invalid options throw before anything is built or bound.</item>
 /// <item>The only listener is <c>IPAddress.Loopback</c>. The host's configuration sources are cleared,
 /// so neither <c>ASPNETCORE_URLS</c>, nor an <c>appsettings.json</c> <c>Kestrel</c> section, nor the
-/// command line can add another endpoint. After start, every address the server reports is checked and
-/// a non-loopback one stops the server and throws.</item>
-/// <item>The SDK runs in its default stateless mode: no session table, no GET/DELETE endpoints.</item>
+/// command line can add another endpoint. The environment name is also fixed to Production rather than
+/// read from <c>ASPNETCORE_ENVIRONMENT</c> or <c>DOTNET_ENVIRONMENT</c>, so a Development setting on the
+/// machine cannot switch on Development-only behaviour in a listener that faces the internet (bs-4xw.24). After
+/// start, every address the server reports is checked and a non-loopback one stops the server and
+/// throws.</item>
+/// <item>The SDK runs stateless, set explicitly rather than relied on as the default (the default of
+/// ModelContextProtocol.AspNetCore 2.4.1 is stateless, but a later version may change it): no session
+/// table, no GET/DELETE endpoints.</item>
 /// <item>Only <see cref="ToolRegistry"/> tools are exposed.</item>
 /// </list>
 /// This type does not mount or unmount anything and does not read Bosun's settings; the app starts it
@@ -37,6 +42,7 @@ public sealed class RemoteMcpServer : IAsyncDisposable
     private readonly RemoteMcpServerOptions _options;
     private readonly ToolRegistry _registry;
     private readonly IAccessTokenVerifier _verifier;
+    private readonly TimeProvider? _time;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger _logger;
     private readonly IDisposable? _ownedResource;
@@ -45,13 +51,14 @@ public sealed class RemoteMcpServer : IAsyncDisposable
 
     /// <summary>The production server: verifies tokens against the team's published keys over HTTPS.</summary>
     public RemoteMcpServer(RemoteMcpServerOptions options, ToolRegistry registry, ILoggerFactory loggerFactory, TimeProvider time)
-        : this(options, registry, loggerFactory, CreateProductionVerifier(options, loggerFactory, time, out var owned))
+        : this(options, registry, loggerFactory, CreateProductionVerifier(options, loggerFactory, time, out var owned), time)
     {
         _ownedResource = owned;
     }
 
     /// <summary>For callers (and tests) that supply their own token verifier.</summary>
-    public RemoteMcpServer(RemoteMcpServerOptions options, ToolRegistry registry, ILoggerFactory loggerFactory, IAccessTokenVerifier verifier)
+    public RemoteMcpServer(
+        RemoteMcpServerOptions options, ToolRegistry registry, ILoggerFactory loggerFactory, IAccessTokenVerifier verifier, TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(registry);
@@ -61,6 +68,7 @@ public sealed class RemoteMcpServer : IAsyncDisposable
         _registry = registry;
         _loggerFactory = loggerFactory;
         _verifier = verifier;
+        _time = time;
         _logger = loggerFactory.CreateLogger<RemoteMcpServer>();
     }
 
@@ -86,7 +94,7 @@ public sealed class RemoteMcpServer : IAsyncDisposable
                 kestrel.AddServerHeader = false;
                 kestrel.Listen(IPAddress.Loopback, _options.Port);
             });
-        });
+        }, _time);
 
         try
         {
@@ -165,11 +173,18 @@ public sealed class RemoteMcpServer : IAsyncDisposable
         ToolRegistry registry,
         IAccessTokenVerifier verifier,
         ILoggerFactory loggerFactory,
-        Action<WebApplicationBuilder> configureServer)
+        Action<WebApplicationBuilder> configureServer,
+        TimeProvider? time = null)
     {
         ThrowIfInvalid(options);
 
-        var builder = WebApplication.CreateSlimBuilder();
+        // The environment name is passed in, not read from the machine: an explicit option wins over
+        // ASPNETCORE_ENVIRONMENT / DOTNET_ENVIRONMENT, and Development turns on Development-only behaviour.
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
+        {
+            EnvironmentName = Environments.Production,
+            Args = [],
+        });
 
         // Nothing outside this method may add an endpoint or change a setting: drop environment
         // variables, appsettings files and the command line from the host configuration.
@@ -184,7 +199,7 @@ public sealed class RemoteMcpServer : IAsyncDisposable
             {
                 server.ServerInfo = new() { Name = "Bosun", Version = typeof(RemoteMcpServer).Assembly.GetName().Version?.ToString() ?? "0" };
             })
-            .WithHttpTransport()
+            .WithHttpTransport(transport => transport.SessionMode = HttpServerSessionMode.Stateless)
             .WithListToolsHandler((_, _) => ValueTask.FromResult(adapter.List()))
             .WithCallToolHandler((context, ct) => adapter.CallAsync(context.Params, ct));
 
@@ -193,7 +208,7 @@ public sealed class RemoteMcpServer : IAsyncDisposable
         var app = builder.Build();
 
         var gateLogger = loggerFactory.CreateLogger("Bosun.Remote.Mcp.Gate");
-        app.Use(next => new RequestGate(next, options, verifier, gateLogger).InvokeAsync);
+        app.Use(next => new RequestGate(next, options, verifier, gateLogger, time).InvokeAsync);
         app.MapMcp(McpPath);
         return app;
     }
