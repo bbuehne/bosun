@@ -182,12 +182,12 @@ public partial class App : Application
         {
             case PrimaryInstanceOutcome.AlreadyRunning:
                 SingleInstance.Dispose();
-                Shutdown(0);
+                ApplicationExit.Current.Shutdown(0);
                 return;
 
             case PrimaryInstanceOutcome.Failed:
                 // Recorded and shown by the bootstrap orchestrator (bs-v7f3); nothing is running to stop.
-                Shutdown(-1);
+                ApplicationExit.Current.Shutdown(-1);
                 return;
         }
 
@@ -197,7 +197,7 @@ public partial class App : Application
         _host = _bootstrap.TryCreateHost();
         if (_host is null)
         {
-            Shutdown(-1);
+            ApplicationExit.Current.Shutdown(-1);
             return;
         }
 
@@ -208,7 +208,7 @@ public partial class App : Application
         // tooltip and a working Exit. Nothing here may stop startup.
         try
         {
-            _startupTrayIcon = new StartupTrayIcon(() => Shutdown(), _logger);
+            _startupTrayIcon = new StartupTrayIcon(() => ApplicationExit.Current.Shutdown(), _logger);
         }
         catch (Exception ex)
         {
@@ -230,7 +230,7 @@ public partial class App : Application
             }
 
             _logger.LogCritical(ex, "Bosun host failed to start; shutting down.");
-            Shutdown(-1);
+            ApplicationExit.Current.Shutdown(-1);
             return;
         }
 
@@ -457,6 +457,15 @@ public partial class App : Application
             _uiExceptionFault.Arm();
         }
 #endif
+    }
+
+    // Windows ending the session (logoff, shutdown): WPF calls Application.Shutdown itself right after this,
+    // unless the event is cancelled, and Bosun never cancels it. Marking it here is what keeps a window's
+    // Closing from asking a question while the system waits (ApplicationExit's remarks; bs-gc9t).
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        ApplicationExit.Current.MarkExiting();
+        base.OnSessionEnding(e);
     }
 
     protected override void OnExit(ExitEventArgs e)

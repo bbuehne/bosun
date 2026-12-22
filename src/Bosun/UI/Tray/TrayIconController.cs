@@ -250,7 +250,7 @@ public sealed class TrayIconController : IDisposable
         menu.Items.Add(diagnosticsItem);
 
         var exitItem = new MenuItem { Header = "Exit" };
-        exitItem.Click += (_, _) => Application.Current?.Shutdown();
+        exitItem.Click += (_, _) => ApplicationExit.Current.Shutdown();
         menu.Items.Add(exitItem);
 
         _taskbarIcon.ContextMenu = menu;

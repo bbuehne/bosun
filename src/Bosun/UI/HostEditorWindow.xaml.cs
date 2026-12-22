@@ -250,15 +250,22 @@ public partial class HostEditorWindow : Window
     {
         base.OnClosing(e);
 
-        if (_saving)
+        var action = HostEditorDiscardPrompt.DecideOnClose(
+            ApplicationExit.Current.IsExiting,
+            _saving,
+            _closeWithoutAsking,
+            // Not read while exiting or saving: the controls are not needed then, and a closing window's are best left alone.
+            ApplicationExit.Current.IsExiting || _saving || HostEditorDiscardPrompt.NothingToDiscard(_initialValues, ReadModel()));
+
+        if (action == HostEditorDiscardPrompt.CloseAction.Allow)
         {
-            // The save is still writing hosts.toml and will report into this window when it finishes.
-            e.Cancel = true;
             return;
         }
 
-        if (_closeWithoutAsking || HostEditorDiscardPrompt.NothingToDiscard(_initialValues, ReadModel()))
+        if (action == HostEditorDiscardPrompt.CloseAction.Block)
         {
+            // The save is still writing hosts.toml and will report into this window when it finishes.
+            e.Cancel = true;
             return;
         }
 

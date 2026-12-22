@@ -200,6 +200,12 @@ public partial class MainWindow : Window, IAppWindow
 
         // bs-gc9t: off the UI thread (a slow share must not freeze the window) and size-limited.
         var read = await BitviseProfileFile.ReadAsync(path);
+        if (ApplicationExit.Current.IsExiting)
+        {
+            // Shutdown began while the file was read; a window cannot be opened once it has.
+            return;
+        }
+
         if (!read.Succeeded)
         {
             Logger?.LogWarning("Could not read Bitvise profile {Path}: {Error}", path, read.Error);
