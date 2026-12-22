@@ -1833,6 +1833,36 @@ holding the previous content, replaced on each save.
 - **Flush.** The temp file is flushed to disk (`FlushFileBuffers`) before the rename; the rename could
   otherwise reach the disk before the data and a power loss could leave an empty file.
 
+**Amendment (proposed, `bs-coy8`): import from other tools; a key path may be filled in, key material never.**
+*Proposed engineering decision; not yet accepted by the maintainer.* Decision 4 (import pre-fills a form,
+the user saves) extends from Bitvise to five more sources: the OpenSSH client config (`~/.ssh/config`),
+FileZilla's `sitemanager.xml`, PuTTY's and WinSCP's saved sessions (registry, and `WinSCP.ini` for WinSCP)
+and the sftp remotes of `rclone.conf`. They share one result shape (`ImportedConnection`) and the same
+rules.
+
+- **Decision 5 is read as "no key material", not "no key path".** Bitvise keeps its keys inside its own
+  store, so nothing could be filled in. The other tools name a key *file*; filling that path in is not
+  supplying key material. `identity_file` must still exist when the host is saved (I10) and goes through
+  `ConfigValidator` like any typed value; an importer applies the same host, user, port and key-path rules
+  first, so what reaches the form is valid or absent. A PuTTY `.ppk` path is returned with a marker that it
+  needs converting to OpenSSH format, because neither `ssh` nor rclone reads `.ppk`; the conversion is a
+  separate step (`bs-coy8.2`).
+- **Saved passwords and passphrases are never read.** Importers keep only the fields they name (the
+  registry seam can only read named values; ini and XML readers skip every other line or element
+  unread). A password in a result, log line or exception text is a bug.
+- **Read-only, bounded, untrusted.** Nothing is written to another tool's store. Files have a size limit,
+  XML is parsed with DTDs prohibited and no external resolver, and a malformed or encrypted source is a
+  failure result, not an exception. Values from the files are checked before use and shown with control
+  characters removed.
+- **`ssh -G` can run commands.** For the OpenSSH config, Bosun lists concrete `Host` names itself (following
+  `Include`) and asks `ssh -G` what one chosen name means, so ssh's own matching rules apply and are not
+  copied. `-G` evaluates `Match` blocks, and a `Match exec` block runs its command (by inference from
+  ssh(1) and ssh_config(5)), so only the entry the user picked is resolved. ADR-013 already allows Bosun to
+  read `~/.ssh/config`; running ssh is the new part.
+- **A jump host is not carried over.** An entry using `ProxyJump` or `ProxyCommand` (or a PuTTY or WinSCP
+  proxy or tunnel) gets a notice: rclone's mount does not read ssh config, so it would not go through the
+  jump host.
+
 
 ---
 

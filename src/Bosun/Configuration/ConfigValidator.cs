@@ -533,7 +533,7 @@ public static class ConfigValidator
     // pair as UNC, so that is refused too. \??\ is the NT object-manager spelling of the same
     // thing (\??\UNC\server\share, \??\C:\...): .NET treats it as an extended path and Windows passes
     // it through unchanged, so it would reach File.Exists despite starting with one backslash.
-    private static bool IsUncOrDevicePath(string path) =>
+    internal static bool IsUncOrDevicePath(string path) =>
         (path.Length >= 2 && path[0] is '\\' or '/' && path[1] is '\\' or '/')
         || path.StartsWith(@"\??\", StringComparison.Ordinal);
 
@@ -595,8 +595,7 @@ public static class ConfigValidator
         // is ever expanded (ExpandHome), so '%VAR%' was never supported and loses nothing here.
         // A trailing backslash would turn the closing quote into a literal \" when Windows splits
         // the arguments, so -i would swallow the rest of the line.
-        if (host.IdentityFile is not null
-            && (host.IdentityFile.Any(c => c is '"' or '%' or '!' || char.IsControl(c)) || host.IdentityFile.EndsWith('\\')))
+        if (host.IdentityFile is not null && HasUnsafeIdentityFileCharacters(host.IdentityFile))
         {
             errors.Add(new ConfigValidationError(
                 "invalid-identity-file-characters",
@@ -604,8 +603,15 @@ public static class ConfigValidator
         }
     }
 
-    private static bool IsSafeName(string? value) =>
+    // internal, not private: the connection importers (bs-coy8) clean what they read with the same rules
+    // rather than a second copy of them. The form validates again on save.
+    internal static bool IsSafeName(string? value) =>
         !string.IsNullOrEmpty(value) && value[0] != '-' && SafeNameCharactersPattern.IsMatch(value);
+
+    /// <summary>The invalid-identity-file-characters rule: a double quote, '%', '!', a control
+    /// character, or a trailing backslash (the path is placed inside a cmd.exe command line).</summary>
+    internal static bool HasUnsafeIdentityFileCharacters(string identityFile) =>
+        identityFile.Any(c => c is '"' or '%' or '!' || char.IsControl(c)) || identityFile.EndsWith('\\');
 
     /// <summary>An RFC 1123 DNS name (a single-label alias such as <c>nas</c> included), an IPv4
     /// literal (itself a legal string under the DNS grammar) or an unbracketed IPv6 literal. A

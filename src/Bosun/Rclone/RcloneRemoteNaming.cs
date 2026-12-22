@@ -43,6 +43,17 @@ public static class RcloneRemoteNaming
     }
 
     /// <summary>
+    /// Whether <paramref name="remoteName"/> is one of Bosun's own remotes (it starts with the
+    /// <c>bosun-</c> prefix of <see cref="RemoteNameFor"/>). The rclone.conf importer (bs-coy8.1) uses it
+    /// to skip them: they are copies of hosts Bosun already has.
+    /// </summary>
+    public static bool IsBosunRemoteName(string remoteName)
+    {
+        ArgumentNullException.ThrowIfNull(remoteName);
+        return remoteName.StartsWith(Prefix, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// rclone's config-name grammar, ported verbatim from
     /// <c>configNameRe</c> in rclone's <c>fs/fspath/path.go</c>
     /// (https://github.com/rclone/rclone/blob/master/fs/fspath/path.go, last changed at
