@@ -341,9 +341,10 @@ public partial class App : Application
 
         // ADR-018 rule 3: closing the window hides it to tray, never exits. The only way to exit
         // is the tray's "Exit" item (TrayIconController) or a future explicit Exit command, both
-        // of which call Application.Shutdown() directly rather than Window.Close() -- Closing is
-        // therefore never raised on the real exit path, only on the user clicking the window's own
-        // X button.
+        // of which call Application.Shutdown(). Closing IS raised on that path too (bs-8wu8):
+        // Shutdown closes every window, and WPF ignores a cancelled Closing while it does. So this
+        // handler also runs on exit, when it saves the window's placement while the window still has
+        // geometry; by the time OnExit runs the window is closed and cannot report it.
         _mainWindow.Closing += (_, closingArgs) =>
         {
             closingArgs.Cancel = true;
@@ -412,67 +413,90 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
-        // bs-6to / ADR-020 Decision 7: from this line, the process is forced to exit if exit has not
-        // finished within ShutdownGuard.DefaultBound, whatever it is stuck on. The UI hung on
-        // 2026-10-01 because exit waited on a wedged supervisor and Windows killed the process.
-        _shutdownGuard.BeginShutdown("application exit");
+        // bs-8wu8: every step runs even if an earlier one fails. This used to be a straight line of calls
+        // whose first step (saving the window placement) could throw, which skipped the host stop (the
+        // unmount), the single-instance release and the shutdown guard's completion.
+        new ExitSequence(RecordExitStepFailure)
+            // bs-6to / ADR-020 Decision 7: from this step, the process is forced to exit if exit has not
+            // finished within ShutdownGuard.DefaultBound, whatever it is stuck on. The UI hung on
+            // 2026-10-01 because exit waited on a wedged supervisor and Windows killed the process.
+            .Add("arm the shutdown guard", () => _shutdownGuard.BeginShutdown("application exit"))
 
-        // Persists whatever geometry the window currently has, whether or not it is visible right
-        // now -- harmless when HideToTray already persisted it (the common path), and the only
-        // thing that captures a final geometry for a user who exits via the tray's "Exit" item
-        // while the window is open (that path never goes through HideToTray).
-        _mainWindowController?.PersistCurrentPlacement();
-        _trayIconController?.Dispose();
+            // Persists whatever geometry the window currently has, whether or not it is visible right
+            // now. Normally the Closing handler has already done this (Shutdown closes the window first),
+            // and a closed window may no longer be able to report its geometry; the controller and the
+            // store both tolerate that.
+            .Add("save the window placement", () => _mainWindowController?.PersistCurrentPlacement())
+            .Add("dispose the tray icon", () => _trayIconController?.Dispose())
 
-        // Stop polling before the host goes away: the read-model reaches into IMountSupervisor and
-        // ISessionMonitor on a timer, and a tick that fires mid-teardown would be reading from
-        // services that are already shutting down (bs-ww9.6).
-        _statusReadModel?.Stop();
+            // Stop polling before the host goes away: the read-model reaches into IMountSupervisor on a
+            // timer, and a tick that fires mid-teardown would be reading from services that are already
+            // shutting down (bs-ww9.6).
+            .Add("stop the status read model", () => _statusReadModel?.Stop())
+            .Add("stop the host", StopHost)
 
-        if (_host is not null)
-        {
-            // Run on the thread pool and waited on here, rather than awaited: this method is
-            // synchronous so the process cannot proceed past exit while the stop is still running
-            // (an async void OnExit returns at its first await). The stop never needs the UI thread,
-            // so blocking it cannot deadlock. How long this can take is bounded twice: cooperatively
-            // by HostStopTimeout, which every wait in the stop path honours, and absolutely by
-            // _shutdownGuard, which does not depend on anything below cooperating.
-            var host = _host;
-            Task.Run(async () =>
-            {
-                using var cts = new CancellationTokenSource(HostStopTimeout);
-                try
-                {
-                    await host.StopAsync(cts.Token);
-                    _logger?.LogInformation("Bosun host stopped.");
-                }
-                catch (OperationCanceledException)
-                {
-                    _logger?.LogWarning(
-                        "Bosun host did not stop within {Timeout}; proceeding with shutdown anyway.",
-                        HostStopTimeout);
-                }
-                catch (Exception ex)
-                {
-                    _logger?.LogError(ex, "Bosun host failed while stopping; proceeding with shutdown anyway.");
-                }
-                finally
-                {
-                    host.Dispose();
-                }
-            }).GetAwaiter().GetResult();
-        }
+            // Releases the named Mutex (so a restart or the next launch acquires cleanly rather than
+            // relying on AbandonedMutexException handling) and stops the activation-channel listener
+            // thread. Only meaningful when this was the primary instance -- the secondary-launch path
+            // above already disposed it before reaching Shutdown().
+            .Add("release the single-instance lock", SingleInstance.Dispose)
 
-        // Releases the named Mutex (so a restart or the next launch acquires cleanly rather than
-        // relying on AbandonedMutexException handling) and stops the activation-channel listener
-        // thread. Only meaningful when this was the primary instance -- the secondary-launch path
-        // above already disposed it before reaching Shutdown().
-        SingleInstance.Dispose();
-
-        // Finished in time: disarm the deadline.
-        _shutdownGuard.Complete();
+            // Finished in time: disarm the deadline.
+            .Add("complete the shutdown guard", _shutdownGuard.Complete)
+            .Run();
 
         base.OnExit(e);
+    }
+
+    private void RecordExitStepFailure(string step, Exception exception)
+    {
+        if (_logger is { } logger)
+        {
+            logger.LogError(exception, "Exit step '{Step}' failed; the remaining steps still ran.", step);
+        }
+        else
+        {
+            _bootstrap.RecordPreLoggerFailure($"Exit step '{step}' failed; the remaining steps still ran.", exception);
+        }
+    }
+
+    private void StopHost()
+    {
+        if (_host is null)
+        {
+            return;
+        }
+
+        // Run on the thread pool and waited on here, rather than awaited: this method is
+        // synchronous so the process cannot proceed past exit while the stop is still running
+        // (an async void OnExit returns at its first await). The stop never needs the UI thread,
+        // so blocking it cannot deadlock. How long this can take is bounded twice: cooperatively
+        // by HostStopTimeout, which every wait in the stop path honours, and absolutely by
+        // _shutdownGuard, which does not depend on anything below cooperating.
+        var host = _host;
+        Task.Run(async () =>
+        {
+            using var cts = new CancellationTokenSource(HostStopTimeout);
+            try
+            {
+                await host.StopAsync(cts.Token);
+                _logger?.LogInformation("Bosun host stopped.");
+            }
+            catch (OperationCanceledException)
+            {
+                _logger?.LogWarning(
+                    "Bosun host did not stop within {Timeout}; proceeding with shutdown anyway.",
+                    HostStopTimeout);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "Bosun host failed while stopping; proceeding with shutdown anyway.");
+            }
+            finally
+            {
+                host.Dispose();
+            }
+        }).GetAwaiter().GetResult();
     }
 
     private void OnAppDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)

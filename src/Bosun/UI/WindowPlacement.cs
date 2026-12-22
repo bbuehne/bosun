@@ -14,4 +14,13 @@ public sealed record WindowPlacement
     public required double Width { get; init; }
     public required double Height { get; init; }
     public required bool IsMaximized { get; init; }
+
+    /// <summary>
+    /// Whether this is geometry worth saving (bs-8wu8): every number finite and the size positive. A window that
+    /// was never shown, or is already closed, reports <c>Rect.Empty</c> for its restore bounds -- infinities and a
+    /// negative size -- and JSON cannot hold those, so the store refuses them rather than throwing.
+    /// </summary>
+    public bool HasUsableBounds() =>
+        double.IsFinite(Left) && double.IsFinite(Top) && double.IsFinite(Width) && double.IsFinite(Height)
+        && Width > 0 && Height > 0;
 }

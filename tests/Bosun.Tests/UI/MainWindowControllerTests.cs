@@ -167,6 +167,33 @@ public sealed class MainWindowControllerTests
         Assert.Equal(0, window.HideCallCount);
     }
 
+    // -- bs-8wu8: exit must not be stopped by a window that cannot report its geometry --
+
+    [Fact]
+    public void PersistCurrentPlacement_DoesNotThrow_WhenTheWindowCannotReportItsGeometry()
+    {
+        var (controller, window, store) = CreateSut();
+        window.GetPlacementThrows = new ArgumentException("the window is closed");
+
+        var exception = Record.Exception(controller.PersistCurrentPlacement);
+
+        Assert.Null(exception);
+        Assert.Equal(0, store.SaveCallCount);
+    }
+
+    [Fact]
+    public void HideToTray_StillHidesTheWindow_WhenTheWindowCannotReportItsGeometry()
+    {
+        var (controller, window, _) = CreateSut();
+        controller.ShowAndActivate();
+        window.GetPlacementThrows = new InvalidOperationException("the window is closed");
+
+        controller.HideToTray();
+
+        Assert.False(window.IsVisible);
+        Assert.False(window.ShowInTaskbar);
+    }
+
     // -- bs-ww9.1.3 / ADR-012: first run (no hosts.toml) shows the window whatever the launch context --
 
     [Theory]

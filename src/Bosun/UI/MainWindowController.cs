@@ -168,6 +168,15 @@ public sealed class MainWindowController
     /// final geometry).</summary>
     public void PersistCurrentPlacement()
     {
-        _store.Save(_window.GetPlacement());
+        // Never throws (bs-8wu8): this runs when the window is hidden and again on exit, where an exception
+        // used to skip every later exit step. A window that is already closed can fail to report its geometry.
+        try
+        {
+            _store.Save(_window.GetPlacement());
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Could not persist the main window's placement");
+        }
     }
 }

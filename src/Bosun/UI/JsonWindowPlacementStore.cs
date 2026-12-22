@@ -54,9 +54,19 @@ public sealed class JsonWindowPlacementStore : IWindowPlacementStore
         }
     }
 
+    /// <summary>Saves the placement. Never throws, and writes nothing when the geometry is not usable (bs-8wu8):
+    /// this runs on the exit path, where an exception skips every step after it.</summary>
     public void Save(WindowPlacement placement)
     {
         ArgumentNullException.ThrowIfNull(placement);
+
+        if (!placement.HasUsableBounds())
+        {
+            _logger?.LogWarning(
+                "Not persisting window placement: the bounds are empty or not finite ({Left}, {Top}, {Width} x {Height})",
+                placement.Left, placement.Top, placement.Width, placement.Height);
+            return;
+        }
 
         try
         {
@@ -68,8 +78,9 @@ public sealed class JsonWindowPlacementStore : IWindowPlacementStore
 
             File.WriteAllText(_filePath, JsonSerializer.Serialize(placement));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
+            // Any failure, not only I/O: a placement that cannot be saved must never stop the caller.
             _logger?.LogWarning(ex, "Failed to persist window placement to {Path}", _filePath);
         }
     }

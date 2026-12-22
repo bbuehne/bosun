@@ -383,9 +383,11 @@ public partial class MainWindow : Window, IAppWindow
     public WindowPlacement GetPlacement()
     {
         var isMaximized = WindowState == WindowState.Maximized;
-        var bounds = isMaximized
-            ? RestoreBounds
-            : new Rect(Left, Top, ActualWidth > 0 ? ActualWidth : Width, ActualHeight > 0 ? ActualHeight : Height);
+        var declared = new Rect(Left, Top, ActualWidth > 0 ? ActualWidth : Width, ActualHeight > 0 ? ActualHeight : Height);
+
+        // RestoreBounds is Rect.Empty (infinities) for a window that was never shown or is already closed
+        // (bs-8wu8); the declared geometry is the best remaining answer, and the store refuses what is unusable.
+        var bounds = isMaximized && !RestoreBounds.IsEmpty ? RestoreBounds : declared;
 
         return new WindowPlacement
         {
