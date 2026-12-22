@@ -180,6 +180,9 @@ internal sealed class RemoteWorld : IAsyncDisposable
     /// <summary>Moves the clock, and lets everything that falls due run, a step at a time.</summary>
     public async Task AdvanceAsync(TimeSpan total, TimeSpan? step = null)
     {
+        // A call the test has just released lands now: its continuation runs on the thread pool, and on a busy machine
+        // the clock could otherwise pass it and make the call land later than the test says (bs-ppn3).
+        await QuietAsync();
         var by = step ?? TimeSpan.FromSeconds(1);
         for (var done = TimeSpan.Zero; done < total; done += by)
         {
