@@ -215,6 +215,30 @@ public sealed class RcloneClientTests
         Assert.Equal("mount/listmounts", failure.Endpoint);
     }
 
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("""{"list":null}""")]
+    [InlineData("""{"list":"none"}""")]
+    public async Task ListAsync_fails_when_the_reply_has_no_list_instead_of_passing_the_probe(string body)
+    {
+        var (client, handler) = CreateClient();
+        handler.EnqueueJson(HttpStatusCode.OK, body);
+
+        var failure = await Assert.ThrowsAsync<RcloneRcException>(
+            () => client.ListAsync("bosun-example-nas:", "", CancellationToken.None));
+
+        Assert.Equal("operations/list", failure.Endpoint);
+    }
+
+    [Fact]
+    public async Task ListAsync_reads_an_empty_folder_as_empty()
+    {
+        var (client, handler) = CreateClient();
+        handler.EnqueueJson(HttpStatusCode.OK, """{"list":[]}""");
+
+        Assert.Empty(await client.ListAsync("bosun-example-nas:", "", CancellationToken.None));
+    }
+
     [Fact]
     public async Task ListAsync_sends_fs_and_remote_without_a_recurse_flag_depth_one()
     {
@@ -316,8 +340,8 @@ public sealed class RcloneClientTests
     {
         var credential = new RcloneRcCredential("bosun-test-user", "bosun-test-pass");
         var (client, handler) = CreateClient(credential);
-        // One reply shape that every endpoint can parse; mount/listmounts needs its (empty) list, since bs-qdry.
-        handler.EnqueueJson(HttpStatusCode.OK, """{"version":"v1.75.0","mountPoint":"N:","mountPoints":[]}""");
+        // One reply shape that every endpoint can parse; the two list endpoints need their (empty) list, since bs-qdry.
+        handler.EnqueueJson(HttpStatusCode.OK, """{"version":"v1.75.0","mountPoint":"N:","mountPoints":[],"list":[]}""");
 
         switch (endpoint)
         {

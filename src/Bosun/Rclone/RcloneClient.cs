@@ -340,9 +340,14 @@ public sealed class RcloneClient : IRcloneClient
 
         var body = await PostAsync("operations/list", requestBody, ListTimeout, cancellationToken).ConfigureAwait(false);
 
+        // bs-qdry: this read is the deep probe before a mount, so a reply Bosun did not understand must fail it (I1),
+        // not pass as an empty folder. rclone always sends the key: fs/operations/rc.go builds
+        // `list := []*ListJSONItem{}`, so an empty folder is `{"list":[]}`.
         if (!body.TryGetPropertyValue("list", out var node) || node is not JsonArray array)
         {
-            return [];
+            throw new RcloneRcException(
+                "operations/list", httpStatusCode: null,
+                "rc call to 'operations/list' returned no 'list', so the folder was not read: " + body.ToJsonString());
         }
 
         var result = new List<RcloneListItem>(array.Count);

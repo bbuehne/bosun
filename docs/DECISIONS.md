@@ -2198,7 +2198,8 @@ the launcher (`Process.Kill` documents `Win32Exception` and `AggregateException`
   throw `RcloneRcException`. Every caller already treats an exception as "could not read": a drain's verification assumes
   the drive is still mounted (§4 rule 4), the reconciliation skips the tick, startup crash recovery logs and carries on, and
   the diagnostics bundle writes `unavailable`. So a body Bosun did not understand can no longer make the reconciliation
-  drain or remount a host.
+  drain or remount a host. `operations/list`, the deep probe before a mount, is read the same way: a reply with no `list`
+  array fails the probe (I1) instead of passing as an empty folder.
 - *Smaller fixes in the same area.* A process that failed its health wait, or exited on its own, has its handle disposed
   (it was leaked). The "did not confirm exit" warning is reachable (it never was). A `Process.Kill` that throws is logged and
   the wait for the exit decides, instead of ending shutdown. The port-owner WMI calls (connect, query, `GetOwner`) carry a
