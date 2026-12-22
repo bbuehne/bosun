@@ -79,7 +79,7 @@ public sealed class UnexpectedUnmountDetectorTests
         DrainCause[] silent =
         [
             DrainCause.UserUnmount, DrainCause.Suspend, DrainCause.IdleTimeout, DrainCause.Repair,
-            DrainCause.ConfigChanged, DrainCause.ConfigRemoved, DrainCause.MountFailure,
+            DrainCause.ConfigChanged, DrainCause.ConfigRemoved, DrainCause.MountFailure, DrainCause.RemoteNotReady,
         ];
 
         Assert.Equal(

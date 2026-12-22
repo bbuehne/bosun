@@ -585,7 +585,92 @@ the state machine (ARCHITECTURE section 4) does not have.
 
 *Also not changed, and out of scope:* `MountSupervisor.StartAsync` adopts mounts even if a suspend action has already
 run ahead of it (`bs-j2tc`; unreachable through the orchestrator, which now queues the start before any event can arrive); and
-two config changes can still be applied out of order, which `bs-dh6n` addresses.
+two config changes can still be applied out of order, which the next amendment (`bs-dh6n`) addresses.
+
+
+### Amendment (2026-12-21, bs-dh6n): a host is mounted only through a remote known to match it, and every config change ends on the latest
+
+**Defect.** The rclone remote is named `bosun-<key>`; its hostname, port, user and identity file are written by
+`EnsureRemoteAsync`. Three things could leave a host mounting through a remote that did not match its definition:
+
+1. A provisioning failure reached the display (`ProvisioningFailuresByHost`) and nothing else. The supervisor probes the
+   hostname it holds, so after a hostname change from A to B whose `config/create` failed it probed B, deep-probed through
+   `bosun-<key>` (still A) and mounted A's files, with every state reading healthy. The startup log said "cannot mount until
+   this is fixed", which nothing made true.
+2. Each config change started its own unserialised task that provisioned and then handed its own config to the supervisor, and
+   `FragmentRewriteCoordinator` did the same with the fragment. An older change that finished last won. A failed fragment write
+   was logged once and not tried again.
+3. Provisioning on an rclone recovery used the config it read at its start, in parallel with a change; an edit saved while
+   startup was provisioning, before the config subscription, reached the supervisor but never the remotes; an edit's call that
+   failed because rcd had restarted left a stale "could not be set up" against a correct, mounted host.
+
+**Decision.**
+
+1. **One provisioning path.** `RemoteProvisioningCoordinator` is the only caller of `IRcloneRemoteProvisioner`. Startup, an
+   rclone recovery, a config change, a resume and its own retry timer all ask it. One pass runs at a time and reads the
+   store's current config when it begins. A request for *everything* cancels a pass in flight and the next pass starts from
+   the newest config; a request for *what is missing* (resume, retry) runs only for hosts not known to match. Abandoning an
+   HTTP call does not stop rcd applying it, so a late write is possible; the next pass reads the remote back before writing
+   (`EnsureRemoteAsync` writes only on a difference) and repairs it.
+2. **A ledger the supervisor reads.** What the coordinator learns goes into a `RemoteLedger`: per host, the definition (the
+   four fields `IsMountAffectingChange` compares) the remote was last confirmed to hold, or the reason it could not be set up.
+   `MountSupervisor` refuses a host unless the ledger confirms the definition *the supervisor holds for that host*. The check is
+   in `TryBeginMountAsync`, the one route into `Mounting`, so it covers the persistent auto-mount, retry, resume, network
+   change, tier change, the remount record and an on-demand click (which fails loudly, as the other refusals do). It is made
+   before the deep probe, and again after it, immediately before `mount/mount` (a deep probe takes up to the probe timeout, and
+   a rewrite may begin meanwhile). A mount abandoned there takes the existing `Mounting -> Draining` edge with a new
+   `DrainCause.RemoteNotReady`, counts no failure and spends no backoff. A refusal before `Mounting` leaves the host in `Ready`:
+   a guard, not a transition. No state was added. The reason reaches the host's row through the existing
+   `ProvisioningFailuresByHost` and rung 3b of `StatusDerivation`.
+3. **Why the ledger is shared state and not a supervisor command.** A command runs when the supervisor's channel reaches it,
+   which can be after a start that is still probing hosts. A verdict that arrives only then can be stale at the moment a mount
+   is decided. The ledger is read fresh at every gate.
+4. **Fail closed.** A host with no entry is refused. Before any call that may rewrite a host's remote the host is marked
+   unknown, so a call that is abandoned or lost leaves the host refused. A pass that was cancelled, or that began under an
+   rcd that has since been declared gone, records nothing. When rcd is not healthy the ledger is cleared at once (a restarted
+   rcd has no remotes) and, while it is down, stops answering for the supervisor: the remotes are gone with the process, a
+   process that is not there mounts nothing, and refusing is the mounting-availability gate's job (whose lag is gap 1 above).
+5. **Retry.** A pass that leaves a host unconfirmed arms a timer on the injected clock, paced by `global.backoff_seconds`.
+   Any other request restarts the ladder and runs at once. A success opens the host's gate and the supervisor mounts it
+   without user action: the ledger's `Changed` event queues one sweep on the channel, and every config change ends with the same
+   sweep (the ledger can be confirmed for a definition before the supervisor has heard of it).
+6. **Config changes are applied to the supervisor as "apply the latest".** `ApplyLatestConfigAsync` reads the store's current
+   config when the channel runs it, so the order of events cannot put an older config after a newer one. The orchestrator no
+   longer provisions before it hands a change over: the gate, not the ordering, is what stops a renamed host remounting
+   through its old remote (this replaces the ordering rule of `bs-0tn`).
+7. **The Terminal fragment** is written by one loop that reads the store's current config at each write and writes again if
+   another request arrived meanwhile. A failed write is retried on the same ladder, `Fault` and `FaultChanged` report it, and
+   a later success clears it.
+8. **Already-mounted hosts.** A mounted host whose definition has not changed is not drained because re-provisioning failed.
+   A host whose connection details changed is drained first, as before, and is mounted again only once the new definition
+   is confirmed.
+9. **Suspend (I8, ADR-023).** Nothing here waits on the supervisor's channel or delays the suspend's gate close or drain.
+   Provisioning runs outside the channel; a resume asks for *what is missing* and returns.
+
+**Residual risks, stated.**
+
+*The window between the last gate check and rcd reading the remote.* The supervisor checks the ledger immediately before
+sending `mount/mount`, but rcd reads the remote when it handles the call. If a write that changes the definition lands in
+between, rcd mounts under the new definition while the supervisor's `host.Config` is still the old one until it applies the
+change. That mount is drained when the change is applied (connection details changed), so the exposure is the time between
+the two, not an unbounded one. Closing it fully would need the supervisor to hold the remote still across the call.
+
+*An abandoned HTTP call can still be applied by rcd.* See decision 1.
+
+*The deep probe is attempted against a dead rcd in the start's window.* Unchanged from gap 1: the ledger is silent while rcd
+is down, so a host the start reaches then is refused only by the availability gate, which takes effect after the start.
+
+*A mounted host may keep running with a stale remote after an rcd restart until the supervisor reconciles.* Unchanged; the
+orchestrator's rclone reconcile (ADR-020) handles it.
+
+**Alternatives considered.** *Provision first, then hand the config over (the `bs-0tn` order), now serialised:* it keeps a
+slow provisioning call ahead of every change and cannot protect a recovery, a retry or a startup edit, which do not pass
+through that ordering. *A new `RemoteNotReady` state:* a reason on `Ready` and an existing edge carry it, and a state would
+need every transition-table consumer updated. *Supervisor commands for the verdicts:* see decision 3.
+
+**Tests.** Independent: `Hosting/Independent/StartupWindow/ConfigChange*SpecTests` (overlapping provisioning, an edit before
+the supervisor starts). Own: `RemoteLedgerTests`, `RemoteGateTests`, `RemoteProvisioningCoordinatorTests`,
+`FragmentRewriteSerializationTests` and three cases in `StartupOrchestratorTests`.
 
 
 ---

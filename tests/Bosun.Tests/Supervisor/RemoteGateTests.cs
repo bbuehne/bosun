@@ -1,0 +1,242 @@
+using Bosun.Configuration;
+using Bosun.Supervisor;
+using Bosun.Tests.Supervisor.Independent.SuspendBudget;
+using Bosun.Tests.Supervisor.Support;
+
+namespace Bosun.Tests.Supervisor;
+
+/// <summary>
+/// bs-dh6n: nothing mounts through an rclone remote that is not known to match the definition the
+/// supervisor holds for the host. A host whose hostname changed from A to B, whose remote could not be
+/// rewritten, would otherwise probe B, deep-probe through <c>bosun-&lt;key&gt;</c> (still A) and mount A's
+/// files under B's name. Fakes and a fake clock only.
+/// </summary>
+public sealed class RemoteGateTests
+{
+    private static RemoteDefinition Def(HostConfig host) => RemoteDefinition.Of(host);
+
+    private static SupervisorHarness Harness(RemoteLedger ledger, params HostConfig[] hosts)
+    {
+        var harness = new SupervisorHarness(HostFixtures.Build(HostFixtures.Global(), hosts));
+        harness.Supervisor.AttachRemoteLedger(ledger);
+        return harness;
+    }
+
+    [Fact]
+    public async Task A_supervisor_nobody_gave_a_ledger_does_not_check_remotes()
+    {
+        var host = HostFixtures.Persistent("nas");
+        var harness = new SupervisorHarness(HostFixtures.Build(HostFixtures.Global(), host));
+
+        await harness.StartAsync();
+
+        Assert.Equal(MountState.Mounted, harness.Snapshot("nas").State);
+    }
+
+    [Fact]
+    public async Task A_persistent_host_whose_remote_is_not_confirmed_is_neither_deep_probed_nor_mounted()
+    {
+        var host = HostFixtures.Persistent("nas");
+        var harness = Harness(new RemoteLedger(), host);
+
+        await harness.StartAsync();
+
+        Assert.Equal(MountState.Ready, harness.Snapshot("nas").State);
+        Assert.Empty(harness.Rclone.MountCalls);
+        Assert.Empty(harness.Probe.PreMountProbeCalls);
+    }
+
+    [Fact]
+    public async Task The_host_is_mounted_when_its_remote_is_confirmed_and_the_others_were_never_held_back()
+    {
+        var nas = HostFixtures.Persistent("nas");
+        var media = HostFixtures.Persistent("media", drive: "Q:");
+        var ledger = new RemoteLedger();
+        ledger.MarkProvisioned("media", Def(media));
+        ledger.MarkFailed("nas", Def(nas), "config/create refused");
+        var harness = Harness(ledger, nas, media);
+
+        await harness.StartAsync();
+
+        Assert.Equal(MountState.Mounted, harness.Snapshot("media").State);
+        Assert.Equal(MountState.Ready, harness.Snapshot("nas").State);
+        Assert.Single(harness.Rclone.MountCalls);
+
+        // Provisioning succeeds on a retry: no user action, the host mounts.
+        await harness.RunAsync(() =>
+        {
+            ledger.MarkProvisioned("nas", Def(nas));
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(MountState.Mounted, harness.Snapshot("nas").State);
+        Assert.Equal(2, harness.Rclone.MountCalls.Count);
+    }
+
+    [Fact]
+    public async Task A_manual_mount_of_an_on_demand_host_is_refused_aloud_with_the_reason_then_works_once_confirmed()
+    {
+        var host = HostFixtures.OnDemand("archive");
+        var ledger = new RemoteLedger();
+        ledger.MarkFailed("archive", Def(host), "config/create refused");
+        var harness = Harness(ledger, host);
+        await harness.StartAsync();
+
+        var refused = await Assert.ThrowsAsync<MountRequestRefusedException>(
+            () => harness.RunAsync(() => harness.Supervisor.RequestMountAsync("archive")));
+
+        Assert.Equal("archive", refused.HostKey);
+        Assert.Contains("config/create refused", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(harness.Rclone.MountCalls);
+        Assert.Equal(MountState.Ready, harness.Snapshot("archive").State);
+
+        ledger.MarkProvisioned("archive", Def(host));
+        await harness.RunAsync(() => harness.Supervisor.RequestMountAsync("archive"));
+
+        Assert.Equal(MountState.Mounted, harness.Snapshot("archive").State);
+    }
+
+    [Fact]
+    public async Task A_remote_that_stops_being_confirmed_during_the_deep_probe_is_not_mounted()
+    {
+        var host = HostFixtures.Persistent("nas");
+        var ledger = new RemoteLedger();
+        ledger.MarkProvisioned("nas", Def(host));
+        var harness = Harness(ledger, host);
+
+        // The deep probe passes, but while it was in flight a rewrite of the remote began.
+        harness.Probe.OnPreMountProbe = _ => ledger.MarkUnknown("nas");
+        await harness.StartAsync();
+
+        Assert.Single(harness.Probe.PreMountProbeCalls);
+        Assert.Empty(harness.Rclone.MountCalls);
+        Assert.NotEqual(MountState.Mounted, harness.Snapshot("nas").State);
+        Assert.NotEqual(MountState.Mounting, harness.Snapshot("nas").State);
+
+        // Not a mount failure: nothing counted against the host, and it mounts when the remote is confirmed.
+        harness.Probe.OnPreMountProbe = null;
+        await harness.RunAsync(() =>
+        {
+            ledger.MarkProvisioned("nas", Def(host));
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(MountState.Mounted, harness.Snapshot("nas").State);
+        Assert.Single(harness.Rclone.MountCalls);
+    }
+
+    [Fact]
+    public async Task Moving_a_host_to_another_machine_drains_it_and_mounts_again_only_after_the_new_definition_is_confirmed()
+    {
+        var before = HostFixtures.Persistent("nas") with { Hostname = "nas.a.example.com" };
+        var ledger = new RemoteLedger();
+        ledger.MarkProvisioned("nas", Def(before));
+        var harness = Harness(ledger, before);
+        await harness.StartAsync();
+        Assert.Equal(MountState.Mounted, harness.Snapshot("nas").State);
+
+        // The edit lands, the remote is being rewritten and the rewrite fails.
+        var after = before with { Hostname = "nas.b.example.com" };
+        ledger.MarkFailed("nas", Def(after), "config/create refused");
+        await harness.RunAsync(() => harness.Supervisor.ConfigChangedAsync(HostFixtures.Build(HostFixtures.Global(), after)));
+        await harness.AdvanceAsync(TimeSpan.FromMinutes(10));
+
+        Assert.Single(harness.Rclone.UnmountCalls);
+        Assert.Single(harness.Rclone.MountCalls);
+        Assert.NotEqual(MountState.Mounted, harness.Snapshot("nas").State);
+        Assert.Contains("nas.b.example.com", harness.Probe.ShallowProbeCalls);
+
+        await harness.RunAsync(() =>
+        {
+            ledger.MarkProvisioned("nas", Def(after));
+            return Task.CompletedTask;
+        });
+        await harness.AdvanceAsync(TimeSpan.FromMinutes(1));
+
+        Assert.Equal(MountState.Mounted, harness.Snapshot("nas").State);
+        Assert.Equal(2, harness.Rclone.MountCalls.Count);
+    }
+
+    [Fact]
+    public async Task A_remote_confirmed_before_the_supervisor_hears_of_the_edit_still_mounts_once_it_does()
+    {
+        var before = HostFixtures.Persistent("nas") with { Hostname = "nas.a.example.com" };
+        var after = before with { Hostname = "nas.b.example.com" };
+        var ledger = new RemoteLedger();
+        ledger.MarkProvisioned("nas", Def(before));
+        var harness = Harness(ledger, before);
+        await harness.StartAsync();
+
+        // Provisioning is quicker than the supervisor's channel: the ledger already holds the new definition.
+        ledger.MarkProvisioned("nas", Def(after));
+        await harness.RunAsync(() => harness.Supervisor.ConfigChangedAsync(HostFixtures.Build(HostFixtures.Global(), after)));
+        await harness.AdvanceAsync(TimeSpan.FromMinutes(1));
+
+        Assert.Equal(MountState.Mounted, harness.Snapshot("nas").State);
+        Assert.Equal(2, harness.Rclone.MountCalls.Count);
+    }
+
+    [Fact]
+    public async Task A_mounted_host_whose_definition_is_unchanged_is_not_drained_because_reprovisioning_failed()
+    {
+        var host = HostFixtures.Persistent("nas");
+        var ledger = new RemoteLedger();
+        ledger.MarkProvisioned("nas", Def(host));
+        var harness = Harness(ledger, host);
+        await harness.StartAsync();
+
+        ledger.MarkFailed("nas", Def(host), "rcd restarted during the call");
+        await harness.AdvanceAsync(TimeSpan.FromHours(1));
+
+        Assert.Equal(MountState.Mounted, harness.Snapshot("nas").State);
+        Assert.Empty(harness.Rclone.UnmountCalls);
+    }
+
+    [Fact]
+    public async Task A_cosmetic_edit_to_a_mounted_host_does_not_touch_it_whatever_the_ledger_says()
+    {
+        var host = HostFixtures.Persistent("nas");
+        var ledger = new RemoteLedger();
+        ledger.MarkProvisioned("nas", Def(host));
+        var harness = Harness(ledger, host);
+        await harness.StartAsync();
+
+        ledger.MarkFailed("nas", Def(host), "rcd restarted during the call");
+        var renamed = host with { DisplayName = "Renamed" };
+        await harness.RunAsync(() => harness.Supervisor.ConfigChangedAsync(HostFixtures.Build(HostFixtures.Global(), renamed)));
+
+        Assert.Equal(MountState.Mounted, harness.Snapshot("nas").State);
+        Assert.Empty(harness.Rclone.UnmountCalls);
+    }
+
+    [Fact]
+    public async Task A_remount_after_resume_waits_for_the_remote_and_is_not_lost()
+    {
+        var host = HostFixtures.OnDemand("archive", drive: "Q:");
+        var ledger = new RemoteLedger();
+        ledger.MarkProvisioned("archive", Def(host));
+        var h = new SuspendBudgetHarness(HostFixtures.Build(HostFixtures.Global(suspendUnmountTimeoutSeconds: 3), host));
+        h.Supervisor.AttachRemoteLedger(ledger);
+        await h.StartAsync();
+        await h.RunAsync(() => h.Supervisor.RequestMountAsync("archive"));
+        Assert.Equal(MountState.Mounted, h.State("archive"));
+
+        await h.SuspendAsync();
+
+        // The machine slept; rcd came back with no remotes, and the remote has not been rebuilt at resume.
+        ledger.Clear();
+        await h.ResumeAsync();
+
+        Assert.Equal(MountState.Ready, h.State("archive"));
+        Assert.Equal(1, h.Rclone.MountCount("Q:"));
+
+        await h.RunAsync(() =>
+        {
+            ledger.MarkProvisioned("archive", Def(host));
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(MountState.Mounted, h.State("archive"));
+        Assert.Equal(2, h.Rclone.MountCount("Q:"));
+    }
+}

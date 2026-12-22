@@ -73,10 +73,10 @@ public static class StatusDerivation
         }
 
         // Rung 0b (bs-qwv): this host's rclone remote could not be written. Ahead of "mounted"
-        // because the case worth showing is exactly the dangerous one: a config change re-provisions
-        // the remote, that fails, and the supervisor remounts against the OLD remote (bs-0tn) -- the
-        // drive is up, so a plain "is mounted" would hide the one fact that says it may be serving
-        // the wrong machine. The not-mounted cases are handled at rung 3b.
+        // because a drive that is up while its remote could not be rewritten is worth a flag. Since
+        // bs-dh6n the supervisor does not mount (or remount) through a remote it does not know to match,
+        // so this is a host that was mounted before the failure and whose definition has not changed; it is
+        // flagged, not drained. The not-mounted cases are handled at rung 3b.
         if (provisioningFailure is not null && snapshot.State == MountState.Mounted)
         {
             return (StatusCategory.ProvisioningFailed, $"{drive} is mounted, but {ProvisioningFailureSentence(provisioningFailure)}");
