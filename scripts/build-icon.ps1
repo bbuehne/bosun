@@ -7,7 +7,8 @@
 # nearly vanishes on the dark taskbar).
 Add-Type -AssemblyName PresentationCore, PresentationFramework, WindowsBase
 
-$repo = "C:\Users\Barry\Development\bosun"
+# The repository root is the parent of this scripts folder, wherever the repository is cloned.
+$repo = Split-Path -Parent $PSScriptRoot
 $src  = "$repo\assets\bosun-icon-source.png"
 $ico  = "$repo\assets\bosun.ico"
 

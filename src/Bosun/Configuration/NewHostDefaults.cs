@@ -19,8 +19,9 @@ public static class NewHostDefaults
     /// join (so the drive letter it picks does not collide with an existing host).</summary>
     /// <param name="current">The configuration this host is being added to. Used only to avoid
     /// collisions; never mutated.</param>
-    /// <param name="hostKey">The TOML key, which is also the <c>~/.ssh/config</c> Host alias the
-    /// generated Terminal profile will run (<c>ssh &lt;key&gt;</c>, ADR-013).</param>
+    /// <param name="hostKey">The TOML key: Bosun's stable identity for the host and the input to its
+    /// Terminal profile GUID (ADR-013 Decision 2). It is not an ssh target; the profile connects with the
+    /// host's own hostname, port, user and key (ADR-013 Amendment 1).</param>
     public static HostConfig Create(BosunConfig current, string hostKey)
     {
         ArgumentNullException.ThrowIfNull(current);

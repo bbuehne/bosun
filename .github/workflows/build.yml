@@ -3,10 +3,12 @@ name: build
 on:
   push:
     branches: [main]
-  # Deliberately unfiltered: work lands through stacked PRs whose base is the
-  # previous epic's branch, not main. Filtering on `branches: [main]` here meant
-  # every stacked PR reported no checks at all, so nothing was validated until
-  # the whole chain merged.
+  # Deliberately unfiltered by branch, so a pull request is built whatever its base.
+  # Every branch is cut from main and merged into main (CLAUDE.md section 5); stacked
+  # PRs, which an earlier version of this comment described, are no longer used.
+  # GitHub's pull_request events do not always fire, and a PR showing "no checks" is
+  # not evidence of anything: run `gh workflow run build.yml --ref <branch>` and
+  # confirm the run's headSha is the commit you care about.
   pull_request:
   workflow_dispatch:
 

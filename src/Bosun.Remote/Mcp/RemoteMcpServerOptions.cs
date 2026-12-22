@@ -3,8 +3,8 @@ using System.Net;
 namespace Bosun.Remote.Mcp;
 
 /// <summary>
-/// Settings for the loopback MCP listener (ADR-024, bs-4xw.10). Nothing here is read from a file:
-/// the keys that fill this record are a separate issue (bs-4xw.21).
+/// Settings for the loopback MCP listener (ADR-024, bs-4xw.10). The record reads no file itself: the
+/// <c>[remote_sessions]</c> keys fill it, through <c>RemoteSessionsConfig.ToMcpServerOptions</c> (bs-4xw.21).
 /// </summary>
 public sealed record RemoteMcpServerOptions
 {
