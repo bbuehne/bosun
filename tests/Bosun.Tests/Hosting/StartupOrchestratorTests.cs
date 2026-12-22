@@ -372,7 +372,6 @@ public sealed class StartupOrchestratorTests
     private static StatusReadModel RowsFor(Harness harness) => new(
         harness.MountSupervisor,
         harness.Services.GetRequiredService<IHostConfigStore>(),
-        new Bosun.Tests.SessionMonitor.Fakes.FakeSessionMonitor(),
         new FakeTimeProvider(),
         Microsoft.Extensions.Logging.Abstractions.NullLogger<StatusReadModel>.Instance,
         () => harness.Orchestrator.Current.ProvisioningFailuresByHost);
@@ -694,7 +693,7 @@ public sealed class StartupOrchestratorTests
         var snapshot = harness.MountSupervisor.GetSnapshot().Single(h => h.HostKey == "nas");
         Assert.Equal(MountingUnavailableCause.RcloneUnhealthy, snapshot.MountUnavailableCause);
         var host = harness.Services.GetRequiredService<IHostConfigStore>().Current.Hosts["nas"];
-        var row = StatusDerivation.DeriveRow(snapshot, host, sessionCount: 0);
+        var row = StatusDerivation.DeriveRow(snapshot, host);
         Assert.DoesNotContain(fault!, row.StatusText, StringComparison.Ordinal);
         Assert.Contains("see banner", row.StatusText, StringComparison.Ordinal);
     }

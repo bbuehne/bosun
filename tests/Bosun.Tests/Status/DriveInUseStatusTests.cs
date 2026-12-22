@@ -26,7 +26,7 @@ public sealed class DriveInUseStatusTests
     public void The_sentence_stands_alone_without_the_mount_failed_wrapper()
     {
         var row = StatusDerivation.DeriveRow(
-            Snapshot(true, DriveLetterInUseFailure.Describe("P:")), HostFixtures.Persistent("prod", drive: "P:"), 0);
+            Snapshot(true, DriveLetterInUseFailure.Describe("P:")), HostFixtures.Persistent("prod", drive: "P:"));
 
         Assert.Equal(StatusCategory.MountFailing, row.Category);
         Assert.Equal(
@@ -40,9 +40,9 @@ public sealed class DriveInUseStatusTests
     public void A_persistent_host_turns_the_icon_to_Error_and_an_on_demand_host_does_not()
     {
         var persistent = StatusDerivation.DeriveRow(
-            Snapshot(true, DriveLetterInUseFailure.Describe("P:")), HostFixtures.Persistent("prod", drive: "P:"), 0);
+            Snapshot(true, DriveLetterInUseFailure.Describe("P:")), HostFixtures.Persistent("prod", drive: "P:"));
         var onDemand = StatusDerivation.DeriveRow(
-            Snapshot(true, DriveLetterInUseFailure.Describe("P:")), HostFixtures.OnDemand("prod", drive: "P:"), 0);
+            Snapshot(true, DriveLetterInUseFailure.Describe("P:")), HostFixtures.OnDemand("prod", drive: "P:"));
 
         Assert.Equal(AggregateHealth.Error, StatusDerivation.DeriveAggregateHealth([persistent]));
         Assert.Equal(AggregateHealth.Healthy, StatusDerivation.DeriveAggregateHealth([onDemand]));
@@ -52,7 +52,7 @@ public sealed class DriveInUseStatusTests
     public void Any_other_mount_failure_keeps_the_wrapped_wording()
     {
         var row = StatusDerivation.DeriveRow(
-            Snapshot(false, "mount/mount failed: something else"), HostFixtures.Persistent("prod", drive: "P:"), 0);
+            Snapshot(false, "mount/mount failed: something else"), HostFixtures.Persistent("prod", drive: "P:"));
 
         Assert.Equal("P: is not mounted -- mount failed 3 times; last error: mount/mount failed: something else", row.StatusText);
     }

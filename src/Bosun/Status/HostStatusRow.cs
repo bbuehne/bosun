@@ -42,6 +42,12 @@ public enum StatusCategory
     /// not in the app-wide banner.</summary>
     ProvisioningFailed,
 
+    /// <summary>Mounted, but the host has recently failed the supervisor's checks (bs-8y7x): the shallow
+    /// reachability probe, or the deep probe through the mount's own connection, has failed one or more times in
+    /// a row and not yet enough to unmount. The icon is amber for exactly this, so the row has to say why
+    /// (ADR-012 Decision 3). Clears on the next passing check.</summary>
+    ProbesFailing,
+
     /// <summary>Mounted, but rclone reports files that failed to upload (bs-obf; see
     /// <see cref="HostStatusRow.UploadFailureCount"/>). Host-specific, so it is shown on the row and
     /// not in the app-wide banner. Does not change <see cref="AggregateHealth"/>.</summary>
@@ -83,8 +89,7 @@ public enum AggregateHealth
 /// <summary>
 /// One host's derived, UI-ready status row (bs-ww9.6). Pure data -- no WPF types, no formatting
 /// tied to any particular control. Produced by <see cref="StatusDerivation.DeriveRow"/> from a
-/// <see cref="HostMountSnapshot"/>, that host's <see cref="HostConfig"/>, and its live session
-/// count (<see cref="SessionMonitor.ISessionMonitor"/>).
+/// <see cref="HostMountSnapshot"/> and that host's <see cref="HostConfig"/>.
 /// </summary>
 public sealed record HostStatusRow
 {
@@ -98,17 +103,12 @@ public sealed record HostStatusRow
 
     public required MountMode Mode { get; init; }
 
-    /// <summary>The configured drive letter (e.g. <c>"P:"</c>), or <see langword="null"/> for a
-    /// <see cref="MountMode.None"/> host, which has none.</summary>
+    /// <summary>The drive letter the supervisor is actually using (e.g. <c>"P:"</c>) -- the live one while a
+    /// letter change drains, not the new one in the config (bs-8y7x) -- or <see langword="null"/> for a
+    /// <see cref="MountMode.None"/> host that never had one.</summary>
     public string? Drive { get; init; }
 
     public required bool UserParked { get; init; }
-
-    /// <summary>Live <c>ssh.exe</c> session count for this host, from
-    /// <see cref="SessionMonitor.ISessionMonitor.GetActiveSessions"/> at the moment this row was
-    /// derived. Independent of mount state -- a host can have live terminal sessions with no mount
-    /// at all, or vice versa (docs/ARCHITECTURE.md §1: three independent axes, ADR-008).</summary>
-    public required int SessionCount { get; init; }
 
     public DateTimeOffset? LastTransitionUtc { get; init; }
 

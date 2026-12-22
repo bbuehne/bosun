@@ -1,5 +1,4 @@
 using Bosun.Configuration;
-using Bosun.SessionMonitor;
 using Bosun.Status;
 using Bosun.Supervisor;
 using Bosun.Tests.Configuration.Fakes;
@@ -12,27 +11,24 @@ namespace Bosun.Tests.Status;
 
 /// <summary>
 /// Deterministic coverage of the polling half of <see cref="StatusReadModel"/> (bs-ww9.6): the
-/// timer cadence, start/stop lifecycle, the <see cref="IStatusReadModel.Changed"/> event, and the
-/// session-count correlation. All driven by <see cref="FakeTimeProvider"/> -- no real clock, no
-/// real thread hand-off, no real <c>IMountSupervisor</c>/<c>ISessionMonitor</c> (CLAUDE.md
-/// worktree-safety rules).
+/// timer cadence, start/stop lifecycle, the <see cref="IStatusReadModel.Changed"/> event, and a poll that
+/// fails or overlaps (bs-jifz). All driven by <see cref="FakeTimeProvider"/> -- no real clock, no
+/// real thread hand-off, no real <c>IMountSupervisor</c> (CLAUDE.md worktree-safety rules).
 /// </summary>
 public sealed class StatusReadModelTests
 {
     private sealed record Harness(
         StatusReadModel Model,
         FakeMountSupervisorSnapshotSource Supervisor,
-        FakeSessionMonitor Sessions,
         FakeTimeProvider Time);
 
     private static Harness Build(BosunConfig config)
     {
         var time = new FakeTimeProvider();
         var supervisor = new FakeMountSupervisorSnapshotSource();
-        var sessions = new FakeSessionMonitor();
         var configStore = new FakeHostConfigStore(config);
-        var model = new StatusReadModel(supervisor, configStore, sessions, time, NullLogger<StatusReadModel>.Instance);
-        return new Harness(model, supervisor, sessions, time);
+        var model = new StatusReadModel(supervisor, configStore, time, NullLogger<StatusReadModel>.Instance);
+        return new Harness(model, supervisor, time);
     }
 
     private static HostMountSnapshot Mounted(string hostKey) => new()
@@ -130,23 +126,92 @@ public sealed class StatusReadModelTests
         Assert.Equal(2, h.Supervisor.GetSnapshotCallCount);
     }
 
+    // -- bs-jifz: a poll runs on a timer thread, where an exception ends the process --
+
     [Fact]
-    public void Session_counts_are_correlated_by_host_key_and_summed_across_multiple_sessions()
+    public void A_poll_that_throws_keeps_the_previous_snapshot_and_the_next_poll_recovers()
     {
         var host = HostFixtures.Persistent("prod", drive: "P:");
         var h = Build(HostFixtures.Build(HostFixtures.Global(), host));
         h.Supervisor.SnapshotToReturn = [Mounted("prod")];
-        h.Sessions.SetSessions(
-        [
-            new SshSession { HostKey = "prod", ProcessId = 1, SocketState = SessionSocketState.Established, StartTime = DateTimeOffset.UnixEpoch },
-            new SshSession { HostKey = "prod", ProcessId = 2, SocketState = SessionSocketState.Established, StartTime = DateTimeOffset.UnixEpoch },
-            new SshSession { HostKey = "someone-else", ProcessId = 3, SocketState = SessionSocketState.Established, StartTime = DateTimeOffset.UnixEpoch },
-        ]);
         h.Model.Start();
+        h.Time.Advance(StatusReadModel.PollInterval);
+        var before = h.Model.Current;
+        Assert.Single(before.Rows);
+
+        var changed = 0;
+        h.Model.Changed += (_, _) => changed++;
+        h.Supervisor.OnGetSnapshot = () => throw new InvalidOperationException("Collection was modified");
+
+        var exception = Record.Exception(() => h.Time.Advance(StatusReadModel.PollInterval));
+
+        Assert.Null(exception);
+        Assert.Same(before, h.Model.Current);
+        Assert.Equal(0, changed);
+
+        h.Supervisor.OnGetSnapshot = null;
+        h.Supervisor.SnapshotToReturn = [];
+        h.Time.Advance(StatusReadModel.PollInterval);
+
+        Assert.Empty(h.Model.Current.Rows);
+        Assert.Equal(1, changed);
+    }
+
+    [Fact]
+    public void A_subscriber_that_throws_does_not_escape_the_poll()
+    {
+        var host = HostFixtures.Persistent("prod", drive: "P:");
+        var h = Build(HostFixtures.Build(HostFixtures.Global(), host));
+        h.Model.Changed += (_, _) => throw new InvalidOperationException("subscriber fault");
+        h.Model.Start();
+
+        var exception = Record.Exception(() => h.Time.Advance(StatusReadModel.PollInterval));
+
+        Assert.Null(exception);
+    }
+
+    [Fact]
+    public void The_constructor_does_not_throw_when_the_first_read_fails_and_current_is_empty_until_a_poll_succeeds()
+    {
+        var host = HostFixtures.Persistent("prod", drive: "P:");
+        var supervisor = new FakeMountSupervisorSnapshotSource
+        {
+            OnGetSnapshot = () => throw new InvalidOperationException("not ready"),
+        };
+        var time = new FakeTimeProvider();
+
+        var model = new StatusReadModel(
+            supervisor,
+            new FakeHostConfigStore(HostFixtures.Build(HostFixtures.Global(), host)),
+            time,
+            NullLogger<StatusReadModel>.Instance);
+
+        Assert.Same(StatusSnapshot.Empty, model.Current);
+    }
+
+    [Fact]
+    public void A_tick_that_arrives_while_a_poll_is_still_running_is_skipped_not_stacked()
+    {
+        var host = HostFixtures.Persistent("prod", drive: "P:");
+        var h = Build(HostFixtures.Build(HostFixtures.Global(), host));
+        h.Model.Start();
+        var reentered = false;
+        h.Supervisor.OnGetSnapshot = () =>
+        {
+            if (reentered)
+            {
+                return;
+            }
+
+            reentered = true;
+            h.Time.Advance(StatusReadModel.PollInterval); // the next tick, while this read has not returned
+        };
+        var callsBefore = h.Supervisor.GetSnapshotCallCount;
 
         h.Time.Advance(StatusReadModel.PollInterval);
 
-        Assert.Equal(2, h.Model.Current.Rows.Single(r => r.HostKey == "prod").SessionCount);
+        // One read for the outer tick. The nested tick found the guard held and did not read.
+        Assert.Equal(callsBefore + 1, h.Supervisor.GetSnapshotCallCount);
     }
 
     [Fact]
@@ -154,13 +219,57 @@ public sealed class StatusReadModelTests
     {
         var host = HostFixtures.Persistent("prod", drive: "P:");
         var h = Build(HostFixtures.Build(HostFixtures.Global(), host));
-        h.Supervisor.SnapshotToReturn = [Mounted("prod"), Mounted("ghost-host-not-in-config")];
+        // Ready: no drive is up for it. (One that is mounted or draining keeps a row; see below.)
+        h.Supervisor.SnapshotToReturn = [Mounted("prod"), ReadyOnly("ghost-host-not-in-config")];
         h.Model.Start();
 
         h.Time.Advance(StatusReadModel.PollInterval);
 
         var row = Assert.Single(h.Model.Current.Rows);
         Assert.Equal("prod", row.HostKey);
+    }
+
+    [Theory]
+    [InlineData(MountState.Draining)]
+    [InlineData(MountState.Mounted)]
+    [InlineData(MountState.Mounting)]
+    public void A_host_removed_from_the_config_keeps_a_row_while_its_drive_is_up_or_going_down(MountState state)
+    {
+        var host = HostFixtures.Persistent("prod", drive: "P:");
+        var h = Build(HostFixtures.Build(HostFixtures.Global(), host));
+        h.Supervisor.SnapshotToReturn =
+        [
+            Mounted("prod"),
+            new HostMountSnapshot { HostKey = "gone", State = state, AdministrativelyEnabled = true, Drive = "Q:" },
+        ];
+        h.Model.Start();
+
+        h.Time.Advance(StatusReadModel.PollInterval);
+
+        var gone = h.Model.Current.Rows.Single(r => r.HostKey == "gone");
+        Assert.Equal("Q:", gone.Drive);
+        Assert.Contains("removed from the config", gone.StatusText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_removed_host_is_dropped_from_the_rows_once_its_drive_is_gone()
+    {
+        var host = HostFixtures.Persistent("prod", drive: "P:");
+        var h = Build(HostFixtures.Build(HostFixtures.Global(), host));
+        h.Supervisor.SnapshotToReturn =
+        [
+            Mounted("prod"),
+            new HostMountSnapshot { HostKey = "gone", State = MountState.Draining, AdministrativelyEnabled = true, Drive = "Q:" },
+        ];
+        h.Model.Start();
+        h.Time.Advance(StatusReadModel.PollInterval);
+        Assert.Equal(2, h.Model.Current.Rows.Count);
+
+        // The supervisor evicts the host when the drain is confirmed, so it leaves the snapshot.
+        h.Supervisor.SnapshotToReturn = [Mounted("prod")];
+        h.Time.Advance(StatusReadModel.PollInterval);
+
+        Assert.Equal("prod", Assert.Single(h.Model.Current.Rows).HostKey);
     }
 
     [Fact]
@@ -201,7 +310,6 @@ public sealed class StatusReadModelTests
         var model = new StatusReadModel(
             supervisor,
             new FakeHostConfigStore(HostFixtures.Build(HostFixtures.Global(), hostA, hostB)),
-            new FakeSessionMonitor(),
             time,
             NullLogger<StatusReadModel>.Instance,
             () => failures);

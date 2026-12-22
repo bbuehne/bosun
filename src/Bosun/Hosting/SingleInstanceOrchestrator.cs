@@ -43,10 +43,17 @@ public sealed class SingleInstanceOrchestrator : IDisposable
     private readonly ISingleInstanceGuard _guard;
     private readonly IInstanceActivationChannel _activationChannel;
 
+    // bs-v7f3: guards _subscribers and _activationPending. The channel raises on its own listener thread while
+    // a subscriber attaches from the UI thread.
+    private readonly object _activationGate = new();
+    private EventHandler? _subscribers;
+    private bool _activationPending;
+
     public SingleInstanceOrchestrator(ISingleInstanceGuard guard, IInstanceActivationChannel activationChannel)
     {
         _guard = guard;
         _activationChannel = activationChannel;
+        _activationChannel.ActivationRequested += OnChannelActivationRequested;
     }
 
     /// <summary>
@@ -54,10 +61,55 @@ public sealed class SingleInstanceOrchestrator : IDisposable
     /// <c>App</c> subscribes and brings the main window forward (bs-ww9.3) -- this class has no
     /// notion of windows and never will; see the class remarks.
     /// </summary>
+    /// <remarks>
+    /// <b>A request that arrives before anyone subscribes is kept, not dropped (bs-v7f3).</b> The window
+    /// only exists once startup has finished, and a second launch during that time is exactly when someone
+    /// is waiting for the window. The first subscriber to attach is told straight away, on the thread it
+    /// attached from. Several requests before then count as one: the window comes forward once.
+    /// </remarks>
     public event EventHandler? ActivationRequested
     {
-        add => _activationChannel.ActivationRequested += value;
-        remove => _activationChannel.ActivationRequested -= value;
+        add
+        {
+            bool replay;
+            lock (_activationGate)
+            {
+                _subscribers += value;
+                replay = _activationPending && value is not null;
+                if (replay)
+                {
+                    _activationPending = false;
+                }
+            }
+
+            if (replay)
+            {
+                value!(this, EventArgs.Empty);
+            }
+        }
+        remove
+        {
+            lock (_activationGate)
+            {
+                _subscribers -= value;
+            }
+        }
+    }
+
+    private void OnChannelActivationRequested(object? sender, EventArgs e)
+    {
+        EventHandler? subscribers;
+        lock (_activationGate)
+        {
+            subscribers = _subscribers;
+            if (subscribers is null)
+            {
+                _activationPending = true;
+                return;
+            }
+        }
+
+        subscribers(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -85,6 +137,7 @@ public sealed class SingleInstanceOrchestrator : IDisposable
 
     public void Dispose()
     {
+        _activationChannel.ActivationRequested -= OnChannelActivationRequested;
         _activationChannel.Dispose();
         _guard.Dispose();
     }

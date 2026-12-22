@@ -16,9 +16,14 @@ internal sealed class FakeMountSupervisorSnapshotSource : IMountSupervisor
 
     public int GetSnapshotCallCount { get; private set; }
 
+    /// <summary>Runs inside <see cref="GetSnapshot"/> after it has been counted -- throws to make a poll fail, or
+    /// reenters the poll timer to model a read that is still running when the next tick arrives.</summary>
+    public Action? OnGetSnapshot { get; set; }
+
     public IReadOnlyList<HostMountSnapshot> GetSnapshot()
     {
         GetSnapshotCallCount++;
+        OnGetSnapshot?.Invoke();
         return SnapshotToReturn;
     }
 

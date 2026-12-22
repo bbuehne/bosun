@@ -27,7 +27,7 @@ public sealed class HostKeyStatusTests
     [InlineData(HostKeyFailureKind.KnownHostsMissing)]
     public void Each_kind_shows_its_own_sentence_as_a_mount_failure_not_as_unreachable(HostKeyFailureKind kind)
     {
-        var row = StatusDerivation.DeriveRow(Snapshot(kind), HostFixtures.Persistent("prod", drive: "P:"), 0);
+        var row = StatusDerivation.DeriveRow(Snapshot(kind), HostFixtures.Persistent("prod", drive: "P:"));
 
         Assert.Equal(StatusCategory.MountFailing, row.Category);
         Assert.Equal($"P: is not mounted -- {HostKeyFailure.Describe(kind)}", row.StatusText);
@@ -39,7 +39,7 @@ public sealed class HostKeyStatusTests
     public void A_persistent_host_refused_for_its_key_turns_the_icon_to_Error_because_it_will_not_resolve_itself()
     {
         var row = StatusDerivation.DeriveRow(
-            Snapshot(HostKeyFailureKind.UnknownKey), HostFixtures.Persistent("prod", drive: "P:"), 0);
+            Snapshot(HostKeyFailureKind.UnknownKey), HostFixtures.Persistent("prod", drive: "P:"));
 
         Assert.Equal(AggregateHealth.Error, StatusDerivation.DeriveAggregateHealth([row]));
     }
@@ -48,7 +48,7 @@ public sealed class HostKeyStatusTests
     public void An_on_demand_host_refused_for_its_key_does_not_escalate_the_icon()
     {
         var row = StatusDerivation.DeriveRow(
-            Snapshot(HostKeyFailureKind.UnknownKey), HostFixtures.OnDemand("prod", drive: "P:"), 0);
+            Snapshot(HostKeyFailureKind.UnknownKey), HostFixtures.OnDemand("prod", drive: "P:"));
 
         Assert.Equal(StatusCategory.MountFailing, row.Category);
         Assert.Equal(AggregateHealth.Healthy, StatusDerivation.DeriveAggregateHealth([row]));
@@ -66,7 +66,7 @@ public sealed class HostKeyStatusTests
             LastMountFailureReason = "mount/mount failed: drive letter already in use",
         };
 
-        var row = StatusDerivation.DeriveRow(snapshot, HostFixtures.Persistent("prod", drive: "P:"), 0);
+        var row = StatusDerivation.DeriveRow(snapshot, HostFixtures.Persistent("prod", drive: "P:"));
 
         Assert.Equal("P: is not mounted -- mount failed 2 times; last error: mount/mount failed: drive letter already in use", row.StatusText);
     }

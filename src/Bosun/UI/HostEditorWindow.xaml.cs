@@ -21,6 +21,15 @@ public partial class HostEditorWindow : Window
     private readonly IIdentityFilePicker _filePicker;
     private readonly Dictionary<HostFormFieldId, (Control Control, TextBlock? ErrorBlock)> _fieldControls;
 
+    // bs-gc9t: what the form held when it opened, as the controls normalise it, to tell whether closing it
+    // would discard something. _saving blocks closing while a save is in flight: the save's continuation sets
+    // DialogResult, which throws on a window that has already closed. _closeWithoutAsking is set once the
+    // save succeeded, so the window that just saved does not ask whether to discard.
+    private HostFormModel _initialValues = new();
+    private bool _saving;
+    private bool _closeWithoutAsking;
+    private bool _closed;
+
     /// <param name="importNotice">When non-null/blank, shown as a banner beneath the identity-file
     /// field (bs-ww9.9, ADR-019) -- used by the "Import from Bitvise..." flow to say plainly that
     /// the key could not be imported, rather than leaving the field mysteriously blank.
@@ -84,6 +93,7 @@ public partial class HostEditorWindow : Window
         TabColorPaletteItems.ItemsSource = TabColorPalette.Choices;
 
         LoadFromModel(model);
+        _initialValues = ReadModel();
 
         if (!string.IsNullOrWhiteSpace(importNotice))
         {
@@ -200,11 +210,20 @@ public partial class HostEditorWindow : Window
     private async void OnSaveClick(object sender, RoutedEventArgs e)
     {
         SaveButton.IsEnabled = false;
+        _saving = true;
         try
         {
             var result = await _controller.SaveAsync(ReadModel());
+            if (_closed)
+            {
+                // Closed by something other than the user (the application shutting down) while the save ran;
+                // there is nothing left to show the result on.
+                return;
+            }
+
             if (result.Succeeded)
             {
+                _closeWithoutAsking = true;
                 MessageBox.Show(
                     this,
                     "Host saved. Bosun applies the change now; there is no need to restart it. If this host's drive is mounted and you changed its drive letter, folder, address, port, user, key or cache mode, the drive is unmounted and, for a host set to mount automatically, mounted again.",
@@ -220,8 +239,54 @@ public partial class HostEditorWindow : Window
         }
         finally
         {
-            SaveButton.IsEnabled = true;
+            _saving = false;
+            if (!_closed)
+            {
+                SaveButton.IsEnabled = true;
+            }
         }
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+
+        var action = HostEditorDiscardPrompt.DecideOnClose(
+            ApplicationExit.Current.IsExiting,
+            _saving,
+            _closeWithoutAsking,
+            // Not read while exiting or saving: the controls are not needed then, and a closing window's are best left alone.
+            ApplicationExit.Current.IsExiting || _saving || HostEditorDiscardPrompt.NothingToDiscard(_initialValues, ReadModel()));
+
+        if (action == HostEditorDiscardPrompt.CloseAction.Allow)
+        {
+            return;
+        }
+
+        if (action == HostEditorDiscardPrompt.CloseAction.Block)
+        {
+            // The save is still writing hosts.toml and will report into this window when it finishes.
+            e.Cancel = true;
+            return;
+        }
+
+        var answer = MessageBox.Show(
+            this,
+            HostEditorDiscardPrompt.Message,
+            HostEditorDiscardPrompt.Title,
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+        if (answer != MessageBoxResult.Yes)
+        {
+            e.Cancel = true;
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _closed = true;
+        base.OnClosed(e);
     }
 
     private void ShowErrors(IReadOnlyList<HostFormValidationError> fieldErrors, string? generalError)
@@ -255,12 +320,6 @@ public partial class HostEditorWindow : Window
 
         ErrorSummaryTextBlock.Text = generalError ?? "Save failed.";
         ErrorSummaryTextBlock.Visibility = Visibility.Visible;
-    }
-
-    private void OnCancelClick(object sender, RoutedEventArgs e)
-    {
-        DialogResult = false;
-        Close();
     }
 
     /// <summary>Keeps the swatch in step with whatever is typed, so an invalid hex is visible as a

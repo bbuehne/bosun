@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -45,6 +46,11 @@ public partial class MainWindow : Window, IAppWindow
     private readonly DispatcherTimer _refreshTimer;
     private IStatusReadModel? _statusReadModel;
 
+    // bs-gc9t: one collection for the life of the window, updated in place (HostRowCollection), so the
+    // grid's view -- and with it the user's column sort, the selected row and the focus -- survives a refresh.
+    private readonly ObservableCollection<HostRowPresentation> _rows = [];
+    private string? _hostsFilePath;
+
     // bs-yyg: the banner's view model (always present, so the XAML bindings resolve from the first
     // frame) and the health source it is fed from (null until Configure).
     private readonly HealthBannerViewModel _healthBanner = new();
@@ -83,7 +89,10 @@ public partial class MainWindow : Window, IAppWindow
         _refreshTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = RefreshInterval };
         _refreshTimer.Tick += (_, _) => RefreshRows();
 
+        HostsGrid.ItemsSource = _rows;
         HostsGrid.ContextMenuOpening += OnHostsGridContextMenuOpening;
+        HostsGrid.PreviewMouseRightButtonDown += OnHostsGridPreviewMouseRightButtonDown;
+        HostsGrid.PreviewKeyDown += OnHostsGridPreviewKeyDown;
     }
 
     /// <summary>Wires the real dependencies in and starts the refresh timer. Call once, after
@@ -125,6 +134,7 @@ public partial class MainWindow : Window, IAppWindow
     public void ConfigureEmptyState(string hostsFilePath, IHostConfigStore? configStore)
     {
         _emptyState.UseHostsFile(hostsFilePath);
+        _hostsFilePath = hostsFilePath;
         _emptyStateConfigStore = configStore;
         RefreshEmptyState();
     }
@@ -135,10 +145,20 @@ public partial class MainWindow : Window, IAppWindow
     private void OnCopyDiagnosticsClick(object sender, RoutedEventArgs e) =>
         _actionDispatcher?.CopyDiagnostics();
 
+    // bs-gc9t: the host editor is wired only when hosts.toml loaded; a button that does nothing reads as broken.
+    private void ShowHostEditorUnavailable() =>
+        MessageBox.Show(
+            this,
+            HostEditorUnavailableNotice.Message(_hostsFilePath),
+            HostEditorUnavailableNotice.Title,
+            MessageBoxButton.OK,
+            MessageBoxImage.Information);
+
     private void OnAddHostClick(object sender, RoutedEventArgs e)
     {
         if (_hostEditorController is null || _identityFilePicker is null)
         {
+            ShowHostEditorUnavailable();
             return;
         }
 
@@ -163,11 +183,12 @@ public partial class MainWindow : Window, IAppWindow
     /// -- only on success -- opens the ordinary new-host flow with the form pre-filled. Never
     /// writes a host directly; the user still confirms via <see cref="HostEditorWindow"/>'s normal
     /// Save.</summary>
-    private void OnImportBitviseClick(object sender, RoutedEventArgs e)
+    private async void OnImportBitviseClick(object sender, RoutedEventArgs e)
     {
         if (_hostEditorController is null || _identityFilePicker is null
             || _bitviseProfilePicker is null || _bitviseProfileParser is null || _hostConfigStore is null)
         {
+            ShowHostEditorUnavailable();
             return;
         }
 
@@ -177,24 +198,27 @@ public partial class MainWindow : Window, IAppWindow
             return;
         }
 
-        byte[] bytes;
-        try
+        // bs-gc9t: off the UI thread (a slow share must not freeze the window) and size-limited.
+        var read = await BitviseProfileFile.ReadAsync(path);
+        if (ApplicationExit.Current.IsExiting)
         {
-            bytes = File.ReadAllBytes(path);
+            // Shutdown began while the file was read; a window cannot be opened once it has.
+            return;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+
+        if (!read.Succeeded)
         {
-            Logger?.LogWarning(ex, "Could not read Bitvise profile {Path}", path);
+            Logger?.LogWarning("Could not read Bitvise profile {Path}: {Error}", path, read.Error);
             MessageBox.Show(
                 this,
-                $"Could not read '{path}':{Environment.NewLine}{ex.Message}",
+                read.Error ?? $"Could not read '{path}'.",
                 "Import failed",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
             return;
         }
 
-        var imported = _bitviseProfileParser.Parse(bytes);
+        var imported = _bitviseProfileParser.Parse(read.Bytes!);
         if (!imported.Succeeded)
         {
             Logger?.LogInformation("Bitvise import of {Path} did not find a usable hostname: {Error}", path, imported.Error);
@@ -303,7 +327,15 @@ public partial class MainWindow : Window, IAppWindow
         {
             var rows = _statusReadModel.Current.Rows;
             var health = _statusReadModel.Current.Health;
-            HostsGrid.ItemsSource = rows.Select(HostRowPresentation.Create).ToList();
+
+            // In place, keeping the selection by host key: a row whose content changed is replaced, which
+            // drops it from the grid's selection, so the selected host is picked again afterwards.
+            var selectedKey = (HostsGrid.SelectedItem as HostRowPresentation)?.Row.HostKey;
+            HostRowCollection.Update(_rows, rows.Select(HostRowPresentation.Create).ToList());
+            if (selectedKey is not null && (HostsGrid.SelectedItem as HostRowPresentation)?.Row.HostKey != selectedKey)
+            {
+                HostsGrid.SelectedItem = _rows.FirstOrDefault(r => r.Row.HostKey == selectedKey);
+            }
 
             // The header and the banner come from one Update so they cannot disagree.
             _healthBanner.Update(_appHealth?.Current ?? AppHealth.Healthy, health);
@@ -319,19 +351,51 @@ public partial class MainWindow : Window, IAppWindow
         }
     }
 
+    // bs-gc9t: the grid's context menu used to be built and assigned inside ContextMenuOpening. WPF's own
+    // handler for that event runs before the grid's, finds no menu on the first right-click (so nothing opens),
+    // and on every later one opens the menu left over from the previous click -- built for the previous row.
+    // The menu is therefore built for the row under the pointer before the event is raised: on the right
+    // button going down (which also selects that row), and on the keyboard's menu key for the selected row.
+    private void OnHostsGridPreviewMouseRightButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        var rowContainer = FindAncestor<DataGridRow>(e.OriginalSource as DependencyObject);
+        if (rowContainer?.Item is HostRowPresentation presentation)
+        {
+            rowContainer.IsSelected = true;
+            HostsGrid.ContextMenu = BuildHostMenu(presentation.Row);
+        }
+        else
+        {
+            HostsGrid.ContextMenu = null;
+        }
+    }
+
+    private void OnHostsGridPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        var isMenuKey = e.Key == System.Windows.Input.Key.Apps
+            || (e.Key == System.Windows.Input.Key.F10 && System.Windows.Input.Keyboard.Modifiers == System.Windows.Input.ModifierKeys.Shift);
+        if (isMenuKey)
+        {
+            HostsGrid.ContextMenu = HostsGrid.SelectedItem is HostRowPresentation presentation
+                ? BuildHostMenu(presentation.Row)
+                : null;
+        }
+    }
+
     private void OnHostsGridContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        // Nothing to show for a click on empty space, the header, or before the window is wired.
+        if (HostsGrid.ContextMenu is null)
+        {
+            e.Handled = true;
+        }
+    }
+
+    private ContextMenu? BuildHostMenu(HostStatusRow row)
     {
         if (_actionDispatcher is null)
         {
-            e.Handled = true;
-            return;
-        }
-
-        var row = (FindAncestor<DataGridRow>(e.OriginalSource as DependencyObject)?.Item as HostRowPresentation)?.Row;
-        if (row is null)
-        {
-            e.Handled = true;
-            return;
+            return null;
         }
 
         var menu = new ContextMenu();
@@ -359,7 +423,7 @@ public partial class MainWindow : Window, IAppWindow
             menu.Items.Add(deleteItem);
         }
 
-        HostsGrid.ContextMenu = menu;
+        return menu;
     }
 
     private static T? FindAncestor<T>(DependencyObject? current) where T : DependencyObject
@@ -384,9 +448,13 @@ public partial class MainWindow : Window, IAppWindow
     public WindowPlacement GetPlacement()
     {
         var isMaximized = WindowState == WindowState.Maximized;
-        var bounds = isMaximized
-            ? RestoreBounds
-            : new Rect(Left, Top, ActualWidth > 0 ? ActualWidth : Width, ActualHeight > 0 ? ActualHeight : Height);
+        var declared = new Rect(Left, Top, ActualWidth > 0 ? ActualWidth : Width, ActualHeight > 0 ? ActualHeight : Height);
+
+        // RestoreBounds is Rect.Empty (infinities) for a window that was never shown or is already closed
+        // (bs-8wu8); the declared geometry is the best remaining answer, and the store refuses what is unusable.
+        // Used for every state but Normal (bs-gc9t): a minimized window reports Left and Top of about -32000,
+        // which would be saved and then clamped to a corner of the screen at the next start.
+        var bounds = WindowState != WindowState.Normal && !RestoreBounds.IsEmpty ? RestoreBounds : declared;
 
         return new WindowPlacement
         {
@@ -408,6 +476,12 @@ public partial class MainWindow : Window, IAppWindow
         Height = placement.Height;
         WindowState = placement.IsMaximized ? WindowState.Maximized : WindowState.Normal;
     }
+
+    public bool IsMinimized => WindowState == WindowState.Minimized;
+
+    // A window minimized from maximized comes back maximized: Normal here only means "not minimized", and the
+    // window manager restores the state it had before.
+    public void Restore() => SystemCommands.RestoreWindow(this);
 
     // Explicit implementation: Window.Activate() returns bool (whether the OS honoured the
     // activation request); IAppWindow.Activate() is void -- see that interface's remarks for why
