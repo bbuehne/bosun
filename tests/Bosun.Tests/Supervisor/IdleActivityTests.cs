@@ -518,7 +518,7 @@ public sealed class IdleActivityTests
         Assert.Equal(3, snapshot.UploadFailureCount);
 
         var host = HostFixtures.OnDemand(HostKey, drive: Drive, idleUnmountSeconds: IdleSeconds);
-        var row = StatusDerivation.DeriveRow(snapshot, host, sessionCount: 0);
+        var row = StatusDerivation.DeriveRow(snapshot, host);
         Assert.Equal(StatusCategory.UploadsFailing, row.Category);
         Assert.Equal("Q: is mounted, but 3 files failed to upload", row.StatusText);
     }

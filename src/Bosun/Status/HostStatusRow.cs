@@ -83,8 +83,7 @@ public enum AggregateHealth
 /// <summary>
 /// One host's derived, UI-ready status row (bs-ww9.6). Pure data -- no WPF types, no formatting
 /// tied to any particular control. Produced by <see cref="StatusDerivation.DeriveRow"/> from a
-/// <see cref="HostMountSnapshot"/>, that host's <see cref="HostConfig"/>, and its live session
-/// count (<see cref="SessionMonitor.ISessionMonitor"/>).
+/// <see cref="HostMountSnapshot"/> and that host's <see cref="HostConfig"/>.
 /// </summary>
 public sealed record HostStatusRow
 {
@@ -103,12 +102,6 @@ public sealed record HostStatusRow
     public string? Drive { get; init; }
 
     public required bool UserParked { get; init; }
-
-    /// <summary>Live <c>ssh.exe</c> session count for this host, from
-    /// <see cref="SessionMonitor.ISessionMonitor.GetActiveSessions"/> at the moment this row was
-    /// derived. Independent of mount state -- a host can have live terminal sessions with no mount
-    /// at all, or vice versa (docs/ARCHITECTURE.md §1: three independent axes, ADR-008).</summary>
-    public required int SessionCount { get; init; }
 
     public DateTimeOffset? LastTransitionUtc { get; init; }
 

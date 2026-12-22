@@ -50,7 +50,7 @@ public sealed class DriveLetterInUseSpecTests
 
         Assert.Equal(Sentence, snapshot.LastMountFailureReason);
 
-        var row = StatusDerivation.DeriveRow(snapshot, HostFixtures.OnDemand("alpha", drive: "P:"), sessionCount: 0);
+        var row = StatusDerivation.DeriveRow(snapshot, HostFixtures.OnDemand("alpha", drive: "P:"));
         Assert.Contains(Sentence, row.StatusText);
     }
 

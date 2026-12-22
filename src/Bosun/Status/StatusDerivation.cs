@@ -5,8 +5,7 @@ using Bosun.Supervisor;
 namespace Bosun.Status;
 
 /// <summary>
-/// Pure derivation: <see cref="HostMountSnapshot"/> (+ that host's <see cref="HostConfig"/> and
-/// its live session count) in, <see cref="HostStatusRow"/> out; a list of rows in,
+/// Pure derivation: <see cref="HostMountSnapshot"/> (+ that host's <see cref="HostConfig"/>) in, <see cref="HostStatusRow"/> out; a list of rows in,
 /// <see cref="AggregateHealth"/> out. No I/O, no clock, no WPF -- everything here is a plain
 /// function of its arguments, which is what makes it exhaustively table-testable (bs-ww9.6).
 /// </summary>
@@ -32,7 +31,7 @@ public static class StatusDerivation
     /// when it did not fail or was never attempted. Host-specific by nature, so it appears only on this
     /// host's row and never in the app-wide banner.</param>
     public static HostStatusRow DeriveRow(
-        HostMountSnapshot snapshot, HostConfig hostConfig, int sessionCount, string? provisioningFailure = null)
+        HostMountSnapshot snapshot, HostConfig hostConfig, string? provisioningFailure = null)
     {
         var drive = hostConfig.Mount.Drive;
         var mode = hostConfig.Mount.Mode;
@@ -47,7 +46,6 @@ public static class StatusDerivation
             Mode = mode,
             Drive = drive,
             UserParked = snapshot.UserParked,
-            SessionCount = sessionCount,
             LastTransitionUtc = snapshot.LastTransitionUtc,
             LastTransitionTrigger = snapshot.LastTransitionTrigger,
             Category = category,

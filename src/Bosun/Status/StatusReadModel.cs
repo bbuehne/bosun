@@ -1,6 +1,5 @@
 using Bosun.Configuration;
 using Bosun.Logging;
-using Bosun.SessionMonitor;
 using Bosun.Supervisor;
 using Microsoft.Extensions.Logging;
 
@@ -8,8 +7,8 @@ namespace Bosun.Status;
 
 /// <summary>
 /// Real <see cref="IStatusReadModel"/> (bs-ww9.6): polls <see cref="IMountSupervisor.GetSnapshot"/>,
-/// <see cref="IMountSupervisor.GetTransitionHistory"/>, <see cref="IHostConfigStore.Current"/>, and
-/// <see cref="ISessionMonitor.GetActiveSessions"/> on a timer, runs each host through
+/// <see cref="IMountSupervisor.GetTransitionHistory"/> and <see cref="IHostConfigStore.Current"/> on a
+/// timer, runs each host through
 /// <see cref="StatusDerivation.DeriveRow"/>, and publishes the result as <see cref="Current"/>.
 /// </summary>
 /// <remarks>
@@ -22,10 +21,22 @@ namespace Bosun.Status;
 /// the cross-thread-mutation hazard the channel exists to avoid) or debouncing/coalescing bursts of
 /// transitions into UI-friendly updates -- which is just polling with extra steps and its own new
 /// race conditions. Polling on a plain <see cref="TimeProvider"/> timer sidesteps all of that: each
-/// tick does one clean, already-thread-safe read of three independent snapshot surfaces
-/// (<see cref="IMountSupervisor.GetSnapshot"/>, <see cref="IMountSupervisor.GetTransitionHistory"/>,
-/// <see cref="ISessionMonitor.GetActiveSessions"/>, each already documented as safe to call from any
-/// thread) and composes them into one atomically-published <see cref="StatusSnapshot"/>.
+/// tick does one clean, already-thread-safe read of the supervisor's snapshot surfaces
+/// (<see cref="IMountSupervisor.GetSnapshot"/> and <see cref="IMountSupervisor.GetTransitionHistory"/>,
+/// each documented as safe to call from any thread) and composes them with the current config into one
+/// atomically-published <see cref="StatusSnapshot"/>.
+/// </para>
+/// <para>
+/// <b>No session count (bs-jifz).</b> Rows used to carry a count of live <c>ssh.exe</c> sessions, read through
+/// <c>ISessionMonitor</c> on every tick. That is a CIM query and a TCP-table read -- not in memory, and with no
+/// timeout -- and nothing displayed the number. Every tick now reads only memory, so a hung WMI can no longer
+/// freeze the tray and window on old state. <c>ISessionMonitor</c> itself stays, for whatever shows sessions later;
+/// it should be polled slowly, with a timeout, and never on the UI thread.
+/// </para>
+/// <para>
+/// <b>A poll never throws and never overlaps (bs-jifz).</b> The tick runs on a timer thread, where an
+/// exception ends the process with drives mounted. A failed poll is logged (once, then as a reminder) and the
+/// previous snapshot stays; a tick that finds the previous one still running is skipped.
 /// </para>
 /// <para>
 /// <b>Why <see cref="PollInterval"/> is what it is.</b> This is a UI refresh cadence, not a
@@ -52,7 +63,6 @@ public sealed class StatusReadModel : IStatusReadModel
 
     private readonly IMountSupervisor supervisor;
     private readonly IHostConfigStore configStore;
-    private readonly ISessionMonitor sessionMonitor;
     private readonly TimeProvider timeProvider;
     private readonly ILogger<StatusReadModel> logger;
 
@@ -68,10 +78,12 @@ public sealed class StatusReadModel : IStatusReadModel
     private ITimer? timer;
     private volatile StatusSnapshot current;
 
+    // 1 while a poll is running; a tick that finds it set is skipped (bs-jifz).
+    private int polling;
+
     public StatusReadModel(
         IMountSupervisor supervisor,
         IHostConfigStore configStore,
-        ISessionMonitor sessionMonitor,
         TimeProvider timeProvider,
         ILogger<StatusReadModel> logger,
         Func<IReadOnlyDictionary<string, string>>? provisioningFailures = null)
@@ -79,14 +91,14 @@ public sealed class StatusReadModel : IStatusReadModel
         this.provisioningFailures = provisioningFailures;
         this.supervisor = supervisor;
         this.configStore = configStore;
-        this.sessionMonitor = sessionMonitor;
         this.timeProvider = timeProvider;
         this.logger = logger;
         repeatingFaults = new RepeatingFaultLogger(timeProvider);
 
         // Seeded synchronously so Current is a real snapshot even if a caller reads it before ever
-        // calling Start() -- see IStatusReadModel.Current's remarks.
-        current = Recompute();
+        // calling Start() -- see IStatusReadModel.Current's remarks. In memory only, so cheap on the UI thread;
+        // and if even that fails, the empty snapshot stands until the first poll, rather than the UI not being built.
+        current = TryRecompute() ?? StatusSnapshot.Empty;
     }
 
     public StatusSnapshot Current => current;
@@ -105,15 +117,62 @@ public sealed class StatusReadModel : IStatusReadModel
 
     private void Poll()
     {
-        current = Recompute();
-        Changed?.Invoke(this, EventArgs.Empty);
+        // A tick that finds the previous one still running is skipped, never stacked behind it.
+        if (Interlocked.CompareExchange(ref polling, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            if (TryRecompute() is not { } next)
+            {
+                return;
+            }
+
+            current = next;
+        }
+        finally
+        {
+            Volatile.Write(ref polling, 0);
+        }
+
+        try
+        {
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex)
+        {
+            // A subscriber's fault must not end the process from a timer thread either.
+            logger.LogRepeatingFault(
+                repeatingFaults, "status-subscriber", ex.GetType().Name, LogLevel.Warning, ex,
+                "Status poll: a Changed subscriber threw", "Status poll", "a Changed subscriber threw");
+        }
+    }
+
+    /// <summary>One poll, or null when it failed (logged; the caller keeps the previous snapshot).</summary>
+    private StatusSnapshot? TryRecompute()
+    {
+        try
+        {
+            var snapshot = Recompute();
+            logger.LogFaultRecovered(repeatingFaults, "status-poll", "Status poll");
+            return snapshot;
+        }
+        catch (Exception ex)
+        {
+            logger.LogRepeatingFault(
+                repeatingFaults, "status-poll", ex.GetType().Name, LogLevel.Error, ex,
+                "Status poll failed; the window and tray keep the previous status until a poll succeeds",
+                "Status poll", ex.Message);
+            return null;
+        }
     }
 
     private StatusSnapshot Recompute()
     {
         var snapshots = supervisor.GetSnapshot();
         var hosts = configStore.Current.Hosts;
-        var sessionCounts = BuildSessionCounts(sessionMonitor.GetActiveSessions());
         var failures = provisioningFailures?.Invoke();
 
         var rows = new List<HostStatusRow>(snapshots.Count);
@@ -137,10 +196,9 @@ public sealed class StatusReadModel : IStatusReadModel
 
             logger.LogFaultRecovered(repeatingFaults, "status-drift:" + snapshot.HostKey, $"Status poll: {snapshot.HostKey}");
 
-            var sessionCount = sessionCounts.GetValueOrDefault(snapshot.HostKey);
             string? provisioningFailure = null;
             failures?.TryGetValue(snapshot.HostKey, out provisioningFailure);
-            rows.Add(StatusDerivation.DeriveRow(snapshot, hostConfig, sessionCount, provisioningFailure));
+            rows.Add(StatusDerivation.DeriveRow(snapshot, hostConfig, provisioningFailure));
         }
 
         return new StatusSnapshot
@@ -150,16 +208,5 @@ public sealed class StatusReadModel : IStatusReadModel
             RecentTransitions = supervisor.GetTransitionHistory(),
             CapturedAtUtc = timeProvider.GetUtcNow(),
         };
-    }
-
-    private static Dictionary<string, int> BuildSessionCounts(IReadOnlyList<SshSession> sessions)
-    {
-        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var session in sessions)
-        {
-            counts[session.HostKey] = counts.GetValueOrDefault(session.HostKey) + 1;
-        }
-
-        return counts;
     }
 }

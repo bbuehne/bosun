@@ -26,7 +26,6 @@ internal static class HostRowFactory
             Mode = mode,
             Drive = drive,
             UserParked = userParked,
-            SessionCount = 0,
             Category = category,
             StatusText = statusText,
             ConsecutiveMountFailures = mountFailures,

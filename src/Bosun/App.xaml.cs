@@ -8,7 +8,6 @@ using Bosun.Hosting;
 using Bosun.Import;
 using Bosun.Rclone.Process;
 using Bosun.Repair;
-using Bosun.SessionMonitor;
 using Bosun.Status;
 using Bosun.Supervisor;
 using Bosun.UI;
@@ -288,7 +287,6 @@ public partial class App : Application
         var readModel = new StatusReadModel(
             supervisor,
             configStore,
-            dependencies.SessionMonitor,
             dependencies.TimeProvider,
             services.GetRequiredService<ILogger<StatusReadModel>>(),
             dependencies.ProvisioningFailures);
