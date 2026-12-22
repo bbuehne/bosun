@@ -277,7 +277,8 @@ Reject the whole config, keep the previous one, and surface the error if any of:
     `cmd.exe` command line, where these are the characters that break out of the quotes or are
     expanded. Only a leading `~` is ever expanded (`ExpandHome`), so `%VAR%` was never supported.
     `$` is rejected because rclone expands `$name` and `${name}` in `key_file` (see the
-    `identity_file` row above) and ssh does not.
+    `identity_file` row above) and ssh does not. It is looked for after `~` is expanded, because that
+    is the path rclone gets: `~/x` is refused when the user profile folder itself contains `$`.
     This rule is separate from `identity-file-not-found`; a path can trip both.
 
   `BuildSshInvocation` also writes `--` immediately before `<user>@<hostname>` (after every

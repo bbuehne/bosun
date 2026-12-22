@@ -516,11 +516,11 @@ public static class ConfigValidator
     // own description of the type is "color (#rrggbb, #rgb)"). Anything else -- a colour name, "#rrggbbaa",
     // "rgb(...)" -- makes Terminal fail to read the profile from the fragment, so it is refused here,
     // where the user can still see which field is wrong. Terminal does not check that the digits are hex,
-    // but a value that is not hex is not a colour, so Bosun does. Blank is "no colour" (ConfigParser turns
-    // a blank into null before this runs).
+    // but a value that is not hex is not a colour, so Bosun does. Blank is "no colour", as it is for
+    // ConfigParser, the writer and the fragment generator.
     private static void ValidateTabColor(HostConfig host, List<ConfigValidationError> errors)
     {
-        if (host.Session.TabColor is { } tabColor && !TabColorPattern.IsMatch(tabColor))
+        if (host.Session.TabColor is { } tabColor && !string.IsNullOrWhiteSpace(tabColor) && !TabColorPattern.IsMatch(tabColor))
         {
             errors.Add(new ConfigValidationError(
                 "invalid-tab-color",
@@ -654,11 +654,13 @@ public static class ConfigValidator
         // '$' (bs-98hb): rclone expands environment variables in key_file with os.ExpandEnv (rclone
         // lib/env ShellExpand, which the sftp backend applies to key_file), so a path containing $name or
         // ${name} reaches ssh untouched but is rewritten, usually to something shorter, before rclone opens it:
-        // the terminal works and the mount does not. Bosun never expands '$' itself, so it is refused.
+        // the terminal works and the mount does not. rclone is given the path after ~ expansion, so a '$' in the
+        // user profile folder counts too. Bosun never expands '$' itself, so it is refused.
         // A trailing backslash would turn the closing quote into a literal \" when Windows splits
         // the arguments, so -i would swallow the rest of the line.
         if (host.IdentityFile is not null
-            && (host.IdentityFile.Any(c => c is '"' or '%' or '!' or '$' || char.IsControl(c)) || host.IdentityFile.EndsWith('\\')))
+            && (host.IdentityFile.Any(c => c is '"' or '%' or '!' or '$' || char.IsControl(c)) || host.IdentityFile.EndsWith('\\')
+                || ExpandHome(host.IdentityFile).Contains('$')))
         {
             errors.Add(new ConfigValidationError(
                 "invalid-identity-file-characters",

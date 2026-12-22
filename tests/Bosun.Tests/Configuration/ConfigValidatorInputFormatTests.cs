@@ -27,6 +27,13 @@ public sealed class ConfigValidatorInputFormatTests
         Assert.True(ValidateHost(h => h with { Session = h.Session with { TabColor = null } }).IsValid);
 
     [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("\t")]
+    public void TabColor_Blank_IsTheSameAsAbsent(string value) =>
+        Assert.True(ValidateHost(h => h with { Session = h.Session with { TabColor = value } }).IsValid);
+
+    [Theory]
     [InlineData("red")]
     [InlineData("2D5F3F")] // no '#'
     [InlineData("#2D5F3")] // five digits
