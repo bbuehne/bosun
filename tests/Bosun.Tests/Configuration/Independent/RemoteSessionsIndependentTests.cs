@@ -663,7 +663,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         File.WriteAllText(configPath, initial);
         var writer = new HostConfigWriter(configPath, harness.Store, AlwaysExists, new RecordingDelayTimeProvider());
 
-        var result = await writer.SaveHostAsync(harness.Store.Current.Hosts["jump"] with { DisplayName = "Jump edited" });
+        var result = await writer.SaveHostAsync(harness.Store.Current.Hosts["jump"] with { DisplayName = "Jump edited" }, HostSaveMode.Update);
 
         Assert.True(result.Succeeded, $"Error='{result.Error}'; [{string.Join("; ", result.ValidationErrors)}]");
         var written = File.ReadAllText(configPath);
@@ -690,7 +690,7 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         var writer = new HostConfigWriter(configPath, harness.Store, AlwaysExists, new RecordingDelayTimeProvider());
         Directory.Delete(dir);
 
-        var result = await writer.SaveHostAsync(harness.Store.Current.Hosts["jump"] with { DisplayName = "Jump edited" });
+        var result = await writer.SaveHostAsync(harness.Store.Current.Hosts["jump"] with { DisplayName = "Jump edited" }, HostSaveMode.Update);
 
         Assert.True(result.Succeeded, $"Error='{result.Error}'; [{string.Join("; ", result.ValidationErrors)}]");
         var reparsed = ConfigParser.Parse(File.ReadAllText(configPath), "written");

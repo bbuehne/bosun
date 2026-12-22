@@ -10,14 +10,16 @@ namespace Bosun.Tests.UI.HostEditor.Fakes;
 internal sealed class FakeHostConfigWriter : IHostConfigWriter
 {
     public List<HostConfig> SavedHosts { get; } = [];
+    public List<HostSaveMode> SaveModes { get; } = [];
     public List<string> DeletedHostKeys { get; } = [];
 
     public HostConfigWriteResult SaveResult { get; set; } = HostConfigWriteResult.Ok();
     public HostConfigWriteResult DeleteResult { get; set; } = HostConfigWriteResult.Ok();
 
-    public Task<HostConfigWriteResult> SaveHostAsync(HostConfig host, CancellationToken cancellationToken = default)
+    public Task<HostConfigWriteResult> SaveHostAsync(HostConfig host, HostSaveMode mode, CancellationToken cancellationToken = default)
     {
         SavedHosts.Add(host);
+        SaveModes.Add(mode);
         return Task.FromResult(SaveResult);
     }
 

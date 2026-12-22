@@ -37,6 +37,7 @@ public sealed class HostValidationFieldMapperTests
     [InlineData("invalid-port", HostFormFieldId.Port)]
     [InlineData("invalid-tmux-session", HostFormFieldId.TmuxSession)]
     [InlineData("invalid-identity-file-characters", HostFormFieldId.IdentityFile)]
+    [InlineData("duplicate-host-key", HostFormFieldId.Key)]
     public void Map_HostSpecificRule_MapsToExpectedField(string rule, HostFormFieldId expected)
     {
         var errors = new[] { new ConfigValidationError(rule, $"hosts.example: {rule} went wrong") };

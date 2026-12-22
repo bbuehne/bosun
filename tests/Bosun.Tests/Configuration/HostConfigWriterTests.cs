@@ -147,7 +147,7 @@ public sealed class HostConfigWriterTests : IDisposable
         // C: is reserved -- guaranteed rejected by ConfigValidator regardless of any other rule.
         var badHost = ValidNewHost(drive: "C:");
 
-        var result = await harness.Writer.SaveHostAsync(badHost);
+        var result = await harness.Writer.SaveHostAsync(badHost, HostSaveMode.Add);
 
         Assert.False(result.Succeeded);
         Assert.NotEmpty(result.ValidationErrors);
@@ -167,7 +167,7 @@ public sealed class HostConfigWriterTests : IDisposable
 
         var badHost = ValidNewHost(drive: "N:"); // already claimed by "nas"
 
-        var result = await harness.Writer.SaveHostAsync(badHost);
+        var result = await harness.Writer.SaveHostAsync(badHost, HostSaveMode.Add);
 
         Assert.False(result.Succeeded);
         Assert.Contains(result.ValidationErrors, e => e.Rule == "drive-collision");
@@ -178,7 +178,7 @@ public sealed class HostConfigWriterTests : IDisposable
     {
         using var harness = Harness.WithTwoHosts(_tempDirectory, identityFileExists: NeverExists);
 
-        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         Assert.False(result.Succeeded);
         Assert.Contains(result.ValidationErrors, e => e.Rule == "identity-file-not-found");
@@ -191,7 +191,7 @@ public sealed class HostConfigWriterTests : IDisposable
     {
         using var harness = Harness.WithTwoHosts(_tempDirectory);
 
-        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         AssertSucceeded(result);
         Assert.True(File.Exists(harness.ConfigPath));
@@ -209,7 +209,7 @@ public sealed class HostConfigWriterTests : IDisposable
     {
         using var harness = Harness.WithTwoHosts(_tempDirectory);
 
-        await harness.Writer.SaveHostAsync(ValidNewHost());
+        await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         var entries = Directory.GetFiles(_tempDirectory);
         Assert.Single(entries);
@@ -232,7 +232,7 @@ public sealed class HostConfigWriterTests : IDisposable
 
         using (new FileStream(harness.ConfigPath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+            var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
             Assert.False(result.Succeeded);
             Assert.NotNull(result.Error);
@@ -262,7 +262,7 @@ public sealed class HostConfigWriterTests : IDisposable
 
         try
         {
-            var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+            var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
             AssertSucceeded(result);
             // It really did have to back off once -- otherwise this proved nothing about the retry.
@@ -311,7 +311,7 @@ public sealed class HostConfigWriterTests : IDisposable
 
         try
         {
-            var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+            var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
             Assert.False(result.Succeeded);
             Assert.NotNull(result.Error);
@@ -335,7 +335,7 @@ public sealed class HostConfigWriterTests : IDisposable
         using var harness = Harness.WithTwoHosts(_tempDirectory);
 
         var edited = harness.Store.Current.Hosts["nas"] with { Hostname = "nas-v2.example.internal" };
-        var result = await harness.Writer.SaveHostAsync(edited);
+        var result = await harness.Writer.SaveHostAsync(edited, HostSaveMode.Update);
 
         AssertSucceeded(result);
         Assert.Equal(2, harness.Store.Current.Hosts.Count);
@@ -348,7 +348,7 @@ public sealed class HostConfigWriterTests : IDisposable
         using var harness = Harness.WithTwoHosts(_tempDirectory);
         var globalBefore = harness.Store.Current.Global;
 
-        await harness.Writer.SaveHostAsync(ValidNewHost());
+        await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         var globalAfter = harness.Store.Current.Global;
         Assert.Equal(globalBefore.RcloneRcPort, globalAfter.RcloneRcPort);
@@ -367,7 +367,7 @@ public sealed class HostConfigWriterTests : IDisposable
     {
         using var harness = Harness.WithTwoHosts(_tempDirectory);
 
-        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         AssertSucceeded(result);
         // No harness.Time.Advance(...) call anywhere -- if this passes, Current updated
@@ -382,7 +382,7 @@ public sealed class HostConfigWriterTests : IDisposable
         var changes = new List<BosunConfig>();
         harness.Store.ConfigChanged += (_, e) => changes.Add(e.Config);
 
-        await harness.Writer.SaveHostAsync(ValidNewHost());
+        await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         Assert.Single(changes);
         Assert.True(changes[0].Hosts.ContainsKey("new-host"));
@@ -403,7 +403,7 @@ public sealed class HostConfigWriterTests : IDisposable
         var changes = new List<BosunConfig>();
         harness.Store.ConfigChanged += (_, e) => changes.Add(e.Config);
 
-        await harness.Writer.SaveHostAsync(ValidNewHost());
+        await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
         Assert.Single(changes);
         var currentAfterWrite = harness.Store.Current;
 
@@ -430,7 +430,7 @@ public sealed class HostConfigWriterTests : IDisposable
         var changes = new List<BosunConfig>();
         harness.Store.ConfigChanged += (_, e) => changes.Add(e.Config);
 
-        await harness.Writer.SaveHostAsync(ValidNewHost());
+        await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
         Assert.Single(changes);
 
         // A real external edit -- different content from what the writer produced.
@@ -504,7 +504,7 @@ public sealed class HostConfigWriterTests : IDisposable
         var before = File.ReadAllBytes(harness.ConfigPath);
         var filesBefore = FilesIn(_tempDirectory);
 
-        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         Assert.False(result.Succeeded);
         Assert.Empty(result.ValidationErrors);
@@ -524,7 +524,7 @@ public sealed class HostConfigWriterTests : IDisposable
         HandEdit(harness, HandEditedInvalid);
         Assert.NotNull(failure);
 
-        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         var message = Assert.IsType<string>(result.Error);
         Assert.StartsWith("Nothing was saved. ", message, StringComparison.Ordinal);
@@ -545,7 +545,7 @@ public sealed class HostConfigWriterTests : IDisposable
         HandEdit(harness, HandEditedMalformed);
         var before = File.ReadAllBytes(harness.ConfigPath);
 
-        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         Assert.False(result.Succeeded);
         Assert.Contains("Nothing was saved.", result.Error, StringComparison.Ordinal);
@@ -591,7 +591,7 @@ public sealed class HostConfigWriterTests : IDisposable
         harness.Store.ConfigReloadFailed += (_, e) => latest = e;
         HandEdit(harness, HandEditedMalformed);
 
-        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         Assert.False(result.Succeeded);
         Assert.NotNull(latest);
@@ -607,12 +607,12 @@ public sealed class HostConfigWriterTests : IDisposable
     {
         using var harness = Harness.WithTwoHosts(_tempDirectory);
         HandEdit(harness, HandEditedInvalid);
-        Assert.False((await harness.Writer.SaveHostAsync(ValidNewHost())).Succeeded);
+        Assert.False((await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add)).Succeeded);
 
         // The user fixes the file.
         HandEdit(harness, ValidTwoHostToml);
 
-        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         AssertSucceeded(result);
         var written = ConfigParser.Parse(File.ReadAllText(harness.ConfigPath), "written");
@@ -643,7 +643,7 @@ public sealed class HostConfigWriterTests : IDisposable
         var fixedByHand = ValidTwoHostToml.Replace("Jump", "Jump (renamed by hand)", StringComparison.Ordinal);
         HandEdit(harness, fixedByHand);
 
-        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost()));
+        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add));
 
         var written = ConfigParser.Parse(File.ReadAllText(harness.ConfigPath), "written");
         Assert.Equal("Jump (renamed by hand)", written.Hosts["jump"].DisplayName);
@@ -664,7 +664,7 @@ public sealed class HostConfigWriterTests : IDisposable
         harness.Watcher.RaiseChanged(); // notification seen; the debounce timer has not fired
         var before = File.ReadAllBytes(harness.ConfigPath);
 
-        var save = harness.Writer.SaveHostAsync(ValidNewHost());
+        var save = harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         Assert.False(save.IsCompleted, "the save must wait for the reload's outcome, not run on the stale model");
         Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
@@ -686,7 +686,7 @@ public sealed class HostConfigWriterTests : IDisposable
         harness.Reader.Content = validHandEdit;
         harness.Watcher.RaiseChanged();
 
-        var save = harness.Writer.SaveHostAsync(ValidNewHost());
+        var save = harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
         Assert.False(save.IsCompleted);
 
         harness.Time.Advance(harness.Options.DebounceDelay);
@@ -708,7 +708,7 @@ public sealed class HostConfigWriterTests : IDisposable
         harness.Watcher.RaiseChanged();
         harness.Time.Advance(harness.Options.DebounceDelay);
 
-        var save = harness.Writer.SaveHostAsync(ValidNewHost());
+        var save = harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
         Assert.False(save.IsCompleted, "the empty read is not an outcome; the retry is still to come");
 
         harness.Time.Advance(harness.Options.ReadRetryDelay);
@@ -722,13 +722,13 @@ public sealed class HostConfigWriterTests : IDisposable
     public async Task SaveHostAsync_RightAfterBosunsOwnWrite_WaitsOutTheWatchersEchoThenSucceeds()
     {
         using var harness = Harness.WithTwoHosts(_tempDirectory);
-        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost("first", "P:")));
+        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost("first", "P:"), HostSaveMode.Add));
 
         // The watcher reports Bosun's own write; the store reads back exactly what it adopted.
         harness.Reader.Content = File.ReadAllText(harness.ConfigPath);
         harness.Watcher.RaiseChanged();
 
-        var second = harness.Writer.SaveHostAsync(ValidNewHost("second", "Q:") with { DisplayName = "Second Host" });
+        var second = harness.Writer.SaveHostAsync(ValidNewHost("second", "Q:") with { DisplayName = "Second Host" }, HostSaveMode.Add);
         Assert.False(second.IsCompleted);
 
         harness.Time.Advance(harness.Options.DebounceDelay);
@@ -745,7 +745,7 @@ public sealed class HostConfigWriterTests : IDisposable
         var harness = Harness.WithTwoHosts(_tempDirectory);
         harness.Watcher.RaiseChanged(); // a reload that will now never run
 
-        var save = harness.Writer.SaveHostAsync(ValidNewHost());
+        var save = harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
         Assert.False(save.IsCompleted);
 
         harness.Dispose();
@@ -769,7 +769,7 @@ public sealed class HostConfigWriterTests : IDisposable
         var before = File.ReadAllBytes(harness.ConfigPath);
         var filesBefore = FilesIn(_tempDirectory);
 
-        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         Assert.False(result.Succeeded);
         Assert.Empty(result.ValidationErrors);
@@ -784,7 +784,7 @@ public sealed class HostConfigWriterTests : IDisposable
     {
         using var harness = Harness.WithTwoHosts(_tempDirectory, initialToml: WithUnknownKeys);
 
-        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         var lines = WithUnknownKeys.Split('\n').ToList();
         var lineOfDrve = lines.FindIndex(l => l.Contains("drve", StringComparison.Ordinal)) + 1;
@@ -819,7 +819,7 @@ public sealed class HostConfigWriterTests : IDisposable
         HandEdit(harness, WithUnknownKeys);
         var before = File.ReadAllBytes(harness.ConfigPath);
 
-        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         Assert.False(result.Succeeded);
         Assert.Contains("hosts.nas.mount.drve", result.Error, StringComparison.Ordinal);
@@ -837,7 +837,7 @@ public sealed class HostConfigWriterTests : IDisposable
         harness.Watcher.RaiseChanged(); // seen; the debounce timer has not fired
         var before = File.ReadAllBytes(harness.ConfigPath);
 
-        var save = harness.Writer.SaveHostAsync(ValidNewHost());
+        var save = harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         Assert.False(save.IsCompleted, "the save must wait for the reload's outcome, not run on the stale answer");
         Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
@@ -854,11 +854,11 @@ public sealed class HostConfigWriterTests : IDisposable
     public async Task SavesWorkAgain_OnceTheUnknownKeysAreRemovedFromTheFile()
     {
         using var harness = Harness.WithTwoHosts(_tempDirectory, initialToml: WithUnknownKeys);
-        Assert.False((await harness.Writer.SaveHostAsync(ValidNewHost())).Succeeded);
+        Assert.False((await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add)).Succeeded);
 
         HandEdit(harness, ValidTwoHostToml);
 
-        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost()));
+        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add));
         Assert.True(ConfigParser.Parse(File.ReadAllText(harness.ConfigPath), "written").Hosts.ContainsKey("new-host"));
     }
 
@@ -870,7 +870,7 @@ public sealed class HostConfigWriterTests : IDisposable
         using var harness = Harness.WithTwoHosts(_tempDirectory, initialToml: WithUnknownKeys);
         HandEdit(harness, HandEditedMalformed);
 
-        var result = await harness.Writer.SaveHostAsync(ValidNewHost());
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
         Assert.Contains("errors from its last edit", result.Error, StringComparison.Ordinal);
         Assert.DoesNotContain("does not recognise", result.Error, StringComparison.Ordinal);
@@ -880,11 +880,157 @@ public sealed class HostConfigWriterTests : IDisposable
     public async Task AFileBosunWroteHasNoUnknownKeys_SoTheNextSaveIsNotRefused()
     {
         using var harness = Harness.WithTwoHosts(_tempDirectory);
-        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost("first", "P:")));
+        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost("first", "P:"), HostSaveMode.Add));
 
         Assert.Empty(harness.Store.UnknownKeys);
         Assert.Empty(UnknownConfigKeyFinder.Find(File.ReadAllText(harness.ConfigPath)));
-        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost("second", "Q:") with { DisplayName = "Second Host" }));
+        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost("second", "Q:") with { DisplayName = "Second Host" }, HostSaveMode.Add));
+    }
+
+    // -- add versus update (bs-2yxh) -------------------------------------------------------------
+
+    [Fact]
+    public async Task SaveHostAsync_AddWithAKeyThatAlreadyExists_IsRefusedWithADuplicateKeyErrorAndTheFileIsUnchanged()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        var before = File.ReadAllBytes(harness.ConfigPath);
+        var originalNas = harness.Store.Current.Hosts["nas"];
+
+        var result = await harness.Writer.SaveHostAsync(
+            ValidNewHost("nas") with { Hostname = "another-machine.example.internal" }, HostSaveMode.Add);
+
+        Assert.False(result.Succeeded);
+        var error = Assert.Single(result.ValidationErrors);
+        Assert.Equal("duplicate-host-key", error.Rule);
+        Assert.StartsWith("hosts.nas:", error.Message);
+        Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
+        Assert.Same(originalNas, harness.Store.Current.Hosts["nas"]);
+        Assert.Equal(2, harness.Store.Current.Hosts.Count);
+        Assert.Equal(["hosts.toml"], Directory.GetFiles(_tempDirectory).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_AddThatWasRefusedAsADuplicate_FiresNoConfigChanged()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        var changes = 0;
+        harness.Store.ConfigChanged += (_, _) => changes++;
+
+        await harness.Writer.SaveHostAsync(ValidNewHost("jump", "Q:"), HostSaveMode.Add);
+
+        Assert.Equal(0, changes);
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_AddOfAKeyAnEarlierAddJustCreated_IsRefused()
+    {
+        // The caller checked "is this key free?" before the first save landed; the writer decides
+        // again against what is current now.
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost("nas2", "P:"), HostSaveMode.Add));
+        var afterFirst = File.ReadAllBytes(harness.ConfigPath);
+
+        var second = await harness.Writer.SaveHostAsync(
+            ValidNewHost("nas2", "Q:") with { Hostname = "second.example.internal" }, HostSaveMode.Add);
+
+        Assert.False(second.Succeeded);
+        Assert.Equal("duplicate-host-key", Assert.Single(second.ValidationErrors).Rule);
+        Assert.Equal(afterFirst, File.ReadAllBytes(harness.ConfigPath));
+        Assert.Equal("new-host.example.internal", harness.Store.Current.Hosts["nas2"].Hostname);
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_TwoAddsRacingForOneKey_ExactlyOneWinsAndTheOtherIsRefused()
+    {
+        // Holds the first save inside its validation, after it has read the configuration and passed
+        // its duplicate check, then starts the second save for the same key. Without the writer's lock
+        // the second also passes the check against a configuration that does not yet contain the key,
+        // and the later rename silently replaces the earlier host.
+        using var firstIsValidating = new ManualResetEventSlim();
+        using var releaseFirst = new ManualResetEventSlim();
+        var calls = 0;
+        bool HoldTheFirstValidation(string _)
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                firstIsValidating.Set();
+                releaseFirst.Wait();
+            }
+
+            return true;
+        }
+
+        using var harness = Harness.WithTwoHosts(_tempDirectory, HoldTheFirstValidation);
+
+        var first = Task.Run(() => harness.Writer.SaveHostAsync(
+            ValidNewHost("nas2", "P:") with { Hostname = "first.example.internal" }, HostSaveMode.Add));
+        Assert.True(firstIsValidating.Wait(TimeSpan.FromSeconds(30)), "the first save never reached validation");
+
+        // Called inline: by the time it returns it has either passed its check (no lock) or is queued
+        // behind the first save (lock). Either way the outcome below no longer depends on timing.
+        var second = harness.Writer.SaveHostAsync(
+            ValidNewHost("nas2", "Q:") with { Hostname = "second.example.internal" }, HostSaveMode.Add);
+        releaseFirst.Set();
+
+        var results = await Task.WhenAll(first, second);
+
+        Assert.Single(results, r => r.Succeeded);
+        var loser = Assert.Single(results, r => !r.Succeeded);
+        Assert.Equal("duplicate-host-key", Assert.Single(loser.ValidationErrors).Rule);
+        Assert.True(results[0].Succeeded, "the save that was already running should be the one that wins");
+
+        var onDisk = ConfigParser.Parse(File.ReadAllText(harness.ConfigPath), "written");
+        Assert.Equal("first.example.internal", onDisk.Hosts["nas2"].Hostname);
+        Assert.Equal(3, onDisk.Hosts.Count);
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_AddWhoseKeyDiffersOnlyByCase_IsAllowedBecauseKeysAreCaseSensitive()
+    {
+        // Pins the matching rule: the loader's dictionary and HostKeyPromptWindow compare ordinally,
+        // so the writer must not be stricter or looser than they are.
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost("NAS"), HostSaveMode.Add);
+
+        AssertSucceeded(result);
+        Assert.True(harness.Store.Current.Hosts.ContainsKey("NAS"));
+        Assert.True(harness.Store.Current.Hosts.ContainsKey("nas"));
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_UpdateOfAnExistingKey_StillReplacesIt()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+
+        var result = await harness.Writer.SaveHostAsync(
+            harness.Store.Current.Hosts["jump"] with { DisplayName = "Jump renamed" }, HostSaveMode.Update);
+
+        AssertSucceeded(result);
+        Assert.Equal("Jump renamed", ConfigParser.Parse(File.ReadAllText(harness.ConfigPath), "written").Hosts["jump"].DisplayName);
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_UpdateOfAKeyThatVanishedMeanwhile_WritesTheHostAsBefore()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+
+        var result = await harness.Writer.SaveHostAsync(ValidNewHost("never-existed"), HostSaveMode.Update);
+
+        AssertSucceeded(result);
+        Assert.True(harness.Store.Current.Hosts.ContainsKey("never-existed"));
+    }
+
+    [Fact]
+    public async Task SaveHostAsync_ModeThatIsNeitherAddNorUpdate_IsRejectedAndNothingIsWritten()
+    {
+        using var harness = Harness.WithTwoHosts(_tempDirectory);
+        var before = File.ReadAllBytes(harness.ConfigPath);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            harness.Writer.SaveHostAsync(ValidNewHost(), (HostSaveMode)99));
+
+        Assert.Equal(before, File.ReadAllBytes(harness.ConfigPath));
     }
 
     private sealed class Harness : IDisposable
