@@ -1548,6 +1548,10 @@ holding the previous content, replaced on each save.
   that finished while the first waited, must not be overwritten. What it still cannot close is the
   interval between the last look and the rename inside `ReplaceFile`, which is one system call; whatever
   lands in it is in `hosts.toml.bak`, not lost.
+- **A momentarily unreadable file is retried.** An exclusive hold of a few milliseconds (antivirus, the
+  indexer, `bs-8e6`) at the first look or at a look before a replace attempt costs an attempt within the
+  same delays, and refuses only when they are used up; a changed or missing file refuses at once. No
+  reload is started for an unreadable file.
 - **A recorded failure is looked at again when a save asks.** A reload failure stays recorded until a
   later reload supersedes it, and closing a file that was locked, or fixing a bad edit with a program
   that raises no event, tells the store nothing. A save therefore reads the file again: if it reads as
@@ -1569,7 +1573,14 @@ holding the previous content, replaced on each save.
   file. Its costs: a moment (two renames) in which `hosts.toml` does not exist, and Windows' documented
   `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` case, in which the original is left only under the backup name; the
   writer renames it back when the backup is exactly the text the save was built from (not reproduced
-  here, so untested). `File.Move` with overwrite, which `bs-8e6` chose, has neither cost but cannot make
+  here, so untested). **A crash between the two renames** leaves no `hosts.toml`, the user's file as
+  `.bak` and the new text in `.hosts.toml.tmp-*`; so a failure leaves the old file in place, but a crash
+  does not. The startup bootstrapper treats exactly that signature (no `hosts.toml`, a `.bak` and a leftover
+  temp file) as an interrupted save: it renames the backup back, logs a warning and writes no template
+  (if the rename fails it throws, naming the backup, and startup reports an unreadable configuration). A
+  missing file with no leftover temp file is a deliberate delete and gets the template as before. Leftover
+  temp files are removed at startup once `hosts.toml` is in place, so the signature cannot go stale; this
+  runs before the store and writer exist and under the single-instance guard, so no running save owns one. `File.Move` with overwrite, which `bs-8e6` chose, has neither cost but cannot make
   the backup. **If the replace cannot keep a backup the save is refused**, with nothing written:
   the backup is the recovery path for the file that is the only record of what the user asked for, and
   skipping it silently would remove that protection when something is wrong with the disk. A read-only

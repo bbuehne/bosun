@@ -425,7 +425,10 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
                 settled = SnapshotLocked(drift);
             }
 
-            if (drift is not null)
+            // An unreadable file is not evidence that it changed (nothing was read): no reload is started
+            // for it, so a writer that looks again a moment later (a transient hold, bs-425x) is not left
+            // waiting for a reload of its own making.
+            if (drift is { Kind: not DiskDriftKind.Unreadable })
             {
                 OnFileChanged();
             }
@@ -464,6 +467,11 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         if (drift is null)
         {
             return null;
+        }
+
+        if (drift.Kind == DiskDriftKind.Unreadable)
+        {
+            return drift; // nothing was read, so nothing is known to have changed; see WaitForSettledStateAsync
         }
 
         bool storeAlreadyHasIt;

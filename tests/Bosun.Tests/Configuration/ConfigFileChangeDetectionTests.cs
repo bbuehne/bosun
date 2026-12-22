@@ -351,7 +351,13 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
     public async Task SaveHostAsync_WhenTheFileCannotBeReadToCheckIt_RefusesAndWritesNothing()
     {
         using var rig = Rig.Start(_directory);
-        rig.Reader.EnqueueThrow(new IOException("The process cannot access the file because it is being used by another process."));
+        // A hold that outlasts every retry (the first look and each of the writer's five delays): one that
+        // lifts in time is retried, not refused (TransientUnreadableFileTests).
+        for (var i = 0; i < 6; i++)
+        {
+            rig.Reader.EnqueueThrow(new IOException("The process cannot access the file because it is being used by another process."));
+        }
+
         var before = File.ReadAllBytes(rig.ConfigPath);
         var filesBefore = FilesIn(_directory);
 

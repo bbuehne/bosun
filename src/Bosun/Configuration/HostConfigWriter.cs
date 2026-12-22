@@ -211,6 +211,16 @@ public sealed class HostConfigWriter : IHostConfigWriter
     private async Task<Settled> SettleAsync(CancellationToken cancellationToken)
     {
         var state = await _store.WaitForSettledStateAsync(cancellationToken, recheckFailure: true).ConfigureAwait(false);
+
+        // A file that cannot be read for a few milliseconds (an antivirus scan or the indexer, just after
+        // the user's editor saved it) is not a changed file. Look again within the same bounded delays the
+        // replace uses (bs-8e6) before refusing; Changed and Missing refuse at once.
+        for (var attempt = 0; state.Drift is { Kind: HostConfigStore.DiskDriftKind.Unreadable } && attempt < ReplaceRetryDelays.Length; attempt++)
+        {
+            await Task.Delay(ReplaceRetryDelays[attempt], _timeProvider, cancellationToken).ConfigureAwait(false);
+            state = await _store.WaitForSettledStateAsync(cancellationToken, recheckFailure: true).ConfigureAwait(false);
+        }
+
         return new Settled(RefusalFor(state), state.Config, state.LoadedText);
     }
 
@@ -306,9 +316,13 @@ public sealed class HostConfigWriter : IHostConfigWriter
     /// <summary>
     /// Writes <paramref name="text"/> to a temp file in the target's own directory, then replaces the
     /// target with it by <see cref="File.Replace(string, string, string?, bool)"/>, which keeps the file it
-    /// replaces as <c>hosts.toml.bak</c> in the same operation. A crash or failure leaves either the old
-    /// <c>hosts.toml</c> or the new one in place, never a truncated one (IHostConfigWriter's "the write
-    /// must be atomic"; <c>hosts.toml</c> "is the only record of what the user asked for").
+    /// replaces as <c>hosts.toml.bak</c> in the same operation. A <i>failure</i> leaves the old
+    /// <c>hosts.toml</c> in place, and the file is never truncated or half-written (IHostConfigWriter's "the
+    /// write must be atomic"; <c>hosts.toml</c> "is the only record of what the user asked for"). A
+    /// <i>crash</i> (or power loss) between <c>ReplaceFile</c>'s two renames is different: it leaves no
+    /// <c>hosts.toml</c>, the previous file as <c>.bak</c> and the new text in the temp file. That is
+    /// repaired at the next start by <c>FirstRunConfigBootstrapper</c>, which renames the backup back instead
+    /// of writing a first-run template.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -334,7 +348,8 @@ public sealed class HostConfigWriter : IHostConfigWriter
     /// refused).</item>
     /// </list>
     /// <para>
-    /// <b>The one failure state that is not "nothing changed".</b> Windows documents
+    /// <b>The failure states that are not "nothing changed".</b> A crash between the two renames is described
+    /// above. Windows also documents
     /// <c>ERROR_UNABLE_TO_MOVE_REPLACEMENT_2</c> (1177): the original has already been renamed to the backup
     /// name and the replacement could not then be renamed into place, which leaves <i>no</i> <c>hosts.toml</c>.
     /// It could not be provoked here, so it is handled rather than tested: after any failed replace, if the
@@ -348,6 +363,12 @@ public sealed class HostConfigWriter : IHostConfigWriter
     /// moment, microseconds long, in which <c>hosts.toml</c> does not exist. The watcher reports it and the
     /// store reads the file only after its debounce, by which time it is back; another program that
     /// opens the file in that moment sees "not found" and can retry.
+    /// </para>
+    /// <para>
+    /// <b>A file that cannot be read for a moment is retried, not refused.</b> An unreadable result at a look
+    /// (here, or in the settle step before the candidate is built) costs an attempt like a failed replace
+    /// does, within the same delays, and refuses only when they are used up. A changed or missing file refuses
+    /// at once. No reload is started for an unreadable file: nothing was read.
     /// </para>
     /// <para>
     /// <b>Every attempt starts with a fresh look (bs-425x).</b> The replace is retried briefly (bs-8e6):
@@ -422,7 +443,19 @@ public sealed class HostConfigWriter : IHostConfigWriter
                 // The look before THIS attempt (bs-425x): compared with the text the candidate was built from,
                 // not with what the store holds by now (an outside edit that has been reloaded since makes the
                 // two agree, but the candidate was built without it).
-                if (_store.FindDiskDrift(builtFromText) is { } drift)
+                var drift = _store.FindDiskDrift(builtFromText);
+
+                // Unreadable is not Changed: an exclusive hold of a few milliseconds (antivirus, the
+                // indexer; the reason the replace itself is retried, bs-8e6) must not fail a save that
+                // would succeed on the next attempt. It costs an attempt like a failed replace does, and
+                // refuses only when the delays are used up. Changed and Missing refuse at once.
+                if (drift is { Kind: HostConfigStore.DiskDriftKind.Unreadable } && attempt < ReplaceRetryDelays.Length)
+                {
+                    await Task.Delay(ReplaceRetryDelays[attempt], _timeProvider, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (drift is not null)
                 {
                     return HostConfigWriteResult.Failed(DescribeDriftRefusal(_path, drift));
                 }
