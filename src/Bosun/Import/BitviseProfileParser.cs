@@ -30,15 +30,20 @@ namespace Bosun.Import;
 /// optional.</item>
 /// <item><b>Username</b> = the next candidate string after the hostname, in scan order. Verified
 /// against every sample profile inspected.</item>
-/// <item><b>Port</b> = a big-endian int32 immediately following the username string's bytes, if
-/// it falls in the valid TCP port range. This position was not verified against samples the way
-/// hostname/username were (bs-ww9.9's brief: "identify it if you can, otherwise leave the default
-/// of 22 rather than guessing wrong"), so failing to find one there is treated as "not found," not
-/// as an error.</item>
+/// <item><b>Port</b> = not read. The result always carries <see cref="DefaultSshPort"/> (22). An
+/// earlier version took the big-endian int32 after the username's bytes as the port when it fell
+/// in 1-65535, but that position was never verified against samples the way hostname/username
+/// were, and in a format of length-prefixed strings those four bytes can just as well be the next
+/// string's length -- a wrong port that looks deliberate (bs-25g0; ADR-019: prefer 22 over a wrong
+/// guess). The host form's import notice tells the user to check the port.</item>
 /// </list>
 /// </remarks>
 public sealed class BitviseProfileParser : IBitviseProfileParser
 {
+    /// <summary>The port every import reports: the SSH default. The profile's own port is not read
+    /// (see the class remarks), so this is never a detected value.</summary>
+    internal const int DefaultSshPort = 22;
+
     /// <summary>Guards against a corrupt or hostile length prefix causing a huge allocation --
     /// nothing Bosun cares about in a Bitvise profile is anywhere near this long.</summary>
     private const int MaxPlausibleStringLength = 4096;
@@ -126,9 +131,7 @@ public sealed class BitviseProfileParser : IBitviseProfileParser
                 usernameEntry = null;
             }
 
-            var port = DetectPort(data, usernameEntry) ?? 22;
-
-            return BitviseImportResult.Ok(candidate.Value, usernameEntry?.Value, port, detectedVersion);
+            return BitviseImportResult.Ok(candidate.Value, usernameEntry?.Value, DefaultSshPort, detectedVersion);
         }
 
         return BitviseImportResult.Failed(
@@ -157,27 +160,6 @@ public sealed class BitviseProfileParser : IBitviseProfileParser
         && !IpAddressPattern.IsMatch(candidate)
         && candidate.Length > 0
         && candidate.All(c => char.IsLetterOrDigit(c) || c is '_' or '-' or '.' or '@' or '\\');
-
-    /// <summary>Reads the raw int32 immediately after <paramref name="username"/>'s bytes, if
-    /// there is room for one and it falls in the valid TCP port range. Returns
-    /// <see langword="null"/> -- never a guessed value -- for anything else, including "no
-    /// username was found at all."</summary>
-    private static int? DetectPort(byte[] data, ExtractedString? username)
-    {
-        if (username is null)
-        {
-            return null;
-        }
-
-        var offset = username.Offset + 4 + username.Length;
-        if (offset + 4 > data.Length)
-        {
-            return null;
-        }
-
-        var candidate = ReadInt32BigEndian(data, offset);
-        return candidate is > 0 and <= 65535 ? candidate : null;
-    }
 
     /// <summary>The core heuristic: scan every byte offset for a big-endian int32 length whose
     /// following bytes are all clean printable ASCII. Non-overlapping on a match (scanning resumes
