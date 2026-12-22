@@ -434,6 +434,9 @@ FodyWeavers.xsd
 config/hosts.toml
 # The one backup Bosun makes of it before each save (bs-425x) holds the same hostnames and key paths
 config/hosts.toml.bak
+# The writer's temp files (bs-425x). They hold the same content and are removed on every path, but a
+# crash can leave one behind, and the name is not covered by anything above.
+config/.hosts.toml.tmp-*
 
 # Graphify build artifacts
 graphify-out/

@@ -67,8 +67,10 @@ namespace Bosun.Configuration;
 /// above rely on the file watcher having reported the edit. It does not always: a save that replaces the
 /// file's directory entry used to raise no event at all, and a watcher can drop events. So the writer
 /// also compares the file on disk with the exact text <see cref="HostConfigStore.Current"/> was built
-/// from, once before it builds anything and again just before it replaces the file (after the slow
-/// steps, so the window it cannot close is the few instructions between that look and the rename). The
+/// from, once before it builds anything and again before <i>each attempt</i> at replacing the file (after the
+/// slow steps; the replace is retried for up to ~385 ms, so a look made before the first attempt would not
+/// cover the later ones). What it cannot close is the interval between the last look and the rename inside
+/// <c>ReplaceFile</c>, one system call; what lands in it is in <c>hosts.toml.bak</c>. The
 /// configuration it builds from and that text are one snapshot taken under the store's lock, and the
 /// last look compares the disk with the snapshot's text, not with whatever the store has loaded by then:
 /// an outside edit that lands and is reloaded while the save is being validated and written must refuse
@@ -78,16 +80,17 @@ namespace Bosun.Configuration;
 /// difference, so the user's next save is judged against what the file now says.
 /// </para>
 /// <para>
-/// <b>One backup (bs-425x).</b> Every successful write first copies the file it is about to replace to
-/// <c>hosts.toml.bak</c> beside it, replacing any earlier backup, so the file as it was before the latest
-/// save can always be recovered. That matters because the writer regenerates the whole file from the
-/// model: comments, ordering and spacing in a hand-written file do not survive a save. The backup is
-/// made by copying to a temp name and renaming over <c>.bak</c>, and neither name matches the watcher's
-/// filter, so they cause no reload. <b>If the backup cannot be made the save is refused</b> (nothing
-/// written, the original untouched, no temp file left): the backup is the user's recovery path for the
-/// file's only record of what they asked for, and a save that silently skipped it would remove that
-/// protection exactly when something is wrong with the disk. There is no <c>.bak</c> to make when
-/// there is no file yet, and the drift check refuses before a missing file reaches this point.
+/// <b>One backup (bs-425x).</b> Every successful write replaces the file with <c>File.Replace</c>, which
+/// keeps the file it replaces as <c>hosts.toml.bak</c> beside it, so the file as it was before the latest
+/// <i>successful</i> save can always be recovered (a failed save leaves the earlier backup alone). That
+/// matters because the writer regenerates the whole file from the model: comments, ordering and spacing in
+/// a hand-written file do not survive a save. The backup's name does not match the watcher's filter, so it
+/// causes no reload. <b>If the replace cannot keep the backup the save is refused</b> (nothing written, the
+/// original untouched, no temp file left): the backup is the user's recovery path for the file's only
+/// record of what they asked for, and a save that silently skipped it would remove that protection
+/// exactly when something is wrong with the disk. There is no <c>.bak</c> to make when there is no file
+/// yet, and the drift check refuses before a missing file reaches this point. See
+/// <see cref="AtomicWriteAsync"/> for why Replace and not Move.
 /// </para>
 /// </remarks>
 public sealed class HostConfigWriter : IHostConfigWriter
@@ -207,7 +210,7 @@ public sealed class HostConfigWriter : IHostConfigWriter
     /// </summary>
     private async Task<Settled> SettleAsync(CancellationToken cancellationToken)
     {
-        var state = await _store.WaitForSettledStateAsync(cancellationToken).ConfigureAwait(false);
+        var state = await _store.WaitForSettledStateAsync(cancellationToken, recheckFailure: true).ConfigureAwait(false);
         return new Settled(RefusalFor(state), state.Config, state.LoadedText);
     }
 
@@ -301,33 +304,69 @@ public sealed class HostConfigWriter : IHostConfigWriter
     }
 
     /// <summary>
-    /// Writes <paramref name="text"/> to a temp file in the target's own directory, then
-    /// atomically replaces the target with it. On Windows/NTFS,
-    /// <see cref="File.Move(string, string, bool)"/> with <c>overwrite: true</c> between two paths
-    /// on the same volume is a single filesystem rename (<c>MoveFileEx</c> with
-    /// <c>MOVEFILE_REPLACE_EXISTING</c>) -- a crash before it starts leaves the old
-    /// <c>hosts.toml</c> completely intact, and a crash after it completes leaves the new one
-    /// completely intact. There is no window in which <c>hosts.toml</c> itself is observed
-    /// truncated or partially written (IHostConfigWriter's "the write must be atomic";
-    /// <c>hosts.toml</c> "is the only record of what the user asked for").
+    /// Writes <paramref name="text"/> to a temp file in the target's own directory, then replaces the
+    /// target with it by <see cref="File.Replace(string, string, string?, bool)"/>, which keeps the file it
+    /// replaces as <c>hosts.toml.bak</c> in the same operation. A crash or failure leaves either the old
+    /// <c>hosts.toml</c> or the new one in place, never a truncated one (IHostConfigWriter's "the write
+    /// must be atomic"; <c>hosts.toml</c> "is the only record of what the user asked for").
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>The replace step is retried briefly (bs-8e6).</b> Replacing an EXISTING file fails with
-    /// <see cref="UnauthorizedAccessException"/> ("Access to the path is denied", 0x80070005) if
-    /// any other process holds a handle on the destination that does not allow delete-sharing --
-    /// which is what an antivirus scanner or the search indexer does to a file that was just
-    /// written, including one the user's editor just saved. The hold lasts milliseconds. Measured
-    /// in isolation, outside the test suite, with every core saturated: replacing an existing
-    /// file failed on its first attempt 11 times in 60,000 and every one succeeded on the next
-    /// try about a millisecond later, while a plain rename to a path with no existing file failed
-    /// 0 in 60,000. Without a retry, one save in thousands would tell the user "could not write
-    /// hosts.toml: Access to the path is denied" for a file that is perfectly writable.
+    /// <b>Why <c>File.Replace</c> and not <c>File.Move</c> plus a copy (bs-425x).</b> The backup is meant to
+    /// hold the bytes that were replaced. A copy made before the rename holds whatever the file was a moment
+    /// earlier, and an edit landing between the copy and the rename is then in neither file. With
+    /// <c>ReplaceFile</c> the old <c>hosts.toml</c> <i>becomes</i> the backup, so the backup is by
+    /// construction exactly what was replaced, and the same single call removes the old backup, so a save
+    /// that fails before that point cannot have touched it. Measured on this machine (every case ran against
+    /// a real directory):
+    /// </para>
+    /// <list type="bullet">
+    /// <item>It failed with the old <c>hosts.toml</c> in place, the old <c>.bak</c> untouched and the temp
+    /// file intact when: the target was open without delete-sharing (<c>IOException</c> 0x80070020), the
+    /// target was read-only (<c>UnauthorizedAccessException</c>), the existing <c>.bak</c> was locked, open
+    /// without delete-sharing, read-only or a directory (<c>IOException</c> 0x80070497, "Unable to remove
+    /// the file to be replaced"), and the temp file was open exclusively.</item>
+    /// <item>It succeeded when another program held the target open <i>with</i> delete-sharing, and kept the
+    /// target's attributes (hidden) on the new file. It does not copy a read-only attribute onto a backup
+    /// because a read-only target is refused up front (below).</item>
+    /// <item>A missing target is <c>FileNotFoundException</c>; the writer never reaches it (the look before
+    /// each attempt refuses a missing file, and a file that vanishes in between is retried and then
+    /// refused).</item>
+    /// </list>
+    /// <para>
+    /// <b>The one failure state that is not "nothing changed".</b> Windows documents
+    /// <c>ERROR_UNABLE_TO_MOVE_REPLACEMENT_2</c> (1177): the original has already been renamed to the backup
+    /// name and the replacement could not then be renamed into place, which leaves <i>no</i> <c>hosts.toml</c>.
+    /// It could not be provoked here, so it is handled rather than tested: after any failed replace, if the
+    /// target is missing and <c>hosts.toml.bak</c> holds exactly the text the candidate was built from, the
+    /// backup is renamed back (the file is then the old one again, and the earlier backup is gone, which
+    /// is the one case where a failed save cannot leave <c>.bak</c> alone). If the text differs, the user
+    /// deleted the file and nothing is restored.
     /// </para>
     /// <para>
-    /// Only the replace is retried, never the temp-file write (failing to create the temp file is
-    /// a real permission problem, not a transient hold), and only a bounded number of times. A
-    /// destination that is genuinely locked still fails, with the original file untouched.
+    /// <b>One more difference from a plain rename.</b> <c>ReplaceFile</c> is two renames, so there is a
+    /// moment, microseconds long, in which <c>hosts.toml</c> does not exist. The watcher reports it and the
+    /// store reads the file only after its debounce, by which time it is back; another program that
+    /// opens the file in that moment sees "not found" and can retry.
+    /// </para>
+    /// <para>
+    /// <b>Every attempt starts with a fresh look (bs-425x).</b> The replace is retried briefly (bs-8e6):
+    /// replacing an existing file fails with <see cref="UnauthorizedAccessException"/> or
+    /// <see cref="IOException"/> if another process holds a handle on it that does not allow
+    /// delete-sharing, which is what an antivirus scanner or the user's editor does to a file just saved.
+    /// The hold usually lasts milliseconds, but the retries can go on for about 385 ms in all, and an edit
+    /// saved during that time must not be replaced. So <see cref="HostConfigStore.FindDiskDrift"/> runs
+    /// before <i>each</i> attempt, against the text the candidate was built from, and any difference refuses
+    /// the save. That also stops one save overwriting another that finished while it waited: the second
+    /// one's look sees the first one's file. What is left is the interval between that look and the
+    /// rename inside <c>ReplaceFile</c>, which is the length of one system call, and what lands in it is in
+    /// <c>hosts.toml.bak</c> rather than lost.
+    /// </para>
+    /// <para>
+    /// <b>A read-only <c>hosts.toml</c> is refused before anything is created.</b> It is the user's
+    /// protection of the file and Bosun does not override it; the message says how to lift it.
+    /// <c>ReplaceFile</c> would fail on it anyway, and a copy of it would carry the attribute into a backup
+    /// that could not then be replaced.
     /// </para>
     /// <para>
     /// <b>The temp file is flushed to disk before the rename (bs-425x).</b>
@@ -338,9 +377,13 @@ public sealed class HostConfigWriter : IHostConfigWriter
     /// before it is closed and renamed.
     /// </para>
     /// <para>
+    /// <b>The temp file never outlives the call.</b> It is removed on every path, including cancellation, and
+    /// a failure to remove it is swallowed so that it cannot replace the error that is being reported.
+    /// </para>
+    /// <para>
     /// Returns a refusal to hand back, or <see langword="null"/> once the file has been replaced. Throws
-    /// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> for the failures
-    /// <see cref="WriteAsync"/> reports as "could not write".
+    /// <see cref="IOException"/> or <see cref="UnauthorizedAccessException"/> only for failing to create or
+    /// write the temp file, which <see cref="WriteAsync"/> reports as "could not write".
     /// </para>
     /// </remarks>
     private async Task<HostConfigWriteResult?> AtomicWriteAsync(string text, string builtFromText, CancellationToken cancellationToken)
@@ -348,11 +391,18 @@ public sealed class HostConfigWriter : IHostConfigWriter
         var fullPath = Path.GetFullPath(_path);
         var directory = Path.GetDirectoryName(fullPath)
             ?? throw new IOException($"'{_path}' has no containing directory.");
+        var backupPath = fullPath + BackupSuffix;
 
         Directory.CreateDirectory(directory);
 
-        var name = Path.GetFileName(fullPath);
-        var tempPath = Path.Combine(directory, $".{name}.tmp-{Guid.NewGuid():N}");
+        if (File.Exists(fullPath) && File.GetAttributes(fullPath).HasFlag(FileAttributes.ReadOnly))
+        {
+            return HostConfigWriteResult.Failed(
+                $"Nothing was saved. '{_path}' is read-only, and Bosun will not change that. Clear its read-only " +
+                "attribute (file properties), then save again.");
+        }
+
+        var tempPath = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.tmp-{Guid.NewGuid():N}");
 
         try
         {
@@ -365,95 +415,88 @@ public sealed class HostConfigWriter : IHostConfigWriter
                 stream.Flush(flushToDisk: true);
             }
 
-            // The last look before the file is replaced (bs-425x): everything above took time, and the
-            // answer SettleAsync got was from before it. Compared with the text the candidate was built
-            // from, not with what the store holds by now: an outside edit that has been reloaded since
-            // makes the two agree, but the candidate was built without it.
-            if (_store.FindDiskDrift(builtFromText) is { } drift)
+            for (var attempt = 0; ; attempt++)
             {
-                return HostConfigWriteResult.Failed(DescribeDriftRefusal(_path, drift));
-            }
+                cancellationToken.ThrowIfCancellationRequested();
 
-            var backupError = await BackUpAsync(fullPath, directory, name, cancellationToken).ConfigureAwait(false);
-            if (backupError is not null)
-            {
-                return HostConfigWriteResult.Failed(backupError);
-            }
+                // The look before THIS attempt (bs-425x): compared with the text the candidate was built from,
+                // not with what the store holds by now (an outside edit that has been reloaded since makes the
+                // two agree, but the candidate was built without it).
+                if (_store.FindDiskDrift(builtFromText) is { } drift)
+                {
+                    return HostConfigWriteResult.Failed(DescribeDriftRefusal(_path, drift));
+                }
 
-            await MoveWithRetryAsync(tempPath, fullPath, cancellationToken).ConfigureAwait(false);
-            return null;
+                try
+                {
+                    File.Replace(tempPath, fullPath, backupPath, ignoreMetadataErrors: true);
+                    return null;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    RestoreIfOnlyTheBackupRemains(fullPath, backupPath, builtFromText);
+
+                    if (attempt >= ReplaceRetryDelays.Length || !File.Exists(tempPath))
+                    {
+                        return HostConfigWriteResult.Failed(
+                            $"Nothing was saved. Bosun could not replace '{_path}' while keeping its backup copy " +
+                            $"'{backupPath}' ({ex.Message}). Close whatever has either file open, or remove the " +
+                            "backup if it is read-only, then save again.");
+                    }
+                }
+
+                await Task.Delay(ReplaceRetryDelays[attempt], _timeProvider, cancellationToken).ConfigureAwait(false);
+            }
         }
         finally
         {
-            // Only reached without a completed Move if the write, the checks or the Move itself threw
-            // or refused -- on the success path the temp file no longer exists under tempPath (Move
-            // renamed it away), so this is a no-op there.
-            if (File.Exists(tempPath))
-            {
-                File.Delete(tempPath);
-            }
-        }
-    }
-
-    /// <summary>
-    /// Copies the file about to be replaced to <c>hosts.toml.bak</c>, replacing any earlier backup
-    /// (bs-425x). Copies to a temp name first and renames over the backup, so a failure part way never
-    /// leaves a half-written <c>.bak</c> in place of a good one. Returns the message to refuse the save
-    /// with when the backup cannot be made, or <see langword="null"/> when it was made or there was no
-    /// file to back up.
-    /// </summary>
-    private async Task<string?> BackUpAsync(string fullPath, string directory, string name, CancellationToken cancellationToken)
-    {
-        var backupPath = fullPath + BackupSuffix;
-        var backupTempPath = Path.Combine(directory, $".{name}{BackupSuffix}-tmp-{Guid.NewGuid():N}");
-
-        try
-        {
-            if (!File.Exists(fullPath))
-            {
-                return null;
-            }
-
-            File.Copy(fullPath, backupTempPath, overwrite: false);
-            await MoveWithRetryAsync(backupTempPath, backupPath, cancellationToken).ConfigureAwait(false);
-            return null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return $"Nothing was saved. Bosun could not make its backup copy '{backupPath}' of '{_path}' first " +
-                   $"({ex.Message}), and will not replace the file without one. Close whatever has the backup open, " +
-                   "or remove it, then save again.";
-        }
-        finally
-        {
-            if (File.Exists(backupTempPath))
-            {
-                File.Delete(backupTempPath);
-            }
+            DeleteQuietly(tempPath);
         }
     }
 
     /// <summary>The name of the backup, added to <c>hosts.toml</c>: <c>hosts.toml.bak</c>.</summary>
     internal const string BackupSuffix = ".bak";
 
-    /// <summary>Renames <paramref name="source"/> over <paramref name="destination"/>, retrying a bounded
-    /// number of times when the destination is transiently held (bs-8e6; see <see cref="AtomicWriteAsync"/>).</summary>
-    private async Task MoveWithRetryAsync(string source, string destination, CancellationToken cancellationToken)
+    /// <summary>
+    /// After a failed <c>ReplaceFile</c>: if <c>hosts.toml</c> is gone and the backup is the very text the
+    /// candidate was built from, the call failed after renaming the original to the backup name (see
+    /// <see cref="AtomicWriteAsync"/>), so rename it back. Anything else, including a file the user
+    /// deleted, is left alone. Never throws; if it cannot restore, the next attempt's look reports the file
+    /// missing and says where the previous version is.
+    /// </summary>
+    private static void RestoreIfOnlyTheBackupRemains(string fullPath, string backupPath, string builtFromText)
     {
-        for (var attempt = 0; ; attempt++)
+        try
         {
-            try
+            if (File.Exists(fullPath) || !File.Exists(backupPath))
             {
-                File.Move(source, destination, overwrite: true);
                 return;
             }
-            catch (Exception ex) when (
-                attempt < ReplaceRetryDelays.Length
-                && ex is IOException or UnauthorizedAccessException
-                && ex is not (FileNotFoundException or DirectoryNotFoundException))
+
+            if (string.Equals(File.ReadAllText(backupPath), builtFromText, StringComparison.Ordinal))
             {
-                await Task.Delay(ReplaceRetryDelays[attempt], _timeProvider, cancellationToken).ConfigureAwait(false);
+                File.Move(backupPath, fullPath);
             }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>Deletes <paramref name="path"/> if it is there, and never throws: it runs in a
+    /// <c>finally</c>, where an exception would hide the one being reported.</summary>
+    private static void DeleteQuietly(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.SetAttributes(path, FileAttributes.Normal);
+                File.Delete(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
         }
     }
 }

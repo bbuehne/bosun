@@ -1543,14 +1543,39 @@ holding the previous content, replaced on each save.
   and the edit stays on disk. The refusal comes after the failed
   reload refusal and before the unknown-keys one, because unknown keys describe the loaded text, which is
   then not the file's. This closes every writer path (`SaveHostAsync`, `DeleteHostAsync`); there is no
-  other writer. What it still cannot close is the few instructions between the last look and the rename.
-- **One backup.** Each successful write first copies the file it replaces to `hosts.toml.bak` beside it
-  (copy to a temp name, rename over the backup, retried briefly like the replace). It holds the file as it
-  was before the latest save, which matters because a save regenerates the whole file and drops
-  hand-written comments (confirmed). `.bak` is gitignored beside `hosts.toml` (it holds the same
-  hostnames and key paths). **If the backup cannot be made the save is refused**, with nothing written:
+  other writer. **The look is repeated before every attempt at the replace**, not just once: the replace
+  is retried for up to about 385 ms (`bs-8e6`), and an edit saved during that time, or a second save
+  that finished while the first waited, must not be overwritten. What it still cannot close is the
+  interval between the last look and the rename inside `ReplaceFile`, which is one system call; whatever
+  lands in it is in `hosts.toml.bak`, not lost.
+- **A recorded failure is looked at again when a save asks.** A reload failure stays recorded until a
+  later reload supersedes it, and closing a file that was locked, or fixing a bad edit with a program
+  that raises no event, tells the store nothing. A save therefore reads the file again: if it reads as
+  it did when it failed (or is still unreadable), the same recorded failure refuses the save; if it
+  reads differently it is judged at once, on the saving thread, as a reload would judge it.
+- **A reload never publishes over something newer than what it read.** The store counts its
+  publications. A reload that read the file before a save replaced it finds the count changed and reads
+  again, instead of putting the pre-save configuration back in memory. A reload superseded by a newer
+  change notification leaves the timer and the in-flight flag to that notification.
+- **One backup, made by the replace itself.** The temp file replaces `hosts.toml` with
+  `File.Replace(temp, hosts.toml, hosts.toml.bak)`, so the old file *becomes* the backup. It holds the
+  file as it was before the latest *successful* save, which matters because a save regenerates the whole
+  file and drops hand-written comments (confirmed); a save that fails leaves the earlier backup alone.
+  An earlier version copied the file to the backup and then renamed over the original; an edit landing
+  between the two was in neither file. Replace and Move were compared on this machine: Replace failed
+  with the old `hosts.toml`, the old `.bak` and the temp file all intact when the target was open without
+  delete-sharing, when it was read-only, and when `.bak` was locked, read-only or a directory; it
+  succeeded when the target was open with delete-sharing, and it keeps the target's attributes on the new
+  file. Its costs: a moment (two renames) in which `hosts.toml` does not exist, and Windows' documented
+  `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` case, in which the original is left only under the backup name; the
+  writer renames it back when the backup is exactly the text the save was built from (not reproduced
+  here, so untested). `File.Move` with overwrite, which `bs-8e6` chose, has neither cost but cannot make
+  the backup. **If the replace cannot keep a backup the save is refused**, with nothing written:
   the backup is the recovery path for the file that is the only record of what the user asked for, and
-  skipping it silently would remove that protection when something is wrong with the disk.
+  skipping it silently would remove that protection when something is wrong with the disk. A read-only
+  `hosts.toml` is refused up front with a message saying so; Bosun does not clear the attribute. The
+  temp file is removed on every path. `.bak` and the temp-file pattern are gitignored beside
+  `hosts.toml` (they hold the same hostnames and key paths).
 - **Flush.** The temp file is flushed to disk (`FlushFileBuffers`) before the rename; the rename could
   otherwise reach the disk before the data and a power loss could leave an empty file.
 

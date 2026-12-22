@@ -57,6 +57,16 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     // write over a hand edit Bosun could not load.
     private ConfigReloadFailedEventArgs? _lastFailure;
 
+    // bs-425x. What _lastFailure was a failure of (the text that failed, or "could not be read"). Set and
+    // cleared together with it, under _gate. HostConfigWriter's re-check of a recorded failure compares
+    // the file as it is now with it.
+    private FailureSource? _lastFailureSource;
+
+    // bs-425x. Advances every time _current/_loadedText are replaced (a reload, or AdoptSelfWrite). A
+    // reload captures it before it reads and publishes only if it is unchanged: a read made before a
+    // save replaced the file must not undo that save in memory.
+    private long _generation;
+
     // bs-kj5. A change notification has been seen and its reload has not reached an outcome yet
     // (debounce pending, read in progress, or between read retries). _changeSequence numbers the
     // notifications so an older, already-running attempt cannot declare "settled" while a newer
@@ -246,7 +256,9 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             _current = config;
             _unknownKeys = [];
             _lastFailure = null;
+            _lastFailureSource = null;
             _loadedText = writtenText;
+            _generation++;
         }
 
         // On HostConfigWriter's caller thread: the file is already written, so a throwing handler
@@ -300,13 +312,27 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     /// text to <see cref="FindDiskDrift"/>; reading <see cref="Current"/> separately, later, could pair a
     /// config from before an outside edit with a disk check against the text after it.
     /// </para>
+    /// <para>
+    /// <b>A recorded failure is looked at again when asked (bs-425x).</b> With <c>recheckFailure</c> a
+    /// recorded failure is not taken on trust. Closing a file that was locked, or fixing a bad edit with a
+    /// program that raises no event, tells the store nothing, and the failure would then refuse every save
+    /// until something touched the file. So the file is read again: unchanged from what failed (or still
+    /// unreadable), the recorded failure is returned as it was; different, it is judged at once, on the
+    /// caller's thread, exactly as a reload would judge it, and the answer is that outcome. Without the flag
+    /// the recorded failure is returned as it is.
+    /// </para>
     /// </remarks>
-    internal async Task<SettledConfigFile> WaitForSettledStateAsync(CancellationToken cancellationToken)
+    internal async Task<SettledConfigFile> WaitForSettledStateAsync(
+        CancellationToken cancellationToken, bool recheckFailure = false)
     {
-        while (true)
+        // A file that keeps changing under every look cannot be judged; refuse it as changed.
+        for (var look = 0; look < MaxSettleLooks; look++)
         {
             Task wait;
             string loadedText;
+            ConfigReloadFailedEventArgs? failureToRecheck = null;
+            FailureSource? failedSource = null;
+            long generation;
             lock (_gate)
             {
                 if (_disposed)
@@ -314,6 +340,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
                     return SnapshotLocked(null);
                 }
 
+                generation = _generation;
                 if (_reloadInFlight)
                 {
                     wait = (_settled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
@@ -321,7 +348,15 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
                 }
                 else if (_lastFailure is not null)
                 {
-                    return SnapshotLocked(null);
+                    if (!recheckFailure)
+                    {
+                        return SnapshotLocked(null);
+                    }
+
+                    wait = Task.CompletedTask;
+                    loadedText = _loadedText;
+                    failureToRecheck = _lastFailure;
+                    failedSource = _lastFailureSource;
                 }
                 else
                 {
@@ -333,7 +368,43 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
             if (!wait.IsCompleted)
             {
                 await wait.WaitAsync(cancellationToken).ConfigureAwait(false);
+                look--; // waiting for a reload is not a look at the file
                 continue;
+            }
+
+            if (failureToRecheck is not null)
+            {
+                // The file failed its last reload. Closing a locked file, or fixing a bad edit with a program
+                // that raises no event, tells the store nothing, so look again (bs-425x). If the file reads
+                // differently from what failed, judge it now, on this thread, the way a reload would; if it
+                // still fails the same way, the recorded failure stands (and is the same object).
+                string? onDisk;
+                try
+                {
+                    onDisk = _reader.ReadAllText(_path);
+                }
+                catch (Exception)
+                {
+                    onDisk = null; // still unreadable, which is not a new answer
+                }
+
+                var sameAsWhatFailed = onDisk is null
+                    || (failedSource is { Readable: true } source && string.Equals(source.Text, onDisk, StringComparison.Ordinal));
+                if (!sameAsWhatFailed)
+                {
+                    Judge(onDisk!, null, generation, attempt: 1);
+                    continue; // whatever that decided, look at the state again
+                }
+
+                lock (_gate)
+                {
+                    if (!ReferenceEquals(_lastFailure, failureToRecheck) || _reloadInFlight)
+                    {
+                        continue;
+                    }
+
+                    return SnapshotLocked(null);
+                }
             }
 
             var drift = ReadDrift(loadedText);
@@ -361,7 +432,14 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
 
             return settled;
         }
+
+        lock (_gate)
+        {
+            return SnapshotLocked(new DiskDrift(DiskDriftKind.Changed, null, null));
+        }
     }
+
+    private const int MaxSettleLooks = 8;
 
     /// <summary>The settled answer for the state as it is now. Caller holds <see cref="_gate"/>.</summary>
     private SettledConfigFile SnapshotLocked(DiskDrift? drift) =>
@@ -373,7 +451,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
     /// <see cref="SettledConfigFile.LoadedText"/> of the snapshot the writer built its candidate from,
     /// NOT whatever the store has loaded by now: an outside edit that landed and was reloaded since
     /// makes the disk match the store again, yet the candidate was built without it. For the writer's
-    /// last look just before it replaces the file, after the slow steps (validate, serialise, write and
+    /// last look just before each attempt at replacing the file, after the slow steps (validate, serialise, write and
     /// flush the temp file). When the file differs from what the store itself has loaded it also starts
     /// a reload, as <see cref="WaitForSettledStateAsync"/> does; when the store already has it, there is
     /// nothing to wait for.
@@ -544,7 +622,68 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         }
     }
 
+    private enum ReloadStep
+    {
+        /// <summary>The attempt reached an outcome, or was superseded and has nothing left to do.</summary>
+        Done,
+
+        /// <summary>What was read is older than what the store holds now; read again.</summary>
+        Stale,
+    }
+
+    /// <summary>What a recorded reload failure was a failure OF, so that "the file now reads differently from
+    /// what failed" can be asked (bs-425x). <see cref="Readable"/> is false for a file that could not be
+    /// read; otherwise <see cref="Text"/> is the text that failed to parse, validate or settle.</summary>
+    private sealed record FailureSource(bool Readable, string? Text)
+    {
+        public static readonly FailureSource Unreadable = new(false, null);
+    }
+
+    /// <summary>How many times one attempt re-reads because the store moved on while it was reading, before it
+    /// starts over from a fresh debounce.</summary>
+    private const int MaxStaleRounds = 5;
+
     private void AttemptReloadCore(int attempt, long sequence)
+    {
+        for (var round = 0; round < MaxStaleRounds; round++)
+        {
+            long generation;
+            lock (_gate)
+            {
+                // A newer notification has replaced this attempt (bs-425x): its own timer owns the
+                // outcome, and this one must not touch that timer or the in-flight flag.
+                if (_disposed || sequence != _changeSequence)
+                {
+                    return;
+                }
+
+                generation = _generation;
+            }
+
+            if (ReadAndJudge(attempt, sequence, generation) == ReloadStep.Done)
+            {
+                return;
+            }
+        }
+
+        // The file kept changing under every read. Start over from a fresh debounce rather than spin.
+        lock (_gate)
+        {
+            if (_disposed || sequence != _changeSequence)
+            {
+                return;
+            }
+
+            _pendingTimer?.Dispose();
+            _pendingTimer = _timeProvider.CreateTimer(
+                _ => AttemptReload(1, sequence),
+                null,
+                _options.DebounceDelay,
+                Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private ReloadStep ReadAndJudge(int attempt, long sequence, long generation)
     {
         string text;
         try
@@ -553,23 +692,57 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         }
         catch (IOException)
         {
-            RetryOrSurface(attempt, sequence, ["file could not be read (locked or mid-write)"]);
-            return;
+            return RetryOrSurface(attempt, sequence, generation, ["file could not be read (locked or mid-write)"], FailureSource.Unreadable);
         }
         catch (Exception ex)
         {
             // bs-qgz4: an ACL change (UnauthorizedAccessException) or any other read failure is
             // treated like a locked file: retry briefly, then surface ReadFailed with the real error.
-            RetryOrSurface(attempt, sequence, [$"file could not be read ({ex.GetType().Name}: {ex.Message})"]);
-            return;
+            return RetryOrSurface(
+                attempt, sequence, generation, [$"file could not be read ({ex.GetType().Name}: {ex.Message})"], FailureSource.Unreadable);
         }
 
+        return Judge(text, sequence, generation, attempt);
+    }
+
+    /// <summary>
+    /// Decides what <paramref name="text"/>, as read from the file, means for the store, and records it.
+    /// <paramref name="sequence"/> is the notification this read answers; it is <see langword="null"/> when the
+    /// writer asks the store to re-judge a recorded failure against the file as it is now (bs-425x), where
+    /// no notification is involved, a transient empty read cannot be retried on a timer, and the in-flight
+    /// flag must be left alone.
+    /// </summary>
+    /// <remarks>
+    /// <b>Never publish over something newer than what was read (bs-425x).</b>
+    /// <paramref name="generation"/> is the store's generation when the read began. Every publication of a
+    /// config (a reload, or <see cref="AdoptSelfWrite"/>) advances it. If it has advanced by the time this
+    /// judges, what was read is older than what the store holds -- typically a reload that read the file just
+    /// before a save replaced it -- and publishing it would put the pre-save config back in memory. Such a
+    /// read is discarded and <see cref="ReloadStep.Stale"/> returned, so the caller reads again.
+    /// </remarks>
+    private ReloadStep Judge(string text, long? sequence, long generation, int attempt)
+    {
         BosunConfig? recovered = null;
         lock (_gate)
         {
             if (_disposed)
             {
-                return;
+                return ReloadStep.Done;
+            }
+
+            if (sequence is { } current && current != _changeSequence)
+            {
+                return ReloadStep.Done; // superseded by a newer notification
+            }
+
+            if (sequence is null && _reloadInFlight)
+            {
+                return ReloadStep.Stale; // a notification arrived meanwhile: let its reload judge
+            }
+
+            if (generation != _generation)
+            {
+                return ReloadStep.Stale;
             }
 
             // The file says exactly what Current was built from. Either the watcher is only now
@@ -586,13 +759,18 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
                 if (_lastFailure is not null)
                 {
                     _lastFailure = null;
+                    _lastFailureSource = null;
                     recovered = _current;
                 }
 
-                SettleLocked(sequence);
+                if (sequence is { } own)
+                {
+                    SettleLocked(own);
+                }
+
                 if (recovered is null)
                 {
-                    return;
+                    return ReloadStep.Done;
                 }
             }
         }
@@ -600,7 +778,7 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         if (recovered is not null)
         {
             RaiseToEach(ConfigChanged, new ConfigChangedEventArgs(recovered), nameof(ConfigChanged));
-            return;
+            return ReloadStep.Done;
         }
 
         // A editor's truncate-then-write can be observed as an empty file mid-save. That is
@@ -608,8 +786,10 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         // a transient read failure: retry briefly, never evict the last valid config over it.
         if (string.IsNullOrWhiteSpace(text))
         {
-            RetryOrSurface(attempt, sequence, ["file was empty when read (likely mid-write)"]);
-            return;
+            var empty = new FailureSource(true, text);
+            return sequence is { } owner
+                ? RetryOrSurface(attempt, owner, generation, ["file was empty when read (likely mid-write)"], empty)
+                : Surface(ConfigReloadFailureReason.ReadFailed, null, ["file was empty when read (likely mid-write)"], empty, generation);
         }
 
         BosunConfig parsed;
@@ -619,15 +799,15 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         }
         catch (ConfigParseException ex)
         {
-            Surface(ConfigReloadFailureReason.ParseFailed, sequence, ex.Diagnostics);
-            return;
+            return Surface(ConfigReloadFailureReason.ParseFailed, sequence, ex.Diagnostics, new FailureSource(true, text), generation);
         }
 
         var validation = ConfigValidator.Validate(parsed, _identityFileExists);
         if (!validation.IsValid)
         {
-            Surface(ConfigReloadFailureReason.ValidationFailed, sequence, validation.Errors.Select(e => e.Message).ToArray());
-            return;
+            return Surface(
+                ConfigReloadFailureReason.ValidationFailed, sequence, validation.Errors.Select(e => e.Message).ToArray(),
+                new FailureSource(true, text), generation);
         }
 
         var unknownKeys = FindUnknownKeys(text, _sourceName, _options, _logger);
@@ -636,34 +816,66 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         {
             if (_disposed)
             {
-                return;
+                return ReloadStep.Done;
+            }
+
+            if (sequence is { } current && current != _changeSequence)
+            {
+                return ReloadStep.Done;
+            }
+
+            if (generation != _generation || (sequence is null && _reloadInFlight))
+            {
+                return ReloadStep.Stale; // parsing and validating took long enough for the store to move on
             }
 
             _current = parsed;
             _unknownKeys = unknownKeys;
             _lastFailure = null;
+            _lastFailureSource = null;
             _loadedText = text;
-            SettleLocked(sequence);
+            _generation++;
+            if (sequence is { } own)
+            {
+                SettleLocked(own);
+            }
         }
 
         RaiseToEach(ConfigChanged, new ConfigChangedEventArgs(parsed), nameof(ConfigChanged));
+        return ReloadStep.Done;
     }
 
-    private void RetryOrSurface(int attempt, long sequence, IReadOnlyList<string> errors)
+    private ReloadStep RetryOrSurface(
+        int attempt, long sequence, long generation, IReadOnlyList<string> errors, FailureSource source)
     {
+        lock (_gate)
+        {
+            if (_disposed || sequence != _changeSequence)
+            {
+                // Superseded (bs-425x): a newer notification has its own timer, and retrying here would
+                // dispose it and then settle under a sequence number that is no longer the current one,
+                // leaving the in-flight flag set for good.
+                return ReloadStep.Done;
+            }
+
+            if (generation != _generation)
+            {
+                return ReloadStep.Stale;
+            }
+        }
+
         if (attempt >= _options.MaxReadAttempts)
         {
             // Retries exhausted. Still not a validation failure -- the last valid config
             // survives. Surface it so it is visible, then wait for the next real Changed event.
-            Surface(ConfigReloadFailureReason.ReadFailed, sequence, errors);
-            return;
+            return Surface(ConfigReloadFailureReason.ReadFailed, sequence, errors, source, generation);
         }
 
         lock (_gate)
         {
-            if (_disposed)
+            if (_disposed || sequence != _changeSequence)
             {
-                return;
+                return ReloadStep.Done;
             }
 
             _pendingTimer?.Dispose();
@@ -673,9 +885,16 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
                 _options.ReadRetryDelay,
                 Timeout.InfiniteTimeSpan);
         }
+
+        return ReloadStep.Done;
     }
 
-    private void Surface(ConfigReloadFailureReason reason, long sequence, IReadOnlyList<string> errors)
+    private ReloadStep Surface(
+        ConfigReloadFailureReason reason,
+        long? sequence,
+        IReadOnlyList<string> errors,
+        FailureSource? source = null,
+        long? generation = null)
     {
         var failure = new ConfigReloadFailedEventArgs(reason, errors);
 
@@ -685,14 +904,29 @@ public sealed class HostConfigStore : IHostConfigStore, IDisposable
         {
             if (_disposed)
             {
-                return;
+                return ReloadStep.Done;
+            }
+
+            if (sequence is { } current && current != _changeSequence)
+            {
+                return ReloadStep.Done; // superseded: the newer notification's reload decides
+            }
+
+            if ((generation is { } g && g != _generation) || (sequence is null && _reloadInFlight))
+            {
+                return ReloadStep.Stale;
             }
 
             _lastFailure = failure;
-            SettleLocked(sequence);
+            _lastFailureSource = source ?? FailureSource.Unreadable;
+            if (sequence is { } own)
+            {
+                SettleLocked(own);
+            }
         }
 
         RaiseToEach(ConfigReloadFailed, failure, nameof(ConfigReloadFailed));
+        return ReloadStep.Done;
     }
 
     /// <summary>
