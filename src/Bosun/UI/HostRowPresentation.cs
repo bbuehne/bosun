@@ -77,9 +77,9 @@ public sealed record HostRowPresentation
             StatusCategory.MountFailing => ("Mount failing", "×", HostRowTone.Error),
             StatusCategory.Unreachable => ("Unreachable", "▲", HostRowTone.Warning),
 
-            // The remote could not be written. A host that is nevertheless mounted may be serving
-            // the wrong machine (bs-0tn), so it keeps the Mounted word and is flagged; one that is
-            // not mounted cannot mount at all.
+            // The remote could not be written. A host that is nevertheless mounted (its definition
+            // did not change; one that did was drained, bs-dh6n) keeps the Mounted word and is flagged;
+            // one that is not mounted is not mounted until the remote is set up.
             StatusCategory.ProvisioningFailed => mounted
                 ? ("Mounted, setup failed", "▲", HostRowTone.Warning)
                 : ("Setup failed", "×", HostRowTone.Error),

@@ -585,8 +585,188 @@ the state machine (ARCHITECTURE section 4) does not have.
 
 *Also not changed, and out of scope:* `MountSupervisor.StartAsync` adopts mounts even if a suspend action has already
 run ahead of it (`bs-j2tc`; unreachable through the orchestrator, which now queues the start before any event can arrive); and
-two config changes can still be applied out of order, which `bs-dh6n` addresses.
+two config changes can still be applied out of order, which the next amendment (`bs-dh6n`) addresses.
 
+
+### Amendment (2026-12-21, bs-dh6n): a host is mounted only through a remote known to match it, and every config change ends on the latest
+
+**Defect.** The rclone remote is named `bosun-<key>`; its hostname, port, user and identity file are written by
+`EnsureRemoteAsync`. Three things could leave a host mounting through a remote that did not match its definition:
+
+1. A provisioning failure reached the display (`ProvisioningFailuresByHost`) and nothing else. The supervisor probes the
+   hostname it holds, so after a hostname change from A to B whose `config/create` failed it probed B, deep-probed through
+   `bosun-<key>` (still A) and mounted A's files, with every state reading healthy. The startup log said "cannot mount until
+   this is fixed", which nothing made true.
+2. Each config change started its own unserialised task that provisioned and then handed its own config to the supervisor, and
+   `FragmentRewriteCoordinator` did the same with the fragment. An older change that finished last won. A failed fragment write
+   was logged once and not tried again.
+3. Provisioning on an rclone recovery used the config it read at its start, in parallel with a change; an edit saved while
+   startup was provisioning, before the config subscription, reached the supervisor but never the remotes; an edit's call that
+   failed because rcd had restarted left a stale "could not be set up" against a correct, mounted host.
+
+**Decision.**
+
+1. **One provisioning path.** `RemoteProvisioningCoordinator` is the only caller of `IRcloneRemoteProvisioner`. Startup, an
+   rclone recovery, a config change, a resume and its own retry timer all ask it. One pass runs at a time and reads the
+   store's current config when it begins. A request for *everything* cancels a pass in flight and the next pass starts from
+   the newest config; a request for *what is missing* (resume, retry) runs only for hosts not known to match. Abandoning an
+   HTTP call does not stop rcd applying it, so a later pass stops waiting for the call but not the call, and a host is
+   confirmed only when its own call returned and no call sent before it is still out. When such a call returns it asks for
+   another pass, which reads the remote back (`EnsureRemoteAsync` writes only on a difference) and rewrites it if the late
+   write changed it; only that pass confirms. A call whose outcome is unknown (an `RcloneRcTimeoutException`, a broken
+   connection, a cancellation) can still be applied after it returned, so that host is neither called nor confirmed for 30
+   seconds (three times the client's 10 s `config/create` timeout), and the retry is armed for the end of that window. Hosts
+   are called concurrently, in config order, so a slow host holds up neither the calls nor the confirmation of the others.
+   Concurrent `config/create` calls for DIFFERENT remotes cannot lose each other's writes, from rclone's source
+   (`fs/config/config.go`, `fs/config/configfile/configfile.go`, read on master, not on the installed version): a create
+   deletes the section and sets keys through `Storage.SetValue`/`DeleteSection`, each of which takes the storage mutex, then calls
+   `SaveConfig`; `Storage.Save` takes the same mutex, serialises the whole in-memory data and writes a temporary file in
+   the config directory that is renamed into place. A create is not atomic as a whole (another create's `Save` can write
+   its section half-built), but each create ends with its own `Save` after its own last change, and the later of two final
+   saves follows both, so the file ends holding both. Calls for the SAME remote are the late-write case above, which the
+   read-back handles. Not proved: that the installed rclone matches master here.
+   What cannot be proved: a request rcd holds for longer than the window, or never answers. The host then stays refused
+   (nothing is confirmed while its own call is out), and is released by the retry after the window or by an rcd restart, which
+   ends every request the old process held.
+2. **A ledger the supervisor reads.** What the coordinator learns goes into a `RemoteLedger`: per host, the definition (the
+   four fields `IsMountAffectingChange` compares) the remote was last confirmed to hold, or the reason it could not be set up.
+   `MountSupervisor` refuses a host unless the ledger confirms the definition *the supervisor holds for that host*. The check is
+   in `TryBeginMountAsync`, the one route into `Mounting`, so it covers the persistent auto-mount, retry, resume, network
+   change, tier change, the remount record and an on-demand click (which fails loudly, as the other refusals do). It is made
+   before the deep probe, and again after it, immediately before `mount/mount` (a deep probe takes up to the probe timeout, and
+   a rewrite may begin meanwhile). A mount abandoned there takes the existing `Mounting -> Draining` edge with a new
+   `DrainCause.RemoteNotReady`, counts no failure and spends no backoff. A refusal before `Mounting` leaves the host in `Ready`:
+   a guard, not a transition. No state was added. The reason reaches the host's row through the existing
+   `ProvisioningFailuresByHost` and rung 3b of `StatusDerivation`.
+3. **Why the ledger is shared state and not a supervisor command.** A command runs when the supervisor's channel reaches it,
+   which can be after a start that is still probing hosts. A verdict that arrives only then can be stale at the moment a mount
+   is decided. The ledger is read fresh at every gate.
+4. **Fail closed.** A host with no entry is refused. Before any call that may rewrite a host's remote the host is marked
+   unknown, so a call that is abandoned or lost leaves the host refused. A pass that was cancelled, or that began under an
+   rcd that has since been declared gone, records nothing. When rcd is not healthy the ledger is cleared at once: rcd runs
+   with `--config <rclone.conf>`, so a restarted rcd reads the remotes Bosun last wrote from disk, which may be an address Bosun
+   has since replaced, and nothing recorded about the old process says otherwise. The answer never depends on rclone's reported
+   status, which can lag a process that already answers. There is no exception: the check before the deep probe and the check
+   right before `mount/mount` both refuse a host whose remote is not confirmed, whatever rclone reports. (A version that skipped
+   the first while rcd was reported down was tried and withdrawn: the second then refused, the abandoned attempt re-enabled the
+   persistent host, and it began again with nothing to wait for, inside one supervisor command, so a flood of deep probes.
+   The check before the probe is what makes an abandoned attempt rest: it reads the same ledger and refuses.)
+5. **Retry.** A pass that leaves a host unconfirmed arms a timer on the injected clock, paced by `global.backoff_seconds`.
+   Any other request restarts the ladder and runs at once. A success opens the host's gate and the supervisor mounts it
+   without user action: the ledger's `Changed` event queues one sweep on the channel, and every config change ends with the same
+   sweep (the ledger can be confirmed for a definition before the supervisor has heard of it).
+6. **Config changes are applied to the supervisor as "apply the latest".** `ApplyLatestConfigAsync` reads the store's current
+   config when the channel runs it, so the order of events cannot put an older config after a newer one. The orchestrator no
+   longer provisions before it hands a change over: the gate, not the ordering, is what stops a renamed host remounting
+   through its old remote (this replaces the ordering rule of `bs-0tn`).
+7. **The Terminal fragment** is written by one loop that reads the store's current config at each write and writes again if
+   another request arrived meanwhile. A failed write is retried on the same ladder, `Fault` and `FaultChanged` report it, and
+   a later success clears it.
+8. **Already-mounted hosts.** A mounted host whose definition has not changed is not drained because re-provisioning failed.
+   A host whose connection details changed is drained first, as before, and is mounted again only once the new definition
+   is confirmed.
+9. **Suspend (I8, ADR-023).** Nothing here waits on the supervisor's channel or delays the suspend's gate close or drain.
+   Provisioning runs outside the channel; a resume asks for *what is missing* and returns.
+
+**Residual risks, stated.**
+
+*The window between the last gate check and rcd reading the remote.* The supervisor checks the ledger immediately before
+sending `mount/mount`, but rcd reads the remote when it handles the call. If a write that changes the definition lands in
+between, rcd mounts under the new definition while the supervisor's `host.Config` is still the old one until it applies the
+change. That mount is drained when the change is applied (connection details changed), so the exposure is the time between
+the two, not an unbounded one. Closing it fully would need the supervisor to hold the remote still across the call.
+
+*An abandoned HTTP call can still be applied by rcd.* See decision 1.
+
+*Gap 1 narrows but remains.* The mounting-availability gate is a supervisor command and can still be queued behind a long start.
+The start can therefore reach a host while rcd is down, and the ledger (cleared when rcd was reported unhealthy) refuses it
+before any deep probe, so such a host is not probed at all and rests in Ready until the ledger confirms it.
+
+*A request rcd holds longer than the window, or never answers.* See decision 1. Bosun cannot tell it from one that was never
+received; it chooses the refusing side.
+
+*A mounted host may keep running with a stale remote after an rcd restart until the supervisor reconciles.* Unchanged; the
+orchestrator's rclone reconcile (ADR-020) handles it.
+
+**Alternatives considered.** *Provision first, then hand the config over (the `bs-0tn` order), now serialised:* it keeps a
+slow provisioning call ahead of every change and cannot protect a recovery, a retry or a startup edit, which do not pass
+through that ordering. *A new `RemoteNotReady` state:* a reason on `Ready` and an existing edge carry it, and a state would
+need every transition-table consumer updated. *Supervisor commands for the verdicts:* see decision 3.
+
+**Tests.** Independent: `Hosting/Independent/StartupWindow/ConfigChange*SpecTests` (overlapping provisioning, an edit before
+the supervisor starts). Own: `RemoteLedgerTests`, `RemoteGateTests`, `RemoteProvisioningCoordinatorTests`,
+`FragmentRewriteSerializationTests` and three cases in `StartupOrchestratorTests`.
+
+### Amendment 2 (2026-12-21, bs-dh6n): calls are tracked one by one, a slow host holds up nothing, and the defects independent testing found
+
+Independent tests of the amendment above found eight defects. Where this amendment differs from decisions 1 and 5 above,
+this one governs.
+
+1. **A call may confirm a host only if no other call for that host that writes something different was open at any moment
+   between this call's start and its return.** The overlap is recorded when calls start (each open call, and the new one, is
+   marked), not inferred when the call returns; an older write that lands and returns between the newer call's start and its
+   return is therefore seen. A call that was overlapped confirms nothing. When the last call open for the host returns,
+   and any of them went unconfirmed, the remote is read back by a call that ran alone (`EnsureRemoteAsync` writes only on a
+   difference) and only that call confirms. Two calls that write the same four fields do not overlap in this sense: the order
+   they land in cannot change the remote, so the read-back would only repeat what is known. (The first version marked every
+   overlap and made a restart during the first provisioning cost a third call per host.) A call that ran alone but was
+   superseded, or was sent to an rcd that has since been replaced, asks for no read-back of its own: the request that took over does.
+2. **Calls are counted whatever rcd they were sent to** (`bs-dh6n` D2). A call still connecting when rcd was replaced can be
+   served by the new process, so the overlap rule, the read-back and the 30 s window include calls from an earlier rcd. Calls that
+   are not about the remote itself are the exception, and only one kind: a connection that broke when the call was sent to a
+   healthy rcd that has since stopped being healthy or been replaced ended with the process it was connected to and opens no
+   window. A call sent while rcd was not healthy may have reached the one that is starting, so it opens one if its
+   connection breaks; a connection that was never made (refused) opens none, because nothing was sent. A timeout or a
+   cancellation opens a window whatever the generation or the health. *Why a host cannot be refused for ever*, from reading
+   `RcloneClient.PostAsync`: every call has an explicit timeout (`ConfigTimeout` 10 s for `config/get` and
+   `config/create`, driven by a `TimeProvider` timer) and shutdown cancellation; `EnsureRemoteAsync` is a get then a create, so a
+   call settles within about 20 s and the 30 s window follows it. No untimed path was found. (rcd itself may still hold a
+   request for longer, see the residual risks above.)
+3. **A pass sends its calls and returns; it does not wait for them.** Each call settles itself: it records its own result,
+   asks for the read-back, and re-arms the retry, all under the coordinator's lock. A host's retry is armed when that host's own
+   call settles, not when the whole pass has, so one slow host delays no other host's retry. The retry ladder advances only
+   when a new timer is armed for a failure; hosts with a call out are not counted when it is armed.
+4. **A host removed from config and put back while its drive is still coming down is supervised again** (this also existed
+   before bs-dh6n; it is in scope because removal-and-undo is exactly what a config edit does). Removing a host that is
+   already draining upgrades the drain's cause to `ConfigRemoved`, which makes the end of the drain evict it, and nothing later
+   names the host again. When a config change that has the host arrives while such a drain runs, the drain becomes an
+   ordinary one (`DrainCause.ConfigChanged`), the host is enabled as a host that was added is, and the change is applied as
+   for any host (the newest definition when the drain ends). A host the newest config does not have is evicted as before.
+   The decision is made from the config the supervisor was last given, not from why the drain began; no state was added.
+   (Deciding at the end of the drain from `IHostConfigStore.Current` was tried and withdrawn: `ConfigChangedAsync` applies
+   the config it is passed, which may be newer than the store's, and five existing tests say so.)
+5. **`FragmentRewriteCoordinator`'s loop ends in one place, under one lock.** It cleared its running flag, released the lock and
+   cleared it again in a `finally`, so a change arriving between could start a second loop. Only the `finally` ends a loop now,
+   and it decides, under the lock, whether to end or to go round again.
+6. **An ADR-022 remount record is put back, with its original deadline, when its attempt is abandoned for a remote that is not
+   confirmed.** The attempt spent the record "however it ends", which lost the user's drive for a reason that belongs to Bosun, not
+   to the host: it is the same kind of local obstacle as the ones ADR-022's 2026-11-01 amendment keeps a record through. Only the
+   abandonment at the check right before `mount/mount` (`DrainCause.RemoteNotReady`) restores it. A deep probe that really
+   fails, and a `mount/mount` that fails, still spend the record, and a user unmount, a mode change and a removal still clear
+   it. The deadline is not touched at any point, so the record still expires ten minutes after the resume.
+7. **A subscriber of `ReadinessChanged` that throws cannot leave the rclone reconcile loop marked as running.** Each subscriber
+   is invoked on its own inside a handler guard, and the status handler starts the loop in a `finally`.
+8. **Startup and an rclone recovery no longer wait for every host's call before mounting begins.** The ledger already refuses
+   an unconfirmed host one by one, and its `Changed` event sweeps a host in the moment it is confirmed, so the wait only made
+   every host wait for the slowest one. Startup requests the pass and goes on. The recovery requests it, opens the gate, and
+   only then waits for *its own round's* calls (`RequestRoundAsync`, not the older calls still out) before it looks at the
+   next restart, so restarts that pile up behind a slow round cost one more round together (`bs-k4yc`).
+   *Consequence, stated:* a host whose remote is confirmed before a fault or restart arrives can already be mounting, which
+   `bs-k4yc`'s `A_fault_during_the_first_provisioning_is_shown_and_mounts_nothing_until_the_recovery` does not allow for, so that
+   test is a race (see the report on bs-dh6n). A mount cut short by the restart ends as the existing drain does; when rcd is
+   restarted, a drain that is waiting out its retry timer is taken at once (`OnRcloneRestartedAsync`), because the new process
+   holds nothing the old one did.
+9. **`GetSnapshot` can be called from any thread.** `MountSupervisor.hosts` is written only on the channel, but the snapshot
+   enumerated it from other threads and could throw "collection was modified". Writes and the snapshot's copy take one lock; the
+   channel's own reads need none. (Found because mounting now begins while startup is still running.)
+
+**Not proved.** That the installed rclone matches rclone's master in the way decision 1 relies on (concurrent `config/create`
+for different remotes). That rcd never holds a request for longer than the 30 s window. That 30 s is anything more than a margin
+over the client's 10 s timeouts.
+
+**Tests.** Independent: `Hosting/Independent/RemoteProvisioning/*`. Own: `RemoteProvisioningCoordinatorTests` (same-definition
+overlap, a round's own completion, a timeout after the replacement), `RemoteGateTests` (the remount record, the put-back host,
+the restart nudge, the snapshot).
 
 ---
 
@@ -2491,6 +2671,14 @@ record that is not waiting (the first probe resolved it) never meets the limit.
 **Note (2026-11-02, `bs-brb`):** the Context's "closing the lid" is the laptop-era phrasing
 ADR-001's amendment retracted. On the desktop this runs on, the event is the machine going to
 sleep; the Decision is unchanged.
+
+### Note (2026-12-21, `bs-dh6n`): a remote that is not confirmed is one more local obstacle
+
+Decision 5 lists "the remount itself" among what clears the record, and the code spent it at the start of every attempt.
+An attempt that is abandoned right before `mount/mount` because the host's rclone remote is not confirmed for its definition
+(ADR-012, amendment of 2026-12-21) is not the remount: Bosun's own state stopped it, as it does when mounting is unavailable or
+rcd did not answer (the 2026-11-01 amendment). The record is put back with the deadline it had. A deep probe or `mount/mount`
+that really fails still spends it. The Decision text above is unchanged.
 
 ---
 

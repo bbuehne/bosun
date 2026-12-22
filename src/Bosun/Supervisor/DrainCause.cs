@@ -69,4 +69,12 @@ public enum DrainCause
     /// <see cref="Automatic"/>; separate only so the tray does not toast an unmount the user's own
     /// edit caused (bs-p97). A host REMOVED from config is <see cref="ConfigRemoved"/>.</summary>
     ConfigChanged,
+
+    /// <summary>bs-dh6n: the host's rclone remote stopped being known to match its definition after the
+    /// pre-mount deep probe passed and before <c>mount/mount</c> was sent, so the mount was abandoned
+    /// (<c>Mounting -&gt; Draining</c>; nothing was mounted). Not a mount failure: nothing is counted and no
+    /// backoff is spent. Re-enabled like <see cref="Automatic"/>, and the host then waits in
+    /// <c>Ready</c> for the remote to be confirmed. Separate from <see cref="Automatic"/> only so the
+    /// log and the transition history say why.</summary>
+    RemoteNotReady,
 }

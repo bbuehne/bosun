@@ -304,7 +304,8 @@ internal sealed class WorldRclone(Tape tape, Checkpoints checkpoints) : IRcloneC
         }
     }
 
-    private static HttpRequestException Refused() => new("no rcd is listening");
+    private static HttpRequestException Refused() =>
+        new(HttpRequestError.ConnectionError, "no rcd is listening");
 
     /// <summary><c>bosun-nas:/srv/share</c> to <c>nas</c>.</summary>
     private static string HostOf(string fs) => fs["bosun-".Length..fs.IndexOf(':', StringComparison.Ordinal)];

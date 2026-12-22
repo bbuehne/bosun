@@ -35,6 +35,10 @@ internal sealed class FakeProbe : IProbe
     /// <see cref="IProbe.ProbeMountedAsync"/> (<c>vfs/refresh</c> in production).</summary>
     public List<string> MountedProbeCalls { get; } = [];
 
+    /// <summary>Runs when a pre-mount deep probe is made, before its result is returned: what happens to the
+    /// world while that probe is in flight (bs-dh6n).</summary>
+    public Action<string>? OnPreMountProbe { get; set; }
+
     public void SetDefaultShallow(ShallowProbeOutcome outcome) => defaultShallowOutcome = outcome;
 
     public void SetDefaultDeep(DeepProbeOutcome outcome) => defaultDeepOutcome = outcome;
@@ -104,6 +108,7 @@ internal sealed class FakeProbe : IProbe
     public Task<DeepProbeResult> ProbeDeepAsync(string hostKey, TimeSpan timeout, CancellationToken cancellationToken)
     {
         PreMountProbeCalls.Add(hostKey);
+        OnPreMountProbe?.Invoke(hostKey);
         return NextDeep(hostKey);
     }
 

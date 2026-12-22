@@ -179,6 +179,25 @@ be left unpolled, a **mounted** host never is — for either probe. See §4 rule
 Owns the state machine in §4. The only component permitted to call
 `mount/mount` and `mount/unmount`.
 
+### Provisioning the rclone remotes (`bs-dh6n`)
+`RemoteProvisioningCoordinator` (in `StartupOrchestrator`'s wiring) is the only caller of
+`IRcloneRemoteProvisioner`. Startup, an rclone recovery, a config change, a resume and its own
+retry timer all go through it, always from the store's current config. A pass sends its calls and
+returns; it does not wait for them, so no call, and no host, delays another. A request for
+everything stops the waits of the passes already under way (the calls themselves are not
+cancelled: rcd may still apply them); a request for what is missing (resume, retry) only touches
+hosts not known to match. Each call settles itself. A host is confirmed only when no other call
+for it that writes something different was open at any moment between this call's start and its
+return (recorded as calls start); otherwise it is read back by a call that ran alone once the last
+one has returned. A call whose outcome is unknown (a timeout, a cancellation, a connection that
+broke after the request went out), from whatever rcd it was sent to, keeps the host unconfirmed for
+30 seconds after it returned. The one exception is a connection that broke because the rcd it went to
+is gone: the call was sent while rcd was healthy, and rcd has since stopped being so or been replaced. What it learns goes into the `RemoteLedger` that `MountSupervisor`
+reads (§4 rule 1a): a host is mounted when its own remote is confirmed, and startup and an rclone
+recovery do not wait for the slowest host before that can happen. Failures are retried per host on
+`global.backoff_seconds`, on the injected clock; any other request restarts that ladder. It never
+holds the supervisor's channel. (ADR-012's amendments of 2026-12-21.)
+
 ### `IFragmentWriter`
 Serialises the host list to Windows Terminal's fragment schema at
 `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\Bosun\bosun.json`.
@@ -210,6 +229,11 @@ letting Terminal derive one from `display_name` — otherwise renaming a host
 silently orphans the user's per-profile customisation. Also ADR-013.
 
 wrapped in the reconnect loop script if `session.reconnect = true`.
+
+`FragmentRewriteCoordinator` keeps the file current: one loop writes one config at a time, reading
+the store's current config at each write, so the file ends as the newest config whatever order
+changes arrived in. A write that fails is retried on `global.backoff_seconds` and reported
+(`Fault`, shown through `StartupReadiness`) until one succeeds (`bs-dh6n`).
 
 ### `ISessionMonitor`
 Enumerates `ssh.exe` processes, resolves their command lines via CIM, and
@@ -436,6 +460,30 @@ right before building any UI.
    completes, and an on-demand mount request is refused with the reason. The configuration
    validator already forbids two hosts sharing a letter; this closes the window while an
    edit moves one host's letter to another's and the first drain has not finished.
+1a. **Entering `Mounting` also requires that the host's rclone remote is known to match
+   the definition the supervisor holds for the host** (`bs-dh6n`, ADR-012's amendment of
+   2026-12-21). The remote `bosun-<key>` carries the hostname, port, user and identity
+   file; if its rewrite failed after an edit, the probe would reach the new machine while
+   the mount served the old one. A `RemoteLedger`, written by the provisioning path and read
+   fresh by the supervisor (not delivered as a command, which could arrive after the
+   decision it was meant for), says which definition each remote is confirmed for. The
+   check is in `TryBeginMountAsync`, so it covers every route: the persistent auto-mount,
+   the retry, resume, a network change, a tier change, the remount record and an on-demand
+   click (which fails loudly with the reason). It is made before the deep probe and again
+   right before `mount/mount`; a mount abandoned at the second check takes
+   `Mounting -> Draining` (`DrainCause.RemoteNotReady`), counts no failure and spends no
+   backoff, and an ADR-022 remount record held by the attempt is put back with its
+   original deadline. A refusal before `Mounting` leaves the host in `Ready` (a guard, not a
+   transition); the ledger confirming the host brings a persistent one back without user
+   action, and a remount record is kept while the remote is the obstacle. A host that is
+   already mounted and whose definition has not changed is not drained because
+   re-provisioning failed; one whose connection details changed is drained, then mounted
+   again once the new definition is confirmed. Both checks, the one before the deep probe and the one right before `mount/mount`,
+   refuse an unconfirmed host whatever rclone reports (its status can lag a process that
+   already answers); the first is also what makes an abandoned attempt rest in `Ready` instead
+   of beginning again. A host is confirmed only when no earlier write for its remote could still land
+   (the provisioning section in §3).
+
 2. Entering `Mounting` triggers a deep probe (`operations/list` on the mount's
    own fs string, §3 `IProbe`). Deep probe failure routes to `Draining`, not to
    `Mounted`.
@@ -1124,6 +1172,12 @@ release a hung probe or rc call) run on the thread pool, not on that thread. Eve
 state change a cancelled tick would have made is made by nobody; the tick sees its
 token cancelled on the channel and discards its result there.
 
+Config changes are applied with `ApplyLatestConfigAsync`: the command reads the store's
+current config when the channel runs it, so an older change cannot be applied after a newer
+one. Provisioning runs outside the channel (§3) and shares only the `RemoteLedger` with it:
+a thread-safe object whose `Changed` event queues one sweep on the channel. Nothing in it waits
+on the channel, so it cannot delay a suspend.
+
 ## 6. Failure modes to design against
 
 | Failure | Required behaviour |
@@ -1133,6 +1187,7 @@ token cancelled on the channel and discards its result there.
 | `rclone rcd` dies | Detect via health check, restart it, reconcile mounts from scratch. |
 | `rclone rcd` alive (answers `core/version`, `rc/noopauth`) but its mount calls hang, with no drain under way | Detected by 3 consecutive reconciliation `mount/listmounts` timeouts (not counted while any host is draining; that is the row below's case): the Degraded `rclone.mount-calls-stuck` health issue (banner leads with Restart rclone) and one automatic rclone restart, at most one per 10 minutes shared with the stuck-drain restart, never while suspended. Mounted drives keep working meanwhile (`vfs/*` takes no lock). See §4 rule 4 and ADR-020's `bs-92d` amendment. |
 | `rclone rcd` orphaned by a dead Bosun, still holding the rc port | Prevented by the Job Object; if one survives anyway (the few ms before assignment), the next launch kills it when its command line is exactly Bosun's own and it runs as the current user. Otherwise the port holder is reported by PID and image path. The fault text names the real cause (HTTP 401, exit code, port holder), never a generic "did not respond". See ADR-020 §1-2. |
+| A host's rclone remote cannot be rewritten after an edit (or after rcd restarted) | The host is not mounted or remounted until the remote is confirmed for the definition the supervisor holds (§4 rule 1a); no deep probe is made either, whatever rclone reports. A remote's file (`rclone.conf`) outlives rcd, so a restarted rcd is not assumed to hold the current definition. The reason is on the host's row; other hosts are unaffected. Provisioning is retried on `global.backoff_seconds` and promptly after an rclone recovery, a resume or a config change, and the host mounts when it succeeds. A host that is already mounted with an unchanged definition is left alone. |
 | WinFsp not installed | Detect at startup, show an actionable message, disable all mount features, leave terminal features working. |
 | Drive letter already in use | Refuse the mount, surface the conflict in the tray, do not silently pick another letter. rclone is what refuses (`mountpoint path already exists: P:`); the supervisor recognises that text (`DriveLetterInUseFailure`, `bs-7nc`) and the window reads "P: is already in use by something else on this PC. Free the letter or choose another drive for this host." It is an ordinary mount failure on the mount-retry ladder, so it retries and mounts once the letter is free. Bosun does not check the letter itself first: asking Windows about a disconnected `net use` letter can block. The wording is read from rclone's source, not observed. |
 | `mount/mount` succeeds but the drive is not `DriveType.Network` (rclone accepted `network_mode` and stopped honouring it; the drive is presented as a fixed disk) | Treat as a failed mount: drain and unmount, record the reason on the host, show it in the window and tray as a mount failure. Never keep a fixed-disk presentation of an SFTP mount. See §4 rule 2a (`bs-dtk`). |

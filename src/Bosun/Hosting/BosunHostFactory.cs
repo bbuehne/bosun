@@ -221,7 +221,8 @@ public static class BosunHostFactory
         builder.Services.AddSingleton(sp => new FragmentRewriteCoordinator(
             sp.GetRequiredService<IFragmentWriter>(),
             sp.GetRequiredService<IHostConfigStore>(),
-            sp.GetRequiredService<ILogger<FragmentRewriteCoordinator>>()));
+            sp.GetRequiredService<ILogger<FragmentRewriteCoordinator>>(),
+            sp.GetRequiredService<TimeProvider>()));
 
         // RcloneProcessService owns the one long-lived `rclone rcd` child (Invariant I3/I4;
         // docs/ARCHITECTURE.md §2). Registered as a resolvable singleton -- NOT via

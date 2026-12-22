@@ -142,6 +142,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         Channel.CreateUnbounded<Func<CancellationToken, Task>>();
 
     private readonly Dictionary<string, HostRuntime> hosts = new(StringComparer.Ordinal);
+    private readonly object hostsGate = new();
 
     private GlobalConfig global = new();
     private bool started;
@@ -220,6 +221,17 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// <see cref="runningTick"/>.
     /// </summary>
     private CancellationTokenSource? runningBaselineSample;
+
+    /// <summary>bs-dh6n: what is known about each host's rclone remote, or null when nobody attached a ledger
+    /// (<see cref="AttachRemoteLedger"/>), in which case remotes are not checked. Read on the channel thread
+    /// and written by whoever provisions, on any thread: the ledger is thread-safe and its answer is read
+    /// fresh at every gate, which is the point (a verdict that arrived by command could be stale at the
+    /// moment a mount is decided).</summary>
+    private RemoteLedger? remoteLedger;
+
+    /// <summary>bs-dh6n: a sweep after the ledger opened a gate is queued and has not begun yet, so a pass
+    /// that confirms ten hosts queues one sweep, not ten.</summary>
+    private int remoteSweepQueued;
 
     private bool loggedFailuresBeforeUnmountClamp;
 
@@ -526,13 +538,16 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         foreach (var (key, hostConfig) in configStore.Current.Hosts)
         {
-            hosts[key] = new HostRuntime
+            lock (hostsGate)
             {
-                Key = key,
-                Config = hostConfig,
-                State = MountState.Disabled,
-                AdministrativelyEnabled = hostConfig.Mount.Mode != MountMode.None,
-            };
+                hosts[key] = new HostRuntime
+                {
+                    Key = key,
+                    Config = hostConfig,
+                    State = MountState.Disabled,
+                    AdministrativelyEnabled = hostConfig.Mount.Mode != MountMode.None,
+                };
+            }
         }
 
         // Crash recovery: adopt-or-clear BEFORE anything else touches a host's state
@@ -574,8 +589,19 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         return Task.CompletedTask;
     }, cancellationToken);
 
+    /// <summary>The hosts as of now, for a caller on another thread: the channel is the only writer of
+    /// <see cref="hosts"/> (a host is added and removed there), and a plain dictionary may not be enumerated while
+    /// that happens. Every write takes the same lock; the channel's own reads of it need none.</summary>
+    private List<HostRuntime> HostsSnapshot()
+    {
+        lock (hostsGate)
+        {
+            return [.. hosts.Values];
+        }
+    }
+
     public IReadOnlyList<HostMountSnapshot> GetSnapshot() =>
-        hosts.Values
+        HostsSnapshot()
             .Select(h => new HostMountSnapshot
             {
                 HostKey = h.Key,
@@ -635,6 +661,14 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             if (!mountingAvailability.IsAvailable)
             {
                 throw new MountingUnavailableException(hostKey, mountingAvailability.Cause!.Value, mountingAvailability.Reason!);
+            }
+
+            // bs-dh6n: the rclone remote of this host is not known to match its definition (it could not be
+            // written, or has not been yet). Refused loudly, with the reason, for the same rule-8 reason and
+            // before UserParked is touched. TryBeginMountAsync holds the line for every other route.
+            if (RemoteRefusal(host) is { } remoteRefusal)
+            {
+                throw new MountRequestRefusedException(hostKey, remoteRefusal);
             }
 
             // bs-7nc: another host is still unmounting this host's drive letter. Refused loudly, as ADR-014
@@ -1275,6 +1309,19 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 Volatile.Write(ref userRestartMarkExpiresTicks, 0);
             }
 
+            // bs-dh6n: a drain whose unmount found the old rcd gone is waiting out its retry timer. The new
+            // process holds nothing the old one did, so the step is taken now, once, for this event. A mount
+            // the drain began for is not sent (the mount abandoned for a remote that is not confirmed yet, and
+            // the one the restart cut short, are in this state).
+            foreach (var waiting in hosts.Values
+                .Where(h => h.State == MountState.Draining && h.ProbeTimer is not null)
+                .ToList())
+            {
+                waiting.ProbeTimer!.Dispose();
+                waiting.ProbeTimer = null;
+                await AttemptDrainStepAsync(waiting, ct).ConfigureAwait(false);
+            }
+
             // ADR-022 amendment: the caller reports rcd healthy again, which is the "rcd answers
             // again" signal for a remount record held back by a failed core/version gate. Confirm it
             // with the same call the gate uses rather than taking the report on trust.
@@ -1326,8 +1373,98 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     public Task ConfigChangedAsync(BosunConfig newConfig, CancellationToken cancellationToken = default) =>
         EnqueueAndWait(ct => ApplyConfigChangeAsync(newConfig, ct), cancellationToken);
 
+    /// <summary>
+    /// bs-dh6n: applies whatever configuration the store holds WHEN THE SUPERVISOR GETS TO IT, not a
+    /// snapshot taken when the caller queued the command. Two edits that arrive back to back, or an edit and
+    /// the start that reads the newest config itself, can therefore never be applied in the wrong order: every
+    /// queued command reads the same, newest value, and applying a config the supervisor already holds changes
+    /// nothing. <see cref="ConfigChangedAsync"/> keeps its meaning (apply this one) for callers that have a
+    /// specific config in hand.
+    /// </summary>
+    public Task ApplyLatestConfigAsync(CancellationToken cancellationToken = default) =>
+        EnqueueAndWait(ct => ApplyConfigChangeAsync(configStore.Current, ct), cancellationToken);
+
+    /// <summary>
+    /// bs-dh6n: from now on a host mounts only through a remote the <paramref name="ledger"/> says is known to
+    /// match the definition this supervisor holds for it (<see cref="RemoteRefusal"/>), at every route into
+    /// <c>Mounting</c> and again right before <c>mount/mount</c>. Call before the supervisor's start is queued.
+    /// A supervisor nobody calls this on does not check remotes (every test of the state machine alone).
+    /// </summary>
+    public void AttachRemoteLedger(RemoteLedger ledger)
+    {
+        ArgumentNullException.ThrowIfNull(ledger);
+        var previous = Interlocked.Exchange(ref remoteLedger, ledger);
+        if (previous is not null)
+        {
+            previous.Changed -= OnRemoteLedgerChanged;
+        }
+
+        ledger.Changed += OnRemoteLedgerChanged;
+    }
+
+    /// <summary>Why <paramref name="host"/> may not be mounted through its remote right now, or null. The one
+    /// place the rule lives; every caller below reads it fresh.</summary>
+    private string? RemoteRefusal(HostRuntime host) =>
+        Volatile.Read(ref remoteLedger)?.RefusalFor(host.Key, RemoteDefinition.Of(host.Config));
+
+    /// <summary>The ledger opened a gate (any thread). Queued, so it runs on the channel, behind whatever the
+    /// supervisor is doing, in order.</summary>
+    private void OnRemoteLedgerChanged()
+    {
+        if (Interlocked.Exchange(ref remoteSweepQueued, 1) == 1)
+        {
+            return;
+        }
+
+        Enqueue(async ct =>
+        {
+            Volatile.Write(ref remoteSweepQueued, 0);
+            await SweepRemoteGatedHostsAsync("its rclone remote is confirmed", ct).ConfigureAwait(false);
+        });
+    }
+
+    /// <summary>
+    /// The persistent hosts the remote gate kept in <c>Ready</c>, and the on-demand remount records it kept,
+    /// get their attempt now. Run when the ledger opens a gate and after every config change (the gate
+    /// compares the ledger with the definition THIS supervisor holds, so applying a config can open it
+    /// too: the ledger was confirmed for the new definition first, and the supervisor learned it second).
+    /// Each host still goes through <see cref="TryBeginMountAsync"/>: state, suspend, availability,
+    /// drain-at-letter and the remote gate again, then the deep probe (I1).
+    /// </summary>
+    private async Task SweepRemoteGatedHostsAsync(string trigger, CancellationToken ct)
+    {
+        if (!started || Volatile.Read(ref remoteLedger) is null)
+        {
+            return;
+        }
+
+        foreach (var host in hosts.Values
+            .Where(h => h.State == MountState.Ready
+                && h.Config.Mount.Mode == MountMode.Persistent
+                && h.AdministrativelyEnabled
+                && !h.UserParked
+                && RemoteRefusal(h) is null)
+            .ToList())
+        {
+            if (StopForPendingSuspend("Remote sweep", $"mounting {host.Key} and the hosts after it"))
+            {
+                break;
+            }
+
+            await TryBeginMountAsync(host, trigger, ct).ConfigureAwait(false);
+        }
+
+        await SweepDeferredRemountsAsync(trigger, ct).ConfigureAwait(false);
+    }
+
     public async ValueTask DisposeAsync()
     {
+        var ledger = Volatile.Read(ref remoteLedger);
+        if (ledger is not null)
+        {
+            ledger.Changed -= OnRemoteLedgerChanged;
+        }
+
         reconciliationTimer?.Dispose();
         foreach (var host in hosts.Values)
         {
@@ -1922,7 +2059,10 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             return;
         }
 
-        if (MountingSuspended || !mountingAvailability.IsAvailable || !rcdAnswering)
+        // bs-dh6n: a remote not known to match is one more local obstacle of the same kind: it says nothing
+        // about whether the user still wants the drive, and the ledger opening sweeps the record.
+        var remoteRefusal = RemoteRefusal(host);
+        if (MountingSuspended || !mountingAvailability.IsAvailable || !rcdAnswering || remoteRefusal is not null)
         {
             logger.LogInformation(
                 "Keeping the remount record for {HostKey} ({Trigger}): {Gate}; the host will be re-probed once " +
@@ -1931,7 +2071,8 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 trigger,
                 MountingSuspended ? "the system is suspended"
                     : !mountingAvailability.IsAvailable ? $"mounting is unavailable ({mountingAvailability.Reason})"
-                    : "rclone rcd did not answer core/version");
+                    : !rcdAnswering ? "rclone rcd did not answer core/version"
+                    : remoteRefusal);
             return;
         }
 
@@ -1975,7 +2116,8 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             .Where(h => h.RemountAfterResume
                 && h.AdministrativelyEnabled
                 && h.Config.Mount.Mode == MountMode.OnDemand
-                && h.State is MountState.Ready or MountState.Unreachable)
+                && h.State is MountState.Ready or MountState.Unreachable
+                && RemoteRefusal(h) is null)
             .ToList())
         {
             // bs-5ga.1: a skipped host keeps its remount record (the suspend action leaves records in
@@ -2288,6 +2430,22 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             return;
         }
 
+        // bs-dh6n: the host's rclone remote is not known to match the definition held here. Mounting
+        // would serve whatever the remote still says (a hostname changed from A to B and the rewrite
+        // failed: B is probed, A is mounted), and the user would read and write the wrong machine with
+        // every state looking healthy. Refused before Mounting and before any deep probe, whatever rclone reports
+        // (its status can lag a process that already answers), and again after the deep probe below. The host
+        // stays Ready, which is a guard and not a transition; the ledger
+        // opening (OnRemoteLedgerChanged) brings a persistent host back, a click brings an on-demand one.
+        if (RemoteRefusal(host) is { } remoteRefusal)
+        {
+            logger.LogInformation(
+                "Not mounting {HostKey} ({Trigger}): {Refusal}; staying {State} -- it is mounted once its rclone " +
+                "remote is confirmed (Bosun keeps retrying the provisioning)",
+                host.Key, trigger, remoteRefusal, host.State);
+            return;
+        }
+
         // bs-7nc: the drive letter is still held by another host's drain. A drain retries its unmount by
         // letter alone and verification (IsListed) ignores the fs, so a mount made now at that letter could
         // be unmounted by the other host's next retry -- or be mistaken for the old mount and confirm its
@@ -2305,9 +2463,13 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         host.MountHeldForDrainingLetter = false;
 
-        // ADR-022: the remount record is spent by the mount attempt itself, however it ends. A
-        // remount whose own deep probe or mount/mount fails while mounting IS available is not
-        // retried, and a click that mounts the host while a record waits supersedes the record.
+        // ADR-022: the remount record is spent by the mount attempt itself. A remount whose own deep probe or
+        // mount/mount fails while mounting IS available is not retried, and a click that mounts the host while a
+        // record waits supersedes the record. One way an attempt ends does not spend it (bs-dh6n, ADR-012
+        // amendment): the attempt abandoned below because the rclone remote is not confirmed. That obstacle is
+        // Bosun's own, not the host's, and it is the same kind as the ones the ADR-022 amendment keeps a record
+        // through, so the record goes back with the deadline it had (nothing here touches the deadline).
+        var heldRemountRecord = host.RemountAfterResume;
         host.RemountAfterResume = false;
 
         SetState(host, MountState.Mounting, trigger);
@@ -2388,6 +2550,30 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 host.Key, trigger);
             await BeginDrainAsync(
                 host, "system suspend pending: mount abandoned before mount/mount", DrainCause.Suspend, ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        // bs-dh6n: the last check before mount/mount, which once sent is never cancelled. The deep probe
+        // above took time; a rewrite of this host's remote may have begun or failed meanwhile, and the
+        // probe may have listed the old one. Nothing awaits between this line and the call. The mount is
+        // abandoned on the existing Mounting -> Draining edge, as the suspend branch above does: not a
+        // mount failure (nothing counted, no backoff). A persistent host is re-enabled and mounted once the
+        // remote is confirmed; an on-demand host's click is not remembered, and the next click is refused
+        // with the reason.
+        if (RemoteRefusal(host) is { } remoteRefusalAfterProbe)
+        {
+            logger.LogWarning(
+                "Abandoning the mount of {HostKey} ({Trigger}): its deep probe passed but {Refusal}; mount/mount " +
+                "is not sent (bs-dh6n)",
+                host.Key, trigger, remoteRefusalAfterProbe);
+            if (heldRemountRecord && host.Config.Mount.Mode == MountMode.OnDemand)
+            {
+                host.RemountAfterResume = true;
+            }
+
+            await BeginDrainAsync(
+                host, $"mount abandoned before mount/mount: {remoteRefusalAfterProbe}", DrainCause.RemoteNotReady, ct)
                 .ConfigureAwait(false);
             return;
         }
@@ -4090,6 +4276,8 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         {
             // bs-7ck / Invariant I2: the host's key no longer exists in config at all -- unlike
             // every other drain cause, there is no "re-enable" to pace or skip here, only eviction.
+            // (A host put back in config while it drained no longer has this cause: see
+            // ApplyConfigChangeAsync, bs-dh6n.)
             RemoveFromSupervision(host);
             return Task.CompletedTask;
         }
@@ -4643,6 +4831,23 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         {
             if (hosts.TryGetValue(key, out var host))
             {
+                if (host.State == MountState.Draining && host.DrainCause == DrainCause.ConfigRemoved)
+                {
+                    // bs-dh6n: removed from config while its drive was coming down, and in the newest config again.
+                    // The cause was upgraded to ConfigRemoved when it was removed, which makes the end of the drain
+                    // evict it, and nothing later names the host again. The newest config says it is wanted, so the
+                    // drain is an ordinary one now (as for a host that was added), and the edit below applies the
+                    // newest definition when it ends. No state: the cause says what the drain is, not what began it.
+                    logger.LogInformation(
+                        "Host {HostKey} was removed from config while it drained but is in the newest config again; " +
+                        "it is supervised again once the drain ends", host.Key);
+                    host.DrainCause = DrainCause.ConfigChanged;
+
+                    // From the definition being applied, not host.Config (the one still being unmounted): a host put
+                    // back with mode = "none" must stay disabled, and "none -> none" below changes nothing.
+                    host.AdministrativelyEnabled = newHostConfig.Mount.Mode != MountMode.None;
+                }
+
                 await ApplyHostConfigChangeAsync(host, newHostConfig, ct).ConfigureAwait(false);
             }
             else
@@ -4656,7 +4861,11 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                     State = MountState.Disabled,
                     AdministrativelyEnabled = newHostConfig.Mount.Mode != MountMode.None,
                 };
-                hosts[key] = added;
+                lock (hostsGate)
+                {
+                    hosts[key] = added;
+                }
+
                 addedHosts.Add(added);
             }
         }
@@ -4668,6 +4877,11 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 await EnableHostAsync(host, "config change: host added", ct).ConfigureAwait(false);
             }
         }
+
+        // bs-dh6n: a host refused because the remote was confirmed for a definition this supervisor did
+        // not hold yet (the remote is written the moment the edit lands; this command runs when the
+        // channel gets to it) is mountable now, and nothing else would try it.
+        await SweepRemoteGatedHostsAsync("config change applied", ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -5000,7 +5214,10 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         host.DeepProbeTimer = null;
         host.IdleUnmountTimer?.Dispose();
         host.IdleUnmountTimer = null;
-        hosts.Remove(host.Key);
+        lock (hostsGate)
+        {
+            hosts.Remove(host.Key);
+        }
     }
 
     /// <summary>MOUNT-AFFECTING, per <see cref="ConfigChangedAsync"/>'s DESIGN classification: the

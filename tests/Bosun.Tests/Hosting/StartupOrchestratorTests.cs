@@ -489,7 +489,8 @@ public sealed class StartupOrchestratorTests
     }
 
     /// <summary>
-    /// bs-0tn: a config change must re-provision rclone remotes BEFORE the supervisor acts on it.
+    /// bs-0tn: a config change must re-provision rclone remotes. bs-dh6n: and the supervisor must not mount
+    /// through a remote that has not been, whichever of the two finishes first.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -499,17 +500,16 @@ public sealed class StartupOrchestratorTests
     /// restart, and that restart is what silently kept the remote correct.
     /// </para>
     /// <para>
-    /// <b>Catches:</b> a reload that hands the change to the supervisor without re-provisioning
-    /// first. The supervisor drains the renamed host, re-probes it — correctly, because
-    /// <c>IProbe</c> reads <c>Hostname</c> directly and so hits the NEW machine and succeeds — and
-    /// then remounts <c>bosun-&lt;key&gt;:</c>, still configured for the OLD one. The drive letter
-    /// returns and every state assertion reads healthy while the user reads and writes the wrong
-    /// server's files. That is worse than a wedged drive: a wedge is obvious, this is silent.
-    /// Reordering the two awaits in <c>HandleConfigChangedAsync</c> reintroduces it.
+    /// <b>Catches:</b> a reload that never re-provisions. The supervisor drains the renamed host and re-probes
+    /// it, correctly, because the probe reads the hostname directly and hits the NEW machine, and would then
+    /// remount <c>bosun-&lt;key&gt;:</c>, still configured for the OLD one. The drive letter returns and every
+    /// state reads healthy while the user reads and writes the wrong server's files. Since bs-dh6n the
+    /// ordering is no longer what protects the user (the two run independently); the supervisor's own remote
+    /// gate is, and <see cref="AConfigChangeWhoseRemoteCannotBeUpdatedDoesNotRemountTheHostUntilItCan"/> pins that.
     /// </para>
     /// </remarks>
     [Fact]
-    public async Task AConfigChangeReprovisionsRemotesBeforeTheSupervisorSeesIt()
+    public async Task AConfigChangeReprovisionsRemotes()
     {
         var host = HostBlock("nas", MountMode.Persistent, drive: "P:");
         await using var harness = new Harness(initialConfigContent: ValidConfig(hostBlocks: [host]));
@@ -534,6 +534,95 @@ public sealed class StartupOrchestratorTests
             harness.Provisioner.EnsureRemoteCalls.Count > provisionsAtStartup,
             "a config change must re-assert the rclone remote; otherwise a renamed host remounts "
             + $"against stale connection details. Calls: {string.Join(", ", harness.Provisioner.EnsureRemoteCalls)}");
+    }
+
+    /// <summary>
+    /// bs-dh6n: the host moved to another machine and its remote could not be rewritten. The supervisor drains
+    /// the mount (the connection details changed), probes the new machine, and must NOT remount through the
+    /// remote, which still names the old one. Provisioning is retried on its own, and when it succeeds the host
+    /// mounts again with nobody doing anything.
+    /// </summary>
+    [Fact]
+    public async Task AConfigChangeWhoseRemoteCannotBeUpdatedDoesNotRemountTheHostUntilItCan()
+    {
+        var host = HostBlock("nas", MountMode.Persistent, drive: "P:");
+        await using var harness = new Harness(initialConfigContent: ValidConfig(hostBlocks: [host]));
+        await harness.StartAsync();
+        Assert.Single(harness.RcloneClient.MountCalls);
+
+        harness.Provisioner.FailFor("nas", new InvalidOperationException("config/create refused"));
+        var moved = host.Replace("nas.example.internal", "moved.example.internal", StringComparison.Ordinal);
+        File.WriteAllText(harness.ConfigPath, ValidConfig(hostBlocks: [moved]));
+        await AdvanceUntilAsync(
+            harness.SupervisorTime, TimeSpan.FromSeconds(1), () => harness.Orchestrator.Current.ProvisioningFailuresByHost.Count == 1);
+        await AdvanceUntilAsync(
+            harness.SupervisorTime,
+            TimeSpan.FromSeconds(1),
+            () => harness.MountSupervisor.GetSnapshot().Single(h => h.HostKey == "nas").State != MountState.Mounted);
+
+        // Retries keep failing: the host is probed again and again, and never mounted.
+        var attempts = harness.Provisioner.EnsureRemoteCalls.Count;
+        await AdvanceUntilAsync(
+            harness.SupervisorTime, TimeSpan.FromSeconds(5), () => harness.Provisioner.EnsureRemoteCalls.Count >= attempts + 2);
+        Assert.Single(harness.RcloneClient.MountCalls);
+        Assert.NotEqual(MountState.Mounted, harness.MountSupervisor.GetSnapshot().Single(h => h.HostKey == "nas").State);
+        Assert.Equal("config/create refused", harness.Orchestrator.Current.MountBlockedReason("nas"));
+
+        // The cause goes away; the next retry reopens the host.
+        harness.Provisioner.ClearFailure("nas");
+        await AdvanceUntilAsync(
+            harness.SupervisorTime,
+            TimeSpan.FromSeconds(5),
+            () => harness.RcloneClient.MountCalls.Count == 2
+                && harness.MountSupervisor.GetSnapshot().Single(h => h.HostKey == "nas").State == MountState.Mounted);
+        Assert.Empty(harness.Orchestrator.Current.ProvisioningFailuresByHost);
+    }
+
+    /// <summary>bs-dh6n: startup, with one remote that cannot be set up. The host is neither deep probed nor
+    /// mounted (the old log line said so, and nothing made it true); the other host mounts; the retry fixes it.</summary>
+    [Fact]
+    public async Task AHostWhoseRemoteCannotBeSetUpAtStartupIsNotMountedAndIsRetried()
+    {
+        var broken = HostBlock("broken", MountMode.Persistent, drive: "P:");
+        var fine = HostBlock("fine", MountMode.Persistent, drive: "Q:");
+        await using var harness = new Harness(initialConfigContent: ValidConfig(hostBlocks: [broken, fine]));
+        harness.Provisioner.FailFor("broken", new InvalidOperationException("config/create refused"));
+
+        await harness.StartAsync();
+
+        Assert.DoesNotContain("deep-probe:broken", harness.Order);
+        Assert.Single(harness.RcloneClient.MountCalls);
+        Assert.Equal(MountState.Mounted, harness.MountSupervisor.GetSnapshot().Single(h => h.HostKey == "fine").State);
+        Assert.Equal(MountState.Ready, harness.MountSupervisor.GetSnapshot().Single(h => h.HostKey == "broken").State);
+
+        harness.Provisioner.ClearFailure("broken");
+        await AdvanceUntilAsync(
+            harness.SupervisorTime,
+            TimeSpan.FromSeconds(5),
+            () => harness.MountSupervisor.GetSnapshot().Single(h => h.HostKey == "broken").State == MountState.Mounted);
+        Assert.Empty(harness.Orchestrator.Current.ProvisioningFailuresByHost);
+    }
+
+    /// <summary>bs-dh6n: a fragment write that failed is not forgotten. It is retried, stays visible until it
+    /// succeeds, and the readiness shows the fragment written once it has.</summary>
+    [Fact]
+    public async Task AFragmentWriteThatFailedIsRetriedAndTheFaultClearsWhenItSucceeds()
+    {
+        var host = HostBlock("nas", MountMode.None);
+        var fileSystem = new FakeFragmentFileSystem();
+        await using var harness = new Harness(
+            initialConfigContent: ValidConfig(hostBlocks: [host]),
+            failFragmentWriteWith: new IOException("disk full"),
+            fragmentFileSystem: fileSystem);
+        await harness.StartAsync();
+        Assert.False(harness.Orchestrator.Current.TerminalFragmentWritten);
+
+        fileSystem.FailOnWrite = null;
+        await AdvanceUntilAsync(
+            harness.SupervisorTime, TimeSpan.FromSeconds(5), () => harness.Orchestrator.Current.TerminalFragmentWritten);
+
+        Assert.Null(harness.Orchestrator.Current.TerminalFragmentFaultMessage);
+        Assert.Contains("nas", fileSystem.DestinationContent(harness.FragmentPath));
     }
 
     [Fact]
@@ -1297,6 +1386,10 @@ public sealed class StartupOrchestratorTests
                 new RcloneRcCredential("bosun-test-user", "bosun-test-pass")));
 
             services.AddSingleton<IRcloneRemoteProvisioner>(Provisioner);
+
+            // bs-dh6n: the provisioning retry runs on the clock the application registers, the same one the
+            // supervisor gets here.
+            services.AddSingleton<TimeProvider>(SupervisorTime);
             services.AddSingleton<IProbe>(new RecordingProbe(Probe, Order));
             if (failSupervisorResolutionWith is not null)
             {
@@ -1329,7 +1422,8 @@ public sealed class StartupOrchestratorTests
             services.AddSingleton(sp => new FragmentRewriteCoordinator(
                 sp.GetRequiredService<IFragmentWriter>(),
                 sp.GetRequiredService<IHostConfigStore>(),
-                sp.GetRequiredService<ILogger<FragmentRewriteCoordinator>>()));
+                sp.GetRequiredService<ILogger<FragmentRewriteCoordinator>>(),
+                SupervisorTime));
 
             if (withHealth)
             {
