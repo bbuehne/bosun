@@ -177,14 +177,38 @@ internal sealed class StartupWorld : IAsyncDisposable
     /// <summary>Waits until the start is at <paramref name="hold"/>.</summary>
     public async Task ReachAsync(Hold hold)
     {
-        await Task.WhenAny(hold.Entered, Start).WaitAsync(Guard);
+        try
+        {
+            await Task.WhenAny(hold.Entered, Start).WaitAsync(Guard);
+        }
+        catch (TimeoutException ex)
+        {
+            throw new InvalidOperationException(
+                Explain($"the start never got to {hold.Point}; held at [{string.Join("; ", Checkpoints.Holding())}]"), ex);
+        }
+
         Assert.True(hold.Entered.IsCompleted, Explain($"the start finished without reaching {hold.Point}"));
     }
 
-    /// <summary>Releases the start, and waits for it and for everything queued behind it.</summary>
-    public async Task FinishStartAsync(Hold hold)
+    /// <summary>Starts Bosun and returns once the first provisioning call of each of <paramref name="hostKeys"/>
+    /// is held. The start does not wait for them: a host whose own remote is confirmed may mount meanwhile
+    /// (bs-dh6n), so hold every host to have none of them mount.</summary>
+    public async Task<IReadOnlyList<Hold>> StartWithProvisioningHeldAsync(params string[] hostKeys)
     {
-        hold.Release();
+        var holds = hostKeys.Select(k => Checkpoints.Arm($"provision:{k}")).ToList();
+        BeginStart();
+        await Task.WhenAll(holds.Select(h => h.Entered)).WaitAsync(Guard);
+        return holds;
+    }
+
+    /// <summary>Releases the start, and waits for it and for everything queued behind it.</summary>
+    public async Task FinishStartAsync(params IEnumerable<Hold> holds)
+    {
+        foreach (var hold in holds)
+        {
+            hold.Release();
+        }
+
         await Start.WaitAsync(Guard);
         await QuiesceAsync();
     }
@@ -348,7 +372,13 @@ internal sealed class StartupWorld : IAsyncDisposable
 
         var healthy = Rclone.Alive;
         var snapshots = Supervisor.GetSnapshot().ToDictionary(s => s.HostKey, StringComparer.Ordinal);
-        AssertSame("supervised hosts", Hosts.Select(h => h.Key), snapshots.Keys);
+
+        // A removed host is forgotten only once its drive is confirmed gone (rule 4), and a dead rcd can
+        // confirm nothing. So until rclone is back it may still be there, and only as Draining.
+        var leaving = snapshots.Values
+            .Where(s => !healthy && s.State == MountState.Draining && Hosts.All(h => h.Key != s.HostKey))
+            .Select(s => s.HostKey);
+        AssertSame("supervised hosts", Hosts.Select(h => h.Key).Concat(leaving), snapshots.Keys);
 
         var up = Rclone.Mounts.Select(m => m.Host).ToHashSet(StringComparer.Ordinal);
         AssertSame(

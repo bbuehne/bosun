@@ -85,6 +85,8 @@ internal sealed class Hold(string point)
 
     public Task Entered => entered.Task;
 
+    public bool IsReleased => released.Task.IsCompleted;
+
     public void Release() => released.TrySetResult();
 
     internal Task PassAsync(CancellationToken cancellationToken)
@@ -128,6 +130,15 @@ internal sealed class Checkpoints
         }
 
         hold.Release();
+    }
+
+    /// <summary>The points at which something is being held right now.</summary>
+    public IReadOnlyList<string> Holding()
+    {
+        lock (gate)
+        {
+            return [.. all.Where(h => h.Entered.IsCompleted && !h.IsReleased).Select(h => h.Point)];
+        }
     }
 
     public void ReleaseAll()

@@ -63,7 +63,10 @@ public sealed class RandomEventSequenceSpecTests
         script.Append(launches ? "" : " rclone-fails-to-launch");
         world.Rclone.Launches = launches ? RcdLaunch.Succeed : RcdLaunch.Fail;
 
+        // The start works from the config it was given; an edit saved meanwhile is applied behind it (bs-2yxh).
+        var given = world.Hosts;
         var holds = PlanHolds(world, random, launches).Select(world.Checkpoints.Arm).ToList();
+        script.Append($" | holds planned [{string.Join(", ", holds.Select(h => h.Point))}]");
         world.BeginStart();
 
         var rounds = launches ? 1 : 0;
@@ -85,12 +88,14 @@ public sealed class RandomEventSequenceSpecTests
                 world.AssertUserIsTold(world.Rclone.Alive);
             }
 
-            // Once a suspend has arrived the start begins no further host, and without a healthy rclone a host
-            // is refused before its deep probe (rule 1a), so those holds would never be entered. Only an event
-            // at a hold can bring rclone back, so what is unreachable here stays so until the next hold.
+            // Once a suspend has arrived the start begins no further host. Rule 1a refuses a host before its
+            // deep probe, and again before its mount/mount, while no remote is known to match the definition
+            // the start was given: rclone is not healthy, or an edit has removed the host or moved it to
+            // another machine. Those holds would never be entered. Only an event at a hold can change either,
+            // so what is unreachable here stays so until the next hold.
             foreach (var later in holds.Skip(i + 1).ToList())
             {
-                if (suspended || (!world.Rclone.Alive && later.Point.Split(':')[0] is "deep" or "mount"))
+                if (suspended || (NeedsTheRemote(later.Point) && !(world.Rclone.Alive && IsWhereItWas(later.Point, given, world.Hosts))))
                 {
                     world.Checkpoints.Disarm(later);
                     holds.Remove(later);
@@ -138,6 +143,16 @@ public sealed class RandomEventSequenceSpecTests
         Assert.True(
             world.Provisions(always) == rounds,
             world.Explain($"{world.Provisions(always)} rounds of provisioning, expected {rounds}"));
+    }
+
+    private static bool NeedsTheRemote(string point) => point.Split(':')[0] is "deep" or "mount";
+
+    /// <summary>The host of <paramref name="point"/> is still configured, at the machine the start was given.
+    /// A new letter, folder or tier leaves its remote as it is, so the start still reaches the point.</summary>
+    private static bool IsWhereItWas(string point, IReadOnlyList<HostSpec> given, IReadOnlyList<HostSpec> now)
+    {
+        var key = point.Split(':')[1];
+        return now.SingleOrDefault(h => h.Key == key)?.Hostname == given.Single(h => h.Key == key).Hostname;
     }
 
     /// <summary>One to three points the start is certain to reach, in the order it reaches them.</summary>

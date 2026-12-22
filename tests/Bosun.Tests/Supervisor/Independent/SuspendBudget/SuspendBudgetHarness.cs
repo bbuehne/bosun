@@ -238,6 +238,12 @@ internal sealed class TimedRcloneClient(RcloneDouble inner, TimeProvider time) :
 /// </summary>
 internal sealed class GatedProbe(ProbeDouble inner) : IProbe
 {
+    /// <summary>No test comes near this many deep probes. Past it every deep probe parks for good, so a supervisor
+    /// that probes in a loop without a wait stops there instead of filling the memory; the test's own time limit
+    /// then fails it.</summary>
+    private const int DeepProbeLimit = 5_000;
+
+    private int deepProbes;
     private string? gatedHostKey;
     private TaskCompletionSource<DeepProbeResult>? pending;
 
@@ -274,6 +280,11 @@ internal sealed class GatedProbe(ProbeDouble inner) : IProbe
         string hostKey, TimeSpan timeout, CancellationToken cancellationToken,
         Func<string, TimeSpan, CancellationToken, Task<DeepProbeResult>> next)
     {
+        if (++deepProbes > DeepProbeLimit)
+        {
+            return new TaskCompletionSource<DeepProbeResult>().Task;
+        }
+
         if (gatedHostKey is not null && string.Equals(gatedHostKey, hostKey, StringComparison.Ordinal))
         {
             gatedHostKey = null;

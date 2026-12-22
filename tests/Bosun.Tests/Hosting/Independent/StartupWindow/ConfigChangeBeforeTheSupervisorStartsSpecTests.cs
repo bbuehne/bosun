@@ -14,9 +14,7 @@ public sealed class ConfigChangeBeforeTheSupervisorStartsSpecTests
     public async Task An_edit_during_the_first_provisioning_reaches_the_remotes_too(string edit)
     {
         await using var world = new StartupWorld(Edits.Before);
-        var provisioning = world.Checkpoints.Arm("provision:media");
-        world.BeginStart();
-        await world.ReachAsync(provisioning);
+        var provisioning = await world.StartWithProvisioningHeldAsync("media");
 
         world.Publish(Edits.After(edit));
         await world.FinishStartAsync(provisioning);

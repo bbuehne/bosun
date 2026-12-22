@@ -112,9 +112,7 @@ public sealed class RcloneStatusDuringStartSpecTests
         // The remotes written so far went to the rcd that is gone. A host mounted on the strength of them
         // would fail its deep probe and be reported to the user as a failed mount.
         await using var world = new StartupWorld(Hosts);
-        var provisioning = world.Checkpoints.Arm("provision:media");
-        world.BeginStart();
-        await world.ReachAsync(provisioning);
+        var provisioning = await world.StartWithProvisioningHeldAsync([.. Hosts.Select(h => h.Key)]);
 
         await world.RestartRcloneAsync();
         await world.FinishStartAsync(provisioning);
@@ -128,9 +126,7 @@ public sealed class RcloneStatusDuringStartSpecTests
     public async Task A_fault_during_the_first_provisioning_is_shown_and_mounts_nothing_until_the_recovery()
     {
         await using var world = new StartupWorld(Hosts);
-        var provisioning = world.Checkpoints.Arm("provision:media");
-        world.BeginStart();
-        await world.ReachAsync(provisioning);
+        var provisioning = await world.StartWithProvisioningHeldAsync([.. Hosts.Select(h => h.Key)]);
 
         await world.RestartRcloneAsync(RcdLaunch.Fail);
         await world.FinishStartAsync(provisioning);
@@ -143,6 +139,38 @@ public sealed class RcloneStatusDuringStartSpecTests
         await world.QuiesceAsync();
         world.AssertMatchesLatestInputs();
         Assert.Equal(["P:", "Q:", "R:"], world.DrivesUp());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_fault_after_the_first_host_mounted_takes_its_drive_down_and_mounts_nothing_until_the_recovery(bool mounted)
+    {
+        // nas is confirmed at once and does not wait for the slow remotes (ADR-012's amendment of bs-dh6n), so
+        // the fault can find it mounted, or with its mount/mount still out.
+        await using var world = new StartupWorld(Hosts);
+        var nas = world.Checkpoints.Arm("mount:nas");
+        var provisioning = await world.StartWithProvisioningHeldAsync("media", "scratch", "archive");
+        await world.ReachAsync(nas);
+        if (mounted)
+        {
+            await world.FinishStartAsync(nas);
+            Assert.Equal(["P:"], world.DrivesUp());
+        }
+
+        await world.RestartRcloneAsync(RcdLaunch.Fail);
+        await world.FinishStartAsync([nas, .. provisioning]);
+        await world.SettleAsync();
+
+        world.AssertMatchesLatestInputs();
+        Assert.Equal(["nas"], world.Tape.Of(Happened.MountSent).Select(e => e.Host));
+        Assert.DoesNotContain(Hosts, h => world.State(h.Key) is MountState.Mounted or MountState.Mounting);
+
+        await world.RetryRcloneAsync();
+        await world.SettleAsync();
+        world.AssertMatchesLatestInputs();
+        Assert.Equal(["P:", "Q:", "R:"], world.DrivesUp());
+        Assert.Equal(2, world.Tape.Of(Happened.MountSent, "nas").Count);
     }
 
     private static Task ApplyAsync(StartupWorld world, char change) => change switch
