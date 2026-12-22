@@ -180,6 +180,15 @@ public sealed class StatusReadModel : IStatusReadModel
         {
             if (!hosts.TryGetValue(snapshot.HostKey, out var hostConfig))
             {
+                // bs-8y7x: a host deleted while its drive is up (or draining) keeps its row until the drive is
+                // gone; the supervisor holds the host until the unmount is confirmed.
+                if (snapshot.State is MountState.Mounted or MountState.Mounting or MountState.Draining)
+                {
+                    logger.LogFaultRecovered(repeatingFaults, "status-drift:" + snapshot.HostKey, $"Status poll: {snapshot.HostKey}");
+                    rows.Add(StatusDerivation.DeriveRemovedRow(snapshot));
+                    continue;
+                }
+
                 // IMountSupervisor's own remarks: a config reload that adds/removes/changes a host
                 // while running is not yet handled (requires an app restart). This should therefore
                 // never actually happen in practice; skip defensively rather than throwing out of a

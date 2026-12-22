@@ -219,13 +219,57 @@ public sealed class StatusReadModelTests
     {
         var host = HostFixtures.Persistent("prod", drive: "P:");
         var h = Build(HostFixtures.Build(HostFixtures.Global(), host));
-        h.Supervisor.SnapshotToReturn = [Mounted("prod"), Mounted("ghost-host-not-in-config")];
+        // Ready: no drive is up for it. (One that is mounted or draining keeps a row; see below.)
+        h.Supervisor.SnapshotToReturn = [Mounted("prod"), ReadyOnly("ghost-host-not-in-config")];
         h.Model.Start();
 
         h.Time.Advance(StatusReadModel.PollInterval);
 
         var row = Assert.Single(h.Model.Current.Rows);
         Assert.Equal("prod", row.HostKey);
+    }
+
+    [Theory]
+    [InlineData(MountState.Draining)]
+    [InlineData(MountState.Mounted)]
+    [InlineData(MountState.Mounting)]
+    public void A_host_removed_from_the_config_keeps_a_row_while_its_drive_is_up_or_going_down(MountState state)
+    {
+        var host = HostFixtures.Persistent("prod", drive: "P:");
+        var h = Build(HostFixtures.Build(HostFixtures.Global(), host));
+        h.Supervisor.SnapshotToReturn =
+        [
+            Mounted("prod"),
+            new HostMountSnapshot { HostKey = "gone", State = state, AdministrativelyEnabled = true, Drive = "Q:" },
+        ];
+        h.Model.Start();
+
+        h.Time.Advance(StatusReadModel.PollInterval);
+
+        var gone = h.Model.Current.Rows.Single(r => r.HostKey == "gone");
+        Assert.Equal("Q:", gone.Drive);
+        Assert.Contains("removed from the config", gone.StatusText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_removed_host_is_dropped_from_the_rows_once_its_drive_is_gone()
+    {
+        var host = HostFixtures.Persistent("prod", drive: "P:");
+        var h = Build(HostFixtures.Build(HostFixtures.Global(), host));
+        h.Supervisor.SnapshotToReturn =
+        [
+            Mounted("prod"),
+            new HostMountSnapshot { HostKey = "gone", State = MountState.Draining, AdministrativelyEnabled = true, Drive = "Q:" },
+        ];
+        h.Model.Start();
+        h.Time.Advance(StatusReadModel.PollInterval);
+        Assert.Equal(2, h.Model.Current.Rows.Count);
+
+        // The supervisor evicts the host when the drain is confirmed, so it leaves the snapshot.
+        h.Supervisor.SnapshotToReturn = [Mounted("prod")];
+        h.Time.Advance(StatusReadModel.PollInterval);
+
+        Assert.Equal("prod", Assert.Single(h.Model.Current.Rows).HostKey);
     }
 
     [Fact]

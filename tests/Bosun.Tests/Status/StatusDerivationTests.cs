@@ -57,6 +57,113 @@ public sealed class StatusDerivationTests
         Assert.Equal("P: is mounted", row.StatusText);
     }
 
+    // ------------------------------------------------------------------------------------------
+    // bs-8y7x: amber needs a stated cause, and the row names the drive that is actually up
+    // ------------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(1, 0, "P: is mounted, but the host did not answer its last check")]
+    [InlineData(2, 0, "P: is mounted, but the host did not answer its last 2 checks")]
+    [InlineData(0, 1, "P: is mounted, but the drive's connection failed its last check")]
+    [InlineData(0, 3, "P: is mounted, but the drive's connection failed its last 3 checks")]
+    [InlineData(2, 1, "P: is mounted, but the host did not answer its last 2 checks; the drive's connection failed its last check")]
+    public void A_mounted_host_with_recent_failed_checks_says_so(int shallow, int deep, string expected)
+    {
+        var row = StatusDerivation.DeriveRow(
+            Snapshot(state: MountState.Mounted, consecutiveMountedFailures: shallow, consecutiveDeepProbeFailures: deep),
+            PersistentHost);
+
+        Assert.Equal(StatusCategory.ProbesFailing, row.Category);
+        Assert.Equal(expected, row.StatusText);
+    }
+
+    [Fact]
+    public void The_amber_icon_for_failed_checks_and_the_row_text_come_from_the_same_row()
+    {
+        var row = StatusDerivation.DeriveRow(
+            Snapshot(state: MountState.Mounted, consecutiveMountedFailures: 1), PersistentHost);
+
+        Assert.Equal(AggregateHealth.Degraded, StatusDerivation.DeriveAggregateHealth([row]));
+        var tray = Bosun.UI.Tray.TrayStatus.Compose(AggregateHealth.Degraded, Bosun.Health.AppHealth.Healthy, [row]);
+        Assert.Contains("did not answer", tray.Tooltip, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_mounted_host_with_no_failed_checks_is_still_plainly_mounted()
+    {
+        var row = StatusDerivation.DeriveRow(Snapshot(state: MountState.Mounted), PersistentHost);
+
+        Assert.Equal(StatusCategory.Healthy, row.Category);
+        Assert.Equal("P: is mounted", row.StatusText);
+    }
+
+    [Theory]
+    [InlineData(MountState.Mounted)]
+    [InlineData(MountState.Draining)]
+    public void While_a_letter_change_drains_the_row_names_the_letter_that_is_up_not_the_one_in_the_config(MountState state)
+    {
+        // The config already says R:; the supervisor is still holding P: until the old drive is gone.
+        var configNowSaysR = HostFixtures.Persistent("prod", drive: "R:");
+        var row = StatusDerivation.DeriveRow(Snapshot(state: state) with { Drive = "P:" }, configNowSaysR);
+
+        Assert.Equal("P:", row.Drive);
+        Assert.StartsWith("P:", row.StatusText, StringComparison.Ordinal);
+        Assert.DoesNotContain("R:", row.StatusText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_snapshot_with_no_drive_falls_back_to_the_configured_letter()
+    {
+        var row = StatusDerivation.DeriveRow(Snapshot(state: MountState.Mounted) with { Drive = null }, PersistentHost);
+
+        Assert.Equal("P:", row.Drive);
+    }
+
+    [Theory]
+    [InlineData(MountState.Mounted)]
+    [InlineData(MountState.Mounting)]
+    [InlineData(MountState.Draining)]
+    public void A_host_set_to_none_keeps_showing_its_drive_while_the_drive_is_still_up(MountState state)
+    {
+        var configNowNone = HostFixtures.None("prod");
+        var row = StatusDerivation.DeriveRow(Snapshot(state: state) with { Drive = "P:" }, configNowNone);
+
+        Assert.NotEqual(StatusCategory.NotConfigured, row.Category);
+        Assert.Equal("P:", row.Drive);
+        Assert.StartsWith("P:", row.StatusText, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(MountState.Ready)]
+    [InlineData(MountState.Disabled)]
+    [InlineData(MountState.Unreachable)]
+    public void A_host_set_to_none_with_no_drive_up_is_still_no_mount_configured(MountState state)
+    {
+        var row = StatusDerivation.DeriveRow(Snapshot(state: state), HostFixtures.None("prod"));
+
+        Assert.Equal(StatusCategory.NotConfigured, row.Category);
+    }
+
+    [Fact]
+    public void A_removed_host_still_draining_keeps_a_row_naming_its_drive_and_the_reason()
+    {
+        var row = StatusDerivation.DeriveRemovedRow(Snapshot(hostKey: "gone", state: MountState.Draining) with { Drive = "P:" });
+
+        Assert.Equal("gone", row.HostKey);
+        Assert.Equal("P:", row.Drive);
+        Assert.Equal(MountState.Draining, row.State);
+        Assert.Equal("gone was removed from the config -- unmounting P:...", row.StatusText);
+        Assert.Equal(AggregateHealth.Healthy, StatusDerivation.DeriveAggregateHealth([row]));
+    }
+
+    [Fact]
+    public void A_removed_host_whose_drive_is_still_mounted_says_so()
+    {
+        var row = StatusDerivation.DeriveRemovedRow(Snapshot(hostKey: "gone", state: MountState.Mounted) with { Drive = "P:" });
+
+        Assert.Equal("gone was removed from the config -- P: is still mounted and will be unmounted", row.StatusText);
+    }
+
     [Fact]
     public void Case2_Unreachable_reports_the_consecutive_failure_count()
     {
