@@ -173,16 +173,20 @@ Owns the state machine in §4. The only component permitted to call
 ### Provisioning the rclone remotes (`bs-dh6n`)
 `RemoteProvisioningCoordinator` (in `StartupOrchestrator`'s wiring) is the only caller of
 `IRcloneRemoteProvisioner`. Startup, an rclone recovery, a config change, a resume and its own
-retry timer all go through it: one pass at a time, always from the store's current config, a
-request for everything stops a pass in flight waiting (the call itself is not cancelled: rcd may
-still apply it), a request for what is missing (resume, retry) only touches hosts not known to
-match. A host is confirmed only when no earlier write for its remote could still land: an
-abandoned call that returns triggers a read-back pass, and a call whose outcome is unknown
-(a timeout, a broken connection) keeps the host unconfirmed for 30 seconds after it returned.
-Hosts are called concurrently, so a slow one holds up no other. What it learns goes into the `RemoteLedger` that
-`MountSupervisor` reads (§4 rule 1a). Failures are retried on `global.backoff_seconds`, on the
-injected clock; any other request restarts that ladder. It never holds the supervisor's
-channel.
+retry timer all go through it, always from the store's current config. A pass sends its calls and
+returns; it does not wait for them, so no call, and no host, delays another. A request for
+everything stops the waits of the passes already under way (the calls themselves are not
+cancelled: rcd may still apply them); a request for what is missing (resume, retry) only touches
+hosts not known to match. Each call settles itself. A host is confirmed only when no other call
+for it that writes something different was open at any moment between this call's start and its
+return (recorded as calls start); otherwise it is read back by a call that ran alone once the last
+one has returned. A call whose outcome is unknown (a timeout, a cancellation, a connection that
+broke after the request went out), from whatever rcd it was sent to, keeps the host unconfirmed for
+30 seconds after it returned. What it learns goes into the `RemoteLedger` that `MountSupervisor`
+reads (§4 rule 1a): a host is mounted when its own remote is confirmed, and startup and an rclone
+recovery do not wait for the slowest host before that can happen. Failures are retried per host on
+`global.backoff_seconds`, on the injected clock; any other request restarts that ladder. It never
+holds the supervisor's channel. (ADR-012's amendments of 2026-12-21.)
 
 ### `IFragmentWriter`
 Serialises the host list to Windows Terminal's fragment schema at
@@ -458,7 +462,8 @@ right before building any UI.
    click (which fails loudly with the reason). It is made before the deep probe and again
    right before `mount/mount`; a mount abandoned at the second check takes
    `Mounting -> Draining` (`DrainCause.RemoteNotReady`), counts no failure and spends no
-   backoff. A refusal before `Mounting` leaves the host in `Ready` (a guard, not a
+   backoff, and an ADR-022 remount record held by the attempt is put back with its
+   original deadline. A refusal before `Mounting` leaves the host in `Ready` (a guard, not a
    transition); the ledger confirming the host brings a persistent one back without user
    action, and a remount record is kept while the remote is the obstacle. A host that is
    already mounted and whose definition has not changed is not drained because

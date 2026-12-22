@@ -356,6 +356,48 @@ public sealed class RemoteProvisioningCoordinatorTests
     }
 
     [Fact]
+    public async Task Two_overlapping_calls_that_write_the_same_thing_confirm_the_host_without_a_read_back()
+    {
+        var nas = HostFixtures.Persistent("nas");
+        using var rig = new Rig(nas);
+        var began = rig.Provisioner.Hold("nas");
+        var first = rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        await began;
+
+        // Asked again while the first is out: the same definition, so the order they land in cannot matter.
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        Assert.True(rig.Confirmed(nas));
+
+        rig.Provisioner.Release("nas");
+        await first;
+        await rig.Coordinator.WhenCallsSettledAsync();
+
+        Assert.Equal(2, rig.Provisioner.CallsFor("nas"));
+        Assert.True(rig.Confirmed(nas));
+    }
+
+    [Fact]
+    public async Task A_round_is_complete_when_its_own_calls_have_returned_whatever_an_older_call_still_has_out()
+    {
+        var old = HostFixtures.Persistent("nas") with { Hostname = "nas.a.example.com" };
+        using var rig = new Rig(old);
+        var began = rig.Provisioner.Hold("nas");
+        _ = rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        await began;
+
+        rig.Store.Set(HostFixtures.Build(HostFixtures.Global(), old with { Hostname = "nas.b.example.com" }));
+        var round = rig.Coordinator.RequestRoundAsync(ProvisioningScope.Everything);
+        await round.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // The first call is still held, and the round did not wait for it.
+        Assert.Equal(2, rig.Provisioner.CallsFor("nas"));
+        Assert.Equal("nas.b.example.com", rig.Provisioner.Remote["nas"]);
+
+        rig.Provisioner.Release("nas");
+        await rig.Coordinator.WhenIdleAsync();
+    }
+
+    [Fact]
     public async Task A_superseded_call_that_then_fails_is_not_recorded_as_a_failure_and_the_host_is_confirmed_afterwards()
     {
         var old = HostFixtures.Persistent("nas") with { Hostname = "nas.a.example.com" };
@@ -478,6 +520,42 @@ public sealed class RemoteProvisioningCoordinatorTests
     }
 
     [Fact]
+    public async Task A_call_to_the_replaced_rcd_that_times_out_after_the_replacement_still_opens_the_window()
+    {
+        // A call still connecting when rcd was replaced can be served by the new rcd, so that its timeout says as
+        // little about the remote as any other timeout: the generation it was sent to does not matter.
+        var old = HostFixtures.Persistent("nas") with { Hostname = "nas.a.example.com" };
+        using var rig = new Rig(old);
+        rig.Provisioner.FailWith("nas", new RcloneRcTimeoutException("config/create", TimeSpan.FromSeconds(10)));
+        var began = rig.Provisioner.Hold("nas");
+        _ = rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        await began;
+        rig.Provisioner.Mend("nas");
+
+        rig.Healthy = false;
+        rig.Coordinator.Invalidate();
+        rig.Healthy = true;
+        var edited = old with { Hostname = "nas.b.example.com" };
+        rig.Store.Set(HostFixtures.Build(HostFixtures.Global(), edited));
+        await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);
+        Assert.Equal(2, rig.Provisioner.CallsFor("nas"));
+        Assert.False(rig.Confirmed(edited));
+
+        rig.Provisioner.Release("nas");
+        await rig.Coordinator.WhenCallsSettledAsync();
+
+        // No read-back while the old request could still land.
+        Assert.Equal(2, rig.Provisioner.CallsFor("nas"));
+        Assert.False(rig.Confirmed(edited));
+
+        rig.Time.Advance(TimeSpan.FromSeconds(30));
+        await rig.Coordinator.WhenCallsSettledAsync();
+        await rig.Coordinator.WhenIdleAsync();
+        Assert.Equal(3, rig.Provisioner.CallsFor("nas"));
+        Assert.True(rig.Confirmed(edited));
+    }
+
+    [Fact]
     public async Task A_subscriber_that_throws_does_not_end_the_pass_or_skip_the_retry()
     {
         var nas = HostFixtures.Persistent("nas");
@@ -556,7 +634,8 @@ public sealed class RemoteProvisioningCoordinatorTests
         rig.Provisioner.Release("nas");
         await asking;
 
-        // The call went to the rcd that is gone: whatever it said is about a process that no longer exists.
+        // The call went to the rcd that is gone: whatever it said is about a process that no longer exists. It ran
+        // alone, so nothing needs reading back; the recovery's own request does that.
         Assert.False(rig.Confirmed(nas));
 
         await rig.Coordinator.RequestAsync(ProvisioningScope.Everything);

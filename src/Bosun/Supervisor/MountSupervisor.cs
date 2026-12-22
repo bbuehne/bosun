@@ -142,6 +142,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         Channel.CreateUnbounded<Func<CancellationToken, Task>>();
 
     private readonly Dictionary<string, HostRuntime> hosts = new(StringComparer.Ordinal);
+    private readonly object hostsGate = new();
 
     private GlobalConfig global = new();
     private bool started;
@@ -537,13 +538,16 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         foreach (var (key, hostConfig) in configStore.Current.Hosts)
         {
-            hosts[key] = new HostRuntime
+            lock (hostsGate)
             {
-                Key = key,
-                Config = hostConfig,
-                State = MountState.Disabled,
-                AdministrativelyEnabled = hostConfig.Mount.Mode != MountMode.None,
-            };
+                hosts[key] = new HostRuntime
+                {
+                    Key = key,
+                    Config = hostConfig,
+                    State = MountState.Disabled,
+                    AdministrativelyEnabled = hostConfig.Mount.Mode != MountMode.None,
+                };
+            }
         }
 
         // Crash recovery: adopt-or-clear BEFORE anything else touches a host's state
@@ -585,8 +589,19 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         return Task.CompletedTask;
     }, cancellationToken);
 
+    /// <summary>The hosts as of now, for a caller on another thread: the channel is the only writer of
+    /// <see cref="hosts"/> (a host is added and removed there), and a plain dictionary may not be enumerated while
+    /// that happens. Every write takes the same lock; the channel's own reads of it need none.</summary>
+    private List<HostRuntime> HostsSnapshot()
+    {
+        lock (hostsGate)
+        {
+            return [.. hosts.Values];
+        }
+    }
+
     public IReadOnlyList<HostMountSnapshot> GetSnapshot() =>
-        hosts.Values
+        HostsSnapshot()
             .Select(h => new HostMountSnapshot
             {
                 HostKey = h.Key,
@@ -1292,6 +1307,19 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             if (await ReconcileAsync(ct).ConfigureAwait(false))
             {
                 Volatile.Write(ref userRestartMarkExpiresTicks, 0);
+            }
+
+            // bs-dh6n: a drain whose unmount found the old rcd gone is waiting out its retry timer. The new
+            // process holds nothing the old one did, so the step is taken now, once, for this event. A mount
+            // the drain began for is not sent (the mount abandoned for a remote that is not confirmed yet, and
+            // the one the restart cut short, are in this state).
+            foreach (var waiting in hosts.Values
+                .Where(h => h.State == MountState.Draining && h.ProbeTimer is not null)
+                .ToList())
+            {
+                waiting.ProbeTimer!.Dispose();
+                waiting.ProbeTimer = null;
+                await AttemptDrainStepAsync(waiting, ct).ConfigureAwait(false);
             }
 
             // ADR-022 amendment: the caller reports rcd healthy again, which is the "rcd answers
@@ -2435,9 +2463,13 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         host.MountHeldForDrainingLetter = false;
 
-        // ADR-022: the remount record is spent by the mount attempt itself, however it ends. A
-        // remount whose own deep probe or mount/mount fails while mounting IS available is not
-        // retried, and a click that mounts the host while a record waits supersedes the record.
+        // ADR-022: the remount record is spent by the mount attempt itself. A remount whose own deep probe or
+        // mount/mount fails while mounting IS available is not retried, and a click that mounts the host while a
+        // record waits supersedes the record. One way an attempt ends does not spend it (bs-dh6n, ADR-012
+        // amendment): the attempt abandoned below because the rclone remote is not confirmed. That obstacle is
+        // Bosun's own, not the host's, and it is the same kind as the ones the ADR-022 amendment keeps a record
+        // through, so the record goes back with the deadline it had (nothing here touches the deadline).
+        var heldRemountRecord = host.RemountAfterResume;
         host.RemountAfterResume = false;
 
         SetState(host, MountState.Mounting, trigger);
@@ -2535,6 +2567,11 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 "Abandoning the mount of {HostKey} ({Trigger}): its deep probe passed but {Refusal}; mount/mount " +
                 "is not sent (bs-dh6n)",
                 host.Key, trigger, remoteRefusalAfterProbe);
+            if (heldRemountRecord && host.Config.Mount.Mode == MountMode.OnDemand)
+            {
+                host.RemountAfterResume = true;
+            }
+
             await BeginDrainAsync(
                 host, $"mount abandoned before mount/mount: {remoteRefusalAfterProbe}", DrainCause.RemoteNotReady, ct)
                 .ConfigureAwait(false);
@@ -4239,6 +4276,8 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         {
             // bs-7ck / Invariant I2: the host's key no longer exists in config at all -- unlike
             // every other drain cause, there is no "re-enable" to pace or skip here, only eviction.
+            // (A host put back in config while it drained no longer has this cause: see
+            // ApplyConfigChangeAsync, bs-dh6n.)
             RemoveFromSupervision(host);
             return Task.CompletedTask;
         }
@@ -4792,6 +4831,20 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         {
             if (hosts.TryGetValue(key, out var host))
             {
+                if (host.State == MountState.Draining && host.DrainCause == DrainCause.ConfigRemoved)
+                {
+                    // bs-dh6n: removed from config while its drive was coming down, and in the newest config again.
+                    // The cause was upgraded to ConfigRemoved when it was removed, which makes the end of the drain
+                    // evict it, and nothing later names the host again. The newest config says it is wanted, so the
+                    // drain is an ordinary one now (as for a host that was added), and the edit below applies the
+                    // newest definition when it ends. No state: the cause says what the drain is, not what began it.
+                    logger.LogInformation(
+                        "Host {HostKey} was removed from config while it drained but is in the newest config again; " +
+                        "it is supervised again once the drain ends", host.Key);
+                    host.DrainCause = DrainCause.ConfigChanged;
+                    host.AdministrativelyEnabled = host.Config.Mount.Mode != MountMode.None;
+                }
+
                 await ApplyHostConfigChangeAsync(host, newHostConfig, ct).ConfigureAwait(false);
             }
             else
@@ -4805,7 +4858,11 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                     State = MountState.Disabled,
                     AdministrativelyEnabled = newHostConfig.Mount.Mode != MountMode.None,
                 };
-                hosts[key] = added;
+                lock (hostsGate)
+                {
+                    hosts[key] = added;
+                }
+
                 addedHosts.Add(added);
             }
         }
@@ -5154,7 +5211,10 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         host.DeepProbeTimer = null;
         host.IdleUnmountTimer?.Dispose();
         host.IdleUnmountTimer = null;
-        hosts.Remove(host.Key);
+        lock (hostsGate)
+        {
+            hosts.Remove(host.Key);
+        }
     }
 
     /// <summary>MOUNT-AFFECTING, per <see cref="ConfigChangedAsync"/>'s DESIGN classification: the

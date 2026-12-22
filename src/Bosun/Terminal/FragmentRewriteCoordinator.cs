@@ -170,7 +170,6 @@ public sealed class FragmentRewriteCoordinator : IDisposable
 
     private async Task RunAsync()
     {
-        var again = false;
         try
         {
             while (true)
@@ -179,9 +178,7 @@ public sealed class FragmentRewriteCoordinator : IDisposable
                 {
                     if (_disposed || !_dirty)
                     {
-                        _running = false;
-                        _idle.TrySetResult();
-                        return;
+                        break;
                     }
 
                     _dirty = false;
@@ -219,18 +216,17 @@ public sealed class FragmentRewriteCoordinator : IDisposable
         }
         finally
         {
-            // Whatever ended the loop, nobody may wait on it for ever and the loop is never left marked as
-            // running: a request that arrived while it was ending (or after something threw) starts the next one.
+            // The only place a loop ends, and it is one step under one lock: the loop is marked as no longer
+            // running only if no request arrived since it last looked. A request that did (or one that arrived
+            // after something threw) finds the loop still marked as running and so starts none of its own; this
+            // runs the next, so two loops can never be running at once, and nobody waits on a loop that is gone.
+            bool again;
             lock (_sync)
             {
-                _running = false;
                 again = _dirty && !_disposed;
-                if (again)
+                if (!again)
                 {
-                    _running = true;
-                }
-                else
-                {
+                    _running = false;
                     _idle.TrySetResult();
                 }
             }

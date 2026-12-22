@@ -1,3 +1,4 @@
+using Bosun.Probe;
 using Bosun.Configuration;
 using Bosun.Supervisor;
 using Bosun.Tests.Supervisor.Independent.SuspendBudget;
@@ -262,5 +263,189 @@ public sealed class RemoteGateTests
 
         Assert.Equal(MountState.Mounted, h.State("archive"));
         Assert.Equal(2, h.Rclone.MountCount("Q:"));
+    }
+
+    // ---- ADR-022 remount record and the abandoned attempt (bs-dh6n, ADR-012 amendment) ----
+
+    /// <summary>An on-demand host that was mounted when the machine slept, resumed with its remote confirmed except
+    /// that, while the remount's deep probe is in flight, the remote stops being confirmed.</summary>
+    private static async Task<(SupervisorHarness Harness, RemoteLedger Ledger, HostConfig Host)> AbandonedRemountAsync()
+    {
+        var host = HostFixtures.OnDemand("archive", drive: "Q:");
+        var ledger = new RemoteLedger();
+        ledger.MarkProvisioned("archive", Def(host));
+        var harness = Harness(ledger, host);
+        await harness.StartAsync();
+        await harness.RunAsync(() => harness.Supervisor.RequestMountAsync("archive"));
+        Assert.Equal(MountState.Mounted, harness.Snapshot("archive").State);
+
+        await harness.RunAsync(() => harness.Supervisor.SuspendAsync());
+        harness.Probe.OnPreMountProbe = _ =>
+        {
+            harness.Probe.OnPreMountProbe = null;
+            ledger.MarkUnknown("archive");
+        };
+        await harness.RunAsync(() => harness.Supervisor.ResumeAsync());
+
+        // The attempt was abandoned (one deep probe, no second mount/mount) and the host rests in Ready.
+        Assert.Single(harness.Probe.PreMountProbeCalls.Skip(1));
+        Assert.Single(harness.Rclone.MountCalls);
+        Assert.Equal(MountState.Ready, harness.Snapshot("archive").State);
+        return (harness, ledger, host);
+    }
+
+    [Fact]
+    public async Task A_remount_abandoned_because_the_remote_was_not_confirmed_is_not_spent_and_mounts_when_it_is()
+    {
+        var (harness, ledger, host) = await AbandonedRemountAsync();
+
+        // Well inside the ten minutes the record may wait after the resume.
+        await harness.AdvanceAsync(TimeSpan.FromMinutes(4));
+        await harness.RunAsync(() =>
+        {
+            ledger.MarkProvisioned("archive", Def(host));
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(MountState.Mounted, harness.Snapshot("archive").State);
+        Assert.Equal(2, harness.Rclone.MountCalls.Count);
+    }
+
+    [Fact]
+    public async Task A_remount_record_put_back_by_an_abandoned_attempt_keeps_its_original_deadline()
+    {
+        var (harness, ledger, host) = await AbandonedRemountAsync();
+
+        // The deadline is ten minutes after the resume, not after the abandoned attempt, so a remote confirmed
+        // after it finds no record: the drive is not mounted behind the user's back.
+        await harness.AdvanceAsync(TimeSpan.FromMinutes(11));
+        await harness.RunAsync(() =>
+        {
+            ledger.MarkProvisioned("archive", Def(host));
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(MountState.Ready, harness.Snapshot("archive").State);
+        Assert.Single(harness.Rclone.MountCalls);
+    }
+
+    [Fact]
+    public async Task A_remount_whose_deep_probe_really_fails_still_spends_the_record()
+    {
+        var host = HostFixtures.OnDemand("archive", drive: "Q:");
+        var ledger = new RemoteLedger();
+        ledger.MarkProvisioned("archive", Def(host));
+        var harness = Harness(ledger, host);
+        await harness.StartAsync();
+        await harness.RunAsync(() => harness.Supervisor.RequestMountAsync("archive"));
+        await harness.RunAsync(() => harness.Supervisor.SuspendAsync());
+
+        harness.Probe.EnqueueDeep("archive", DeepProbeOutcome.Timeout);
+        await harness.RunAsync(() => harness.Supervisor.ResumeAsync());
+
+        // Whatever happens next, nothing remounts it unasked: the record went with the failed attempt.
+        await harness.AdvanceAsync(TimeSpan.FromMinutes(8));
+        Assert.Single(harness.Rclone.MountCalls);
+        Assert.NotEqual(MountState.Mounted, harness.Snapshot("archive").State);
+    }
+
+    // ---- a host removed and put back while its drive is still coming down (bs-dh6n) ----
+
+    [Fact]
+    public async Task A_host_removed_and_put_back_while_its_drive_is_coming_down_is_supervised_again_when_the_drain_ends()
+    {
+        var alpha = HostFixtures.Persistent("alpha", drive: "P:");
+        var beta = HostFixtures.Persistent("beta", drive: "Q:");
+        var both = HostFixtures.Build(HostFixtures.Global(), alpha, beta);
+        var h = new SuspendBudgetHarness(both);
+        await h.StartAsync();
+        Assert.Equal(MountState.Mounted, h.State("alpha"));
+
+        // The drive is slow to go: the unmount is not confirmed by the first two calls.
+        h.Rclone.ConfirmUnmountAtCall("P:", 3);
+        await h.ReloadAsync(HostFixtures.Build(HostFixtures.Global(), beta));
+        Assert.Equal(MountState.Draining, h.State("alpha"));
+        await h.ReloadAsync(both);
+
+        await h.AdvanceAsync(TimeSpan.FromMinutes(2));
+
+        Assert.True(h.IsSupervised("alpha"));
+        Assert.Equal(MountState.Mounted, h.State("alpha"));
+        Assert.Equal(2, h.Rclone.MountCount("P:"));
+    }
+
+    [Fact]
+    public async Task A_host_removed_while_its_drive_comes_down_and_not_put_back_is_still_evicted()
+    {
+        var alpha = HostFixtures.Persistent("alpha", drive: "P:");
+        var beta = HostFixtures.Persistent("beta", drive: "Q:");
+        var h = new SuspendBudgetHarness(HostFixtures.Build(HostFixtures.Global(), alpha, beta));
+        await h.StartAsync();
+
+        h.Rclone.ConfirmUnmountAtCall("P:", 3);
+        await h.ReloadAsync(HostFixtures.Build(HostFixtures.Global(), beta));
+        await h.AdvanceAsync(TimeSpan.FromMinutes(2));
+
+        Assert.False(h.IsSupervised("alpha"));
+        Assert.Equal(1, h.Rclone.MountCount("P:"));
+    }
+
+    // ---- GetSnapshot from another thread (bs-dh6n) ----
+
+    [Fact]
+    public async Task A_snapshot_taken_while_hosts_are_added_and_removed_never_throws()
+    {
+        var alpha = HostFixtures.Persistent("alpha", drive: "P:");
+        var h = new SuspendBudgetHarness(HostFixtures.Build(HostFixtures.Global(), alpha));
+        await h.StartAsync();
+
+        using var stop = new CancellationTokenSource();
+        var failure = default(Exception);
+        var reader = Task.Run(() =>
+        {
+            try
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    _ = h.Supervisor.GetSnapshot();
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+
+        for (var i = 0; i < 40; i++)
+        {
+            var extra = HostFixtures.OnDemand($"extra{i}", drive: "S:");
+            await h.ReloadAsync(HostFixtures.Build(HostFixtures.Global(), alpha, extra));
+            await h.ReloadAsync(HostFixtures.Build(HostFixtures.Global(), alpha));
+        }
+
+        await stop.CancelAsync();
+        await reader;
+        Assert.Null(failure);
+    }
+
+    [Fact]
+    public async Task A_drain_waiting_out_its_retry_is_taken_when_rclone_is_restarted_not_five_seconds_later()
+    {
+        // The unmount found rcd gone and was not confirmed; the replacement holds nothing the old one did, so the
+        // step is repeated at once, once, for this restart. No clock is advanced.
+        var alpha = HostFixtures.Persistent("alpha", drive: "P:");
+        var beta = HostFixtures.Persistent("beta", drive: "Q:");
+        var h = new SuspendBudgetHarness(HostFixtures.Build(HostFixtures.Global(), alpha, beta));
+        await h.StartAsync();
+
+        h.Rclone.ConfirmUnmountAtCall("P:", 2);
+        await h.ReloadAsync(HostFixtures.Build(HostFixtures.Global(), beta));
+        Assert.Equal(MountState.Draining, h.State("alpha"));
+        Assert.Equal(1, h.Rclone.UnmountCount("P:"));
+
+        await h.RunAsync(() => h.Supervisor.OnRcloneRestartedAsync());
+
+        Assert.Equal(2, h.Rclone.UnmountCount("P:"));
+        Assert.False(h.IsSupervised("alpha"));
     }
 }

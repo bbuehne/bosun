@@ -556,11 +556,12 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         //
         // bs-dh6n: through the one coordinator, which reads the newest config when it begins, restarts if an
         // edit arrives meanwhile, and publishes each host's outcome (ProvisioningFailuresByHost) as it
-        // goes. A host that fails is refused by the supervisor and retried; this wait ends when every
-        // requested pass has, not when every host has succeeded.
+        // goes. Nothing waits for it: the supervisor refuses a host whose remote is not confirmed and mounts it
+        // when the ledger confirms it (the ledger's Changed event queues a sweep), so a host rclone is slow with
+        // holds up no other host's drive (bs-dh6n).
         if (rcloneHealthy && provisioning is not null)
         {
-            await provisioning.RequestAsync(ProvisioningScope.Everything).WaitAsync(ct).ConfigureAwait(false);
+            provisioning.Request(ProvisioningScope.Everything);
         }
 
         // Steps 5 + 6: adopt-or-clear (inside IMountSupervisor.StartAsync, per its own contract --
@@ -1023,16 +1024,26 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
             }
         }
 
-        if (!holds && e.Status != RcloneProcessStatus.Healthy)
+        try
         {
-            // Outside the lock: takes readinessGate, which is taken before rcloneSync elsewhere.
-            ApplyRcloneUnhealthyReadiness();
-            ObserveBackgroundTask(closed, "closing the mounting gate");
+            if (!holds && e.Status != RcloneProcessStatus.Healthy)
+            {
+                // Outside the lock: takes readinessGate, which is taken before rcloneSync elsewhere.
+                ApplyRcloneUnhealthyReadiness();
+                ObserveBackgroundTask(closed, "closing the mounting gate");
+            }
         }
-
-        if (kick)
+        catch (Exception ex)
         {
-            _ = RunRcloneReconcileLoopAsync();
+            // Whatever this threw, the loop was marked as running above and nobody else will start it.
+            logger.LogError(ex, "Publishing that rclone is not healthy failed");
+        }
+        finally
+        {
+            if (kick)
+            {
+                _ = RunRcloneReconcileLoopAsync();
+            }
         }
     }
 
@@ -1168,13 +1179,10 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         }
 
         // bs-dh6n: the one provisioning path, from the newest config. A request that arrives meanwhile (an
-        // edit) restarts it; this returns when it has finished, however many hosts failed (each failed host
-        // is refused by the supervisor and retried on its own ladder), so the gate below opens for the hosts
-        // that are fine.
-        if (provisioning is not null)
-        {
-            await provisioning.RequestAsync(ProvisioningScope.Everything).WaitAsync(ct).ConfigureAwait(false);
-        }
+        // edit) restarts it. The gate below does not wait for it: every host is refused by the supervisor until its
+        // own remote is confirmed, and mounted when the ledger says so, so a host rclone is slow with holds up no
+        // other host's drive (bs-dh6n).
+        var round = provisioning?.RequestRoundAsync(ProvisioningScope.Everything) ?? Task.CompletedTask;
 
         // Open the gate only if nothing has happened since this pass started. The check and the
         // enqueue are one step under rcloneSync, and OnRcloneProcessStatusChanged counts its epoch
@@ -1207,6 +1215,12 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
 
         ObserveBackgroundTask(opened, "opening the mounting gate");
         ObserveBackgroundTask(reconciled, "reconciling the supervisor with the restarted rclone");
+
+        // Only now, after everything above is out of the way, wait for the round to finish: the gate, the readiness
+        // and the supervisor's sweeps do not depend on it (a host is mounted when its own remote is confirmed), but
+        // the next iteration of this loop must not send a round of its own over one that is still out, so that
+        // restarts that pile up behind a slow call cost one more round together (bs-k4yc).
+        await round.WaitAsync(ct).ConfigureAwait(false);
     }
 
     private Task? EnqueueMountingAvailability(bool open, string? detail, CancellationToken ct)
@@ -1338,7 +1352,32 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
     {
         Current = readiness;
         health?.ObserveStartup(readiness);
-        ReadinessChanged?.Invoke(this, new StartupReadinessChangedEventArgs(readiness));
+        RaiseReadinessChanged(readiness);
+    }
+
+    /// <summary>Tells each subscriber on its own, so one that throws neither hides the change from the others nor
+    /// unwinds whoever published it: that can be the rclone status handler, which has just marked its reconcile loop
+    /// as running and must go on to start it (bs-dh6n).</summary>
+    private void RaiseReadinessChanged(StartupReadiness readiness)
+    {
+        var handlers = ReadinessChanged;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        var args = new StartupReadinessChangedEventArgs(readiness);
+        foreach (var handler in handlers.GetInvocationList().Cast<EventHandler<StartupReadinessChangedEventArgs>>())
+        {
+            try
+            {
+                handler(this, args);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "A handler of ReadinessChanged threw");
+            }
+        }
     }
 
     /// <summary>
@@ -1363,7 +1402,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         }
 
         health?.ObserveStartup(next);
-        ReadinessChanged?.Invoke(this, new StartupReadinessChangedEventArgs(next));
+        RaiseReadinessChanged(next);
     }
 }
 
