@@ -35,9 +35,9 @@ public sealed record WatchdogOptions
     /// mid-mount; longer would only prolong a real outage (the 2026-09-28 incident ran 2.5 days).
     /// </para>
     /// <para>
-    /// A user who sets <c>probe_timeout_seconds</c> beyond roughly 150 s would be inside this
-    /// margin. That value is far outside anything the schema's own examples use, so the threshold
-    /// does not adapt to it; if it ever matters, the right fix is to derive this from the config.
+    /// <c>probe_timeout_seconds</c> is capped at 30 s by config validation (bs-1jg, docs/CONFIG-SCHEMA.md),
+    /// so a configured probe timeout cannot use up this margin: even at the cap, one slow probe is a
+    /// sixth of it. The threshold therefore does not adapt to the config.
     /// </para>
     /// </remarks>
     public TimeSpan StallThreshold { get; init; } = TimeSpan.FromMinutes(3);

@@ -232,7 +232,7 @@ public sealed class IdleFireSafetyTests
         Assert.Equal(3, snapshot.UploadFailureCount);
 
         var hostConfig = harness.Store.Current.Hosts["archive"];
-        var row = StatusDerivation.DeriveRow(snapshot, hostConfig, sessionCount: 0);
+        var row = StatusDerivation.DeriveRow(snapshot, hostConfig);
         Assert.Contains("3 files failed to upload", row.StatusText, StringComparison.Ordinal);
 
         harness.Rclone.SetStats("Q:", Vfs.Stats(erroredFiles: 0));
@@ -257,7 +257,7 @@ public sealed class IdleFireSafetyTests
         await harness.AdvanceSecondsAsync(Interval);
 
         var hostConfig = harness.Store.Current.Hosts["archive"];
-        var row = StatusDerivation.DeriveRow(harness.Snapshot("archive"), hostConfig, sessionCount: 0);
+        var row = StatusDerivation.DeriveRow(harness.Snapshot("archive"), hostConfig);
         Assert.Contains("1 file failed to upload", row.StatusText, StringComparison.Ordinal);
         Assert.Equal(AggregateHealth.Degraded, StatusDerivation.ContributionOf(row));
     }

@@ -70,4 +70,33 @@ public sealed class HostFormModel
 
     public string ProbeIntervalSeconds { get; set; } = "60";
     public bool DeepProbe { get; set; } = true;
+
+    /// <summary>Whether every field holds the same value as in <paramref name="other"/> (bs-gc9t). Compares
+    /// exactly what the user typed, untrimmed: the editor asks before discarding only when something was
+    /// changed, and a stray space is a change the user made.</summary>
+    public bool HasSameValuesAs(HostFormModel other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+
+        return string.Equals(Key, other.Key, StringComparison.Ordinal)
+            && IsNewHost == other.IsNewHost
+            && string.Equals(DisplayName, other.DisplayName, StringComparison.Ordinal)
+            && string.Equals(Hostname, other.Hostname, StringComparison.Ordinal)
+            && string.Equals(Port, other.Port, StringComparison.Ordinal)
+            && string.Equals(User, other.User, StringComparison.Ordinal)
+            && string.Equals(IdentityFile, other.IdentityFile, StringComparison.Ordinal)
+            && Mode == other.Mode
+            && string.Equals(Drive, other.Drive, StringComparison.Ordinal)
+            && string.Equals(RemotePath, other.RemotePath, StringComparison.Ordinal)
+            && string.Equals(VfsCacheMode, other.VfsCacheMode, StringComparison.Ordinal)
+            && string.Equals(IdleUnmountSeconds, other.IdleUnmountSeconds, StringComparison.Ordinal)
+            && Autostart == other.Autostart
+            && Reconnect == other.Reconnect
+            && Tmux == other.Tmux
+            && string.Equals(TmuxSession, other.TmuxSession, StringComparison.Ordinal)
+            && string.Equals(TabColor, other.TabColor, StringComparison.Ordinal)
+            && string.Equals(ColorScheme, other.ColorScheme, StringComparison.Ordinal)
+            && string.Equals(ProbeIntervalSeconds, other.ProbeIntervalSeconds, StringComparison.Ordinal)
+            && DeepProbe == other.DeepProbe;
+    }
 }

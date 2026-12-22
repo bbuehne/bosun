@@ -27,6 +27,13 @@ public interface IAppWindow
     /// <summary>Applies a (already-clamped) placement to the window.</summary>
     void ApplyPlacement(WindowPlacement placement);
 
+    /// <summary>Whether the window is minimized to the taskbar. A minimized window is visible and
+    /// activatable but stays minimized; <see cref="Restore"/> is what brings it back (bs-gc9t).</summary>
+    bool IsMinimized { get; }
+
+    /// <summary>Takes the window out of the minimized state, back to normal or maximized as it was.</summary>
+    void Restore();
+
     void Show();
     void Hide();
 

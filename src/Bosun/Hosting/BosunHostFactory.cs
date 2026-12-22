@@ -163,16 +163,9 @@ public static class BosunHostFactory
         builder.Services.AddSingleton<IRcloneClient>(sp =>
         {
             var global = sp.GetRequiredService<IHostConfigStore>().Current.Global;
-            var httpClient = new HttpClient
-            {
-                BaseAddress = new Uri($"http://127.0.0.1:{global.RcloneRcPort}/"),
-
-                // bs-x57: RcloneClient enforces its own explicit per-endpoint timeout on every
-                // call (and reports it as RcloneRcTimeoutException). HttpClient's default blanket
-                // 100 s timeout would be a second, unrelated clock that surfaces as a bare
-                // TaskCanceledException -- the exception that silently killed the supervisor loop.
-                Timeout = Timeout.InfiniteTimeSpan,
-            };
+            // bs-yr3c: no proxy, ever (loopback, and the rc credential rides on every request).
+            // bs-x57: infinite HttpClient.Timeout; RcloneClient enforces its own per-call timeouts.
+            var httpClient = RcloneHttpClientFactory.Create(global.RcloneRcPort);
             IRcloneClient client = new RcloneClient(httpClient, sp.GetRequiredService<RcloneRcCredential>());
 #if DEBUG
             // bs-uzk: Debug builds only, and only when BOSUN_FAULT named it. Decorates the client the
@@ -378,7 +371,8 @@ public static class BosunHostFactory
                     : sp.GetRequiredService<IHostConfigStore>(),
                 sp.GetRequiredService<IRemoteMcpServerFactory>(),
                 sp.GetRequiredService<IAppHealthReporter>(),
-                sp.GetRequiredService<ILogger<RemoteMcpListener>>()));
+                sp.GetRequiredService<ILogger<RemoteMcpListener>>(),
+                sp.GetRequiredService<TimeProvider>()));
 
             // bs-6to / ADR-020 Decision 3 + 7: the supervisor watchdog, the process restart it
             // asks for, and the bounded-shutdown guard. Registered AFTER the orchestrator on

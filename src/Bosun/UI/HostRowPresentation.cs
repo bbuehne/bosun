@@ -86,6 +86,9 @@ public sealed record HostRowPresentation
 
             // bs-obf: mounted, but rclone reports files it could not upload; the idle unmount is held
             // back until they clear, so the drive stays up and is flagged rather than shown as healthy.
+            // bs-8y7x: mounted, and the supervisor has seen failed checks it has not yet acted on.
+            StatusCategory.ProbesFailing => ("Mounted, host not answering", "▲", HostRowTone.Warning),
+
             StatusCategory.UploadsFailing => ("Mounted, uploads failing", "▲", HostRowTone.Warning),
 
             StatusCategory.NotConfigured => ("No mount", "–", HostRowTone.Neutral),

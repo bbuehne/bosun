@@ -101,6 +101,69 @@ public sealed class SingleInstanceOrchestratorTests
         Assert.Equal(0, raised);
     }
 
+    // -- bs-v7f3: a second launch during startup signals before anything listens --
+
+    [Fact]
+    public void AnActivationRequestedBeforeAnySubscriber_IsDeliveredToTheFirstOne()
+    {
+        var channel = new FakeInstanceActivationChannel();
+        var orchestrator = new SingleInstanceOrchestrator(new FakeSingleInstanceGuard(acquireResult: true), channel);
+        orchestrator.TryBecomePrimary();
+
+        channel.RaiseActivationRequested(); // the second launch, while the first is still starting
+
+        var raised = 0;
+        orchestrator.ActivationRequested += (_, _) => raised++;
+
+        Assert.Equal(1, raised);
+    }
+
+    [Fact]
+    public void SeveralRequestsBeforeAnySubscriber_AreDeliveredOnce_AndNotAgainToALaterSubscriber()
+    {
+        var channel = new FakeInstanceActivationChannel();
+        var orchestrator = new SingleInstanceOrchestrator(new FakeSingleInstanceGuard(acquireResult: true), channel);
+        channel.RaiseActivationRequested();
+        channel.RaiseActivationRequested();
+        channel.RaiseActivationRequested();
+
+        var first = 0;
+        var second = 0;
+        orchestrator.ActivationRequested += (_, _) => first++;
+        orchestrator.ActivationRequested += (_, _) => second++;
+
+        Assert.Equal(1, first);
+        Assert.Equal(0, second);
+    }
+
+    [Fact]
+    public void ARequestAfterASubscriberAttached_IsNotHeldBack()
+    {
+        var channel = new FakeInstanceActivationChannel();
+        var orchestrator = new SingleInstanceOrchestrator(new FakeSingleInstanceGuard(acquireResult: true), channel);
+        var raised = 0;
+        orchestrator.ActivationRequested += (_, _) => raised++;
+
+        channel.RaiseActivationRequested();
+        channel.RaiseActivationRequested();
+
+        Assert.Equal(2, raised);
+    }
+
+    [Fact]
+    public void AfterDispose_TheOrchestratorNoLongerListensToTheChannel()
+    {
+        var channel = new FakeInstanceActivationChannel();
+        var orchestrator = new SingleInstanceOrchestrator(new FakeSingleInstanceGuard(acquireResult: true), channel);
+        orchestrator.Dispose();
+        channel.RaiseActivationRequested();
+
+        var raised = 0;
+        orchestrator.ActivationRequested += (_, _) => raised++;
+
+        Assert.Equal(0, raised);
+    }
+
     [Fact]
     public void Dispose_DisposesBothTheGuardAndTheActivationChannel()
     {

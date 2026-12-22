@@ -23,7 +23,6 @@ public sealed class HostActionDispatcherTests
         UserParked = false,
         StatusText = "irrelevant",
         Mode = MountMode.Persistent,
-        SessionCount = 0,
         Category = StatusCategory.Pending,
     };
 

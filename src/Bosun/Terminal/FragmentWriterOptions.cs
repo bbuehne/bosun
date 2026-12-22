@@ -10,8 +10,8 @@ namespace Bosun.Terminal;
 public sealed record FragmentWriterOptions
 {
     /// <summary>Full path to the fragment file itself, e.g. <c>...\Bosun\bosun.json</c>. The
-    /// containing directory is created if absent (the installer is expected to normally do this,
-    /// per bs-k41, but <see cref="FragmentWriter"/> does not assume it).</summary>
+    /// containing directory is created by <see cref="FragmentWriter"/> if it is absent: Bosun has no
+    /// installer to create it (bs-k41).</summary>
     public required string FragmentPath { get; init; }
 
     /// <summary>

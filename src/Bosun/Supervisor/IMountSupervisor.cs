@@ -142,8 +142,9 @@ public interface IMountSupervisor
     /// <summary>Backoff resets and an immediate re-probe for every idle <see cref="MountState.Ready"/>
     /// host, and for every idle <see cref="MountState.Unreachable"/> host of either tier; an
     /// immediate forced probe for every <see cref="MountState.Mounted"/> host too (E6 bullet:
-    /// "force-probe mounted hosts"). Does NOT touch <see cref="MountState.Disabled"/> hosts -- a
-    /// network change should not reawaken a host the user or config explicitly disabled. An on-demand
+    /// "force-probe mounted hosts"). A <see cref="MountState.Disabled"/> host that is waiting to
+    /// retry a failed mount is retried at once (ADR-012 Amendment 3 item 4); one that config has disabled is
+    /// not touched. An on-demand
     /// host in <see cref="MountState.Unreachable"/> IS re-probed, for the same reason as
     /// <see cref="ResumeAsync"/>: ADR-014 tier-splits only the recurring ladder (pinned by
     /// <c>NetworkChanged_force_probes_an_Unreachable_on_demand_host_too</c>).</summary>

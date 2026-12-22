@@ -218,11 +218,13 @@ internal sealed class StartupWorld : IAsyncDisposable
     {
         AssertEventsCanArrive();
         Asleep = true;
-        upAtSuspend.Add(Rclone.Mounts);
-        Tape.Record(Happened.Suspend);
+        upAtSuspend.Add(Rclone.RecordSuspend());
 
         var handler = Task.Run(Events.RaiseSuspend);
+
+        // The adapter arms its budget timer right after it has told the supervisor.
         await AdapterTime.WhenActiveTimerCountAtLeastAsync(1).WaitAsync(Guard);
+        Tape.Record(Happened.SuspendSeen);
         AdapterTime.Advance(TimeSpan.FromSeconds(GlobalConfig.DefaultSuspendUnmountTimeoutSeconds));
         await handler.WaitAsync(Guard);
     }
@@ -284,7 +286,10 @@ internal sealed class StartupWorld : IAsyncDisposable
                 marker.TrySetResult();
                 return Task.CompletedTask;
             });
-            await marker.Task.WaitAsync(Guard);
+
+            // A loop that has ended (a shutdown, or a start that was cancelled) runs no marker and changes
+            // nothing any more: what is left to wait for is the rest of the work already in flight.
+            await Task.WhenAny(marker.Task, Supervisor.LoopExited).WaitAsync(Guard);
 
             var now = (Tape.Count, Supervisor.GetTransitionHistory().Count);
             unchanged = now == last ? unchanged + 1 : 0;
@@ -335,6 +340,7 @@ internal sealed class StartupWorld : IAsyncDisposable
         Assert.True(Rclone.Violations.Count == 0, Explain(string.Join("; ", Rclone.Violations)));
 
         var asleep = false;
+        var toldOfIt = false;
         var lastWake = -1;
         var suspends = 0;
         foreach (var entry in entries)
@@ -343,11 +349,15 @@ internal sealed class StartupWorld : IAsyncDisposable
             {
                 case Happened.Suspend:
                     asleep = true;
+                    toldOfIt = false;
                     foreach (var mount in upAtSuspend[suspends++])
                     {
                         AssertUnmountedNext(entries, entry.Index, mount);
                     }
 
+                    break;
+                case Happened.SuspendSeen:
+                    toldOfIt = true;
                     break;
                 case Happened.Resume:
                     // A resume with no suspend before it is not a wake: nothing was taken down for it.
@@ -355,7 +365,13 @@ internal sealed class StartupWorld : IAsyncDisposable
                     asleep = false;
                     break;
                 case Happened.MountSent:
-                    Assert.False(asleep, Explain($"mount/mount while suspended (I8): {entry}"));
+                    Assert.False(asleep && toldOfIt, Explain($"mount/mount while suspended (I8): {entry}"));
+                    if (asleep && entry.Ok)
+                    {
+                        // Sent before the suspend reached Bosun: allowed, but the drive may not outlive it.
+                        AssertUnmountedNext(entries, entry.Index, new WorldMount(entry.Host!, entry.Drive!, "", ""));
+                    }
+
                     AssertFreshlyProbed(entries, entry, lastWake);
                     break;
             }

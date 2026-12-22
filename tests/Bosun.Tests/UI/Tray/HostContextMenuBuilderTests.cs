@@ -19,7 +19,6 @@ public sealed class HostContextMenuBuilderTests
         UserParked = isParked,
         StatusText = "irrelevant for these tests",
         Mode = MountMode.Persistent,
-        SessionCount = 0,
         Category = StatusCategory.Pending,
     };
 

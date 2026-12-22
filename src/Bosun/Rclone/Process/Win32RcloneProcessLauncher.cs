@@ -132,7 +132,7 @@ public sealed class Win32RcloneProcessLauncher : IRcloneProcessLauncher
             }
         }
 
-        return new RealHandle(process, pumpTask);
+        return new RealHandle(process, pumpTask, _logger);
     }
 
     /// <summary>
@@ -184,12 +184,14 @@ public sealed class Win32RcloneProcessLauncher : IRcloneProcessLauncher
 
         private readonly Diag.Process _process;
         private readonly Task _pumpTask;
+        private readonly ILogger _logger;
         private int _disposed;
 
-        public RealHandle(Diag.Process process, Task pumpTask)
+        public RealHandle(Diag.Process process, Task pumpTask, ILogger logger)
         {
             _process = process;
             _pumpTask = pumpTask;
+            _logger = logger;
             _process.Exited += OnProcessExited;
 
             // Race: the process could have already exited between Start() returning and this
@@ -218,6 +220,15 @@ public sealed class Win32RcloneProcessLauncher : IRcloneProcessLauncher
             catch (InvalidOperationException)
             {
                 // Already exited between the check above and the call -- not an error.
+            }
+            catch (Exception ex) when (ex is Win32Exception or AggregateException or NotSupportedException)
+            {
+                // Process.Kill documents more than "already exited": Win32Exception (access denied, the
+                // process is being torn down), AggregateException (a process in the tree could not be killed).
+                // This method's contract is that it never throws for a process that is gone; for one that is
+                // not, the caller learns from the exit it waits for, and Bosun's Job Object is the backstop
+                // (ADR-020 §1). Say so in the log (bs-qdry).
+                _logger.LogWarning(ex, "Killing the rclone process failed; it may still be running");
             }
         }
 

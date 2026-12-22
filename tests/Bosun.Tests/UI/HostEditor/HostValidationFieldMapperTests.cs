@@ -30,6 +30,8 @@ public sealed class HostValidationFieldMapperTests
     [InlineData("identity-file-not-found", HostFormFieldId.IdentityFile)]
     [InlineData("identity-file-network-path", HostFormFieldId.IdentityFile)]
     [InlineData("identity-file-on-mounted-drive", HostFormFieldId.IdentityFile)]
+    [InlineData("identity-file-not-absolute", HostFormFieldId.IdentityFile)]
+    [InlineData("invalid-tab-color", HostFormFieldId.TabColor)]
     [InlineData("negative-probe-interval", HostFormFieldId.ProbeIntervalSeconds)]
     [InlineData("tmux-requires-session", HostFormFieldId.TmuxSession)]
     [InlineData("invalid-hostname", HostFormFieldId.Hostname)]

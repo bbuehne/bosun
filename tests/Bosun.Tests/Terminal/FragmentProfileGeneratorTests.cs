@@ -179,29 +179,42 @@ public sealed class FragmentProfileGeneratorTests
     }
 
     [Fact]
-    public void CreateProfile_reconnect_wraps_with_a_bounded_retry_count_and_a_giveup_message()
+    public void CreateProfile_reconnect_wrapper_pauses_between_attempts_stops_on_missing_ssh_and_gives_up()
     {
-        // bs-ew1: an unbounded loop cannot tell "connection keeps dropping" apart from "ssh.exe
-        // cannot be launched at all" (cmd.exe's own not-recognised exit code, 9009, is >= 255 and
-        // so satisfies the same retry condition as a dropped connection) and spins forever with
-        // nothing surfaced. Verified against a real cmd.exe (see FragmentProfileGenerator's remarks
-        // on WrapWithReconnectLoop) -- this test only pins the generated string's shape.
+        // bs-ew1 / bs-ghrz. The behaviour itself (pauses, give-up, 9009, reset) is exercised against a real
+        // cmd.exe in ReconnectLoopRealCmdTests and by hand (docs/CONFIG-SCHEMA.md); this test pins the
+        // generated string's shape so none of those pieces can be dropped unnoticed.
         var host = TerminalHostFixtures.Host("example-remote", reconnect: true);
 
         var profile = FragmentProfileGenerator.CreateProfile(host);
 
-        // Bounded, not the old "for /l %n in (1,0,2)" infinite-step-zero form.
-        Assert.Contains($"for /l %n in (1,1,{FragmentProfileGenerator.MaxReconnectAttempts})", profile.CommandLine);
-        Assert.DoesNotContain("(1,0,2)", profile.CommandLine);
+        // A growing pause, made with ping: timeout.exe fails at once when stdin is not a console.
+        Assert.Contains("ping -n !pn! 127.0.0.1", profile.CommandLine);
+        Assert.Contains("set w=" + FragmentProfileGenerator.ReconnectFirstPauseSeconds, profile.CommandLine);
+        Assert.Contains("set /a w*=2", profile.CommandLine);
+        Assert.DoesNotContain("timeout", profile.CommandLine);
 
-        // A give-up message fires only after the cap, reporting the last exit code -- so the tab
-        // says what happened instead of scrolling forever.
-        Assert.Contains($"giving up after {FragmentProfileGenerator.MaxReconnectAttempts} attempts", profile.CommandLine);
+        // Unbounded loop counter, bounded by the failure count instead.
+        Assert.Contains("(1,0,2)", profile.CommandLine);
+        Assert.Contains($"if !f! geq {FragmentProfileGenerator.MaxReconnectAttempts}", profile.CommandLine);
+        Assert.Contains($"giving up after {FragmentProfileGenerator.MaxReconnectAttempts} failed attempts", profile.CommandLine);
         Assert.Contains("last exit code", profile.CommandLine);
 
+        // A connection that lasted resets the count and the pause.
+        Assert.Contains($"if !d! geq {FragmentProfileGenerator.ReconnectStableSeconds} (set f=0& set w={FragmentProfileGenerator.ReconnectFirstPauseSeconds})", profile.CommandLine);
+
+        // 9009 (ssh not found) stops at once, and 255 is compared for equality: "if errorlevel 255"
+        // is ">= 255" and would retry 9009.
+        Assert.Contains("if !rc!==9009", profile.CommandLine);
+        Assert.Contains("exit /b 9009", profile.CommandLine);
+        Assert.Contains("if !rc! neq 255 (exit /b !rc!)", profile.CommandLine);
+        Assert.DoesNotContain("errorlevel 255", profile.CommandLine);
+
         // Delayed expansion is required for !errorlevel! to reflect the real, current value in a
-        // single-line `cmd /c "..."` invocation (see the remarks for why %errorlevel% is stale there).
+        // single-line `cmd /c "..."` invocation (see the remarks for why %errorlevel% is stale there),
+        // and /q keeps cmd from echoing the loop body into the tab.
         Assert.Contains("/v:on", profile.CommandLine);
+        Assert.Contains("/q", profile.CommandLine);
     }
 
     [Fact]

@@ -35,6 +35,15 @@ namespace Bosun.RemoteAccess;
 /// the latest config wins however the events interleave.
 /// </para>
 /// <para>
+/// <b>Shutdown is bounded on its own.</b> The host gives every hosted service one shared exit budget (5 s),
+/// and this service stops first, so a request that never finishes must not be allowed to spend all of it
+/// before the supervisor and rclone stop. Stopping the listener, whether on shutdown or on a reload,
+/// is limited to <see cref="StopLimit"/>; after that the server is cut off and disposed. Shutdown
+/// also marks the service stopped before it waits for anything, so an apply that was queued behind a
+/// stop that timed out can never start a listener, and an apply already running is cancelled and, if its
+/// server did come up, stops it again.
+/// </para>
+/// <para>
 /// Only <see cref="IRemoteMcpServerFactory"/> can build a server, so a test that supplies a fake factory
 /// never opens a socket. This type does not mount or unmount anything.
 /// </para>
@@ -45,12 +54,20 @@ public sealed class RemoteMcpListener : IHostedService
     private readonly IRemoteMcpServerFactory _factory;
     private readonly IAppHealthReporter _health;
     private readonly ILogger _logger;
+    private readonly TimeProvider _time;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly CancellationTokenSource _shutdown = new();
 
     private IHostConfigStore? _store;
     private IRemoteMcpServer? _server;
     private RemoteSessionsConfig? _applied;
-    private bool _stopped;
+    private volatile bool _stopped;
+
+    /// <summary>
+    /// How long stopping the listener may take. Short on purpose: it is the first thing to stop on exit, and
+    /// the supervisor and rclone share the rest of the host's 5 s budget.
+    /// </summary>
+    public static readonly TimeSpan StopLimit = TimeSpan.FromSeconds(1);
 
     /// <param name="storeAccessor">
     /// Returns the config store, or null when the config did not load. Called once, from
@@ -60,7 +77,8 @@ public sealed class RemoteMcpListener : IHostedService
         Func<IHostConfigStore?> storeAccessor,
         IRemoteMcpServerFactory factory,
         IAppHealthReporter health,
-        ILogger<RemoteMcpListener> logger)
+        ILogger<RemoteMcpListener> logger,
+        TimeProvider? time = null)
     {
         ArgumentNullException.ThrowIfNull(storeAccessor);
         ArgumentNullException.ThrowIfNull(factory);
@@ -70,6 +88,7 @@ public sealed class RemoteMcpListener : IHostedService
         _factory = factory;
         _health = health;
         _logger = logger;
+        _time = time ?? TimeProvider.System;
     }
 
     /// <summary>True while a started listener is bound. For tests and diagnostics.</summary>
@@ -94,30 +113,38 @@ public sealed class RemoteMcpListener : IHostedService
         }
 
         _store.ConfigChanged += OnConfigChanged;
-        await ApplyAsync(cancellationToken).ConfigureAwait(false);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
+        await ApplyAsync(linked.Token).ConfigureAwait(false);
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
+        // Marked before anything is awaited: if the wait below gives up, an apply queued on the gate must
+        // still find the service stopped and start nothing.
+        _stopped = true;
+        _shutdown.Cancel();
         if (_store is not null)
         {
             _store.ConfigChanged -= OnConfigChanged;
         }
 
+        using var limit = new CancellationTokenSource(StopLimit, _time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
         try
         {
-            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await _gate.WaitAsync(linked.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            _logger.LogWarning("Gave up waiting to stop the remote listener before the shutdown deadline");
+            _logger.LogWarning(
+                "Gave up waiting to stop the remote listener (limit {Limit}); it will stop itself when the pending change ends",
+                StopLimit);
             return;
         }
 
         try
         {
-            _stopped = true;
-            await StopServerAsync(cancellationToken).ConfigureAwait(false);
+            await StopServerAsync(linked.Token).ConfigureAwait(false);
         }
         finally
         {
@@ -128,7 +155,7 @@ public sealed class RemoteMcpListener : IHostedService
     // ConfigChanged is raised on whichever thread reloaded the file, and a handler must not block it:
     // the work is queued, and ApplyAsync reads Current when it runs.
     private void OnConfigChanged(object? sender, ConfigChangedEventArgs e) =>
-        _ = ApplyAsync(CancellationToken.None);
+        _ = ApplyAsync(_shutdown.Token);
 
     /// <summary>Brings the listener in line with the store's current <c>[remote_sessions]</c> table.
     /// Never throws.</summary>
@@ -157,7 +184,7 @@ public sealed class RemoteMcpListener : IHostedService
             }
 
             _applied = null;
-            await StopServerAsync(cancellationToken).ConfigureAwait(false);
+            await StopServerWithinLimitAsync(cancellationToken).ConfigureAwait(false);
 
             if (!config.Enabled)
             {
@@ -168,7 +195,12 @@ public sealed class RemoteMcpListener : IHostedService
             }
 
             var failure = await TryStartAsync(config, cancellationToken).ConfigureAwait(false);
-            if (failure is null)
+            if (failure is null && _stopped)
+            {
+                // Shutdown began while this start was finishing; the server must not outlive it.
+                await StopServerWithinLimitAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            else if (failure is null)
             {
                 _health.ClearIssue(HealthIssueCodes.RemoteListenerFailed);
                 _applied = config;
@@ -234,6 +266,13 @@ public sealed class RemoteMcpListener : IHostedService
         }
     }
 
+    private async Task StopServerWithinLimitAsync(CancellationToken cancellationToken)
+    {
+        using var limit = new CancellationTokenSource(StopLimit, _time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
+        await StopServerAsync(linked.Token).ConfigureAwait(false);
+    }
+
     private async Task StopServerAsync(CancellationToken cancellationToken)
     {
         var server = _server;
@@ -246,6 +285,10 @@ public sealed class RemoteMcpListener : IHostedService
         try
         {
             await server.StopAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning("The remote listener did not stop in time (limit {Limit}); cutting it off", StopLimit);
         }
         catch (Exception ex)
         {

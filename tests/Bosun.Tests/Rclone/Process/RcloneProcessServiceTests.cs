@@ -208,7 +208,7 @@ public sealed class RcloneProcessServiceTests
         Assert.Equal(RcloneProcessStatus.Healthy, service.Status);
 
         firstHandle.SimulateExit(1);
-        await WhenSupervisorIsWaitingOutRestartDelayAsync(time);
+        await WhenSupervisorIsWaitingOutRestartDelayAsync(time, TimeSpan.FromSeconds(2));
         Assert.Equal(RcloneProcessFaultKind.ProcessExitedUnexpectedly, service.FaultKind);
 
         await RestartAfterAsync(service, time, TimeSpan.FromSeconds(2));
@@ -266,21 +266,30 @@ public sealed class RcloneProcessServiceTests
 
     /// <summary>
     /// Completes when the supervise loop has noticed the process died and is waiting out
-    /// <c>RestartDelay</c> -- i.e. its delay timer exists on <paramref name="time"/> (bs-8e6).
+    /// <c>RestartDelay</c> -- i.e. its delay timer, due within <paramref name="restartDelay"/> of now,
+    /// exists on <paramref name="time"/> (bs-8e6, bs-3awe).
     /// </summary>
     /// <remarks>
-    /// Replaces <c>await PumpAsync()</c> after <c>SimulateExit</c>. The supervise loop does NOT
-    /// resume on the calling stack when the fake handle "exits": the xunit test thread carries a
-    /// <see cref="SynchronizationContext"/>, and the .NET runtime never runs a task continuation
-    /// inline from a thread that has one -- it queues it to the thread pool. (Measured: right
-    /// after <c>SimulateExit</c>, <c>FaultKind</c> is still <c>None</c>.) So how long the loop
-    /// takes to reach its <c>Task.Delay</c> is up to the pool; 64 <c>Task.Yield()</c>s are a bet
-    /// on that, and with 0 of them this test fails every time. Advancing the fake clock before
-    /// that timer exists moves it past a timer that is not there yet, and the restart then never
-    /// comes. Waiting on the timer's existence is the actual precondition for advancing.
+    /// Replaces <c>await PumpAsync()</c> after <c>SimulateExit</c>. The supervise loop does not always
+    /// resume on the calling stack when the fake handle "exits": most of the time it does, but measured
+    /// over 2000 runs on a loaded machine it had not yet noticed the exit when <c>SimulateExit</c>
+    /// returned once. Advancing the fake clock before the restart-delay timer exists moves it past a
+    /// timer that is not there yet, and the restart then never comes.
+    /// <para>
+    /// The precondition must name THE restart-delay timer, not "any timer" (bs-3awe). While rcd is
+    /// Healthy the liveness check's own 30 s delay (bs-u68d) is already armed, so "at least one active
+    /// timer" was true before the exit was even noticed, on every run, and the wait never waited. It
+    /// held only when the loop happened to run inline. The restart delay is due within
+    /// <paramref name="restartDelay"/>; the liveness delay is due 30 s out, so a window ending at
+    /// <paramref name="restartDelay"/> selects the right timer. The status is set before that timer
+    /// is armed, so by the time this completes <c>FaultKind</c> is already final.
+    /// </para>
     /// </remarks>
-    private static Task WhenSupervisorIsWaitingOutRestartDelayAsync(FakeTimeProvider time) =>
-        time.WhenActiveTimerCountAtLeastAsync(1).WaitAsync(HangGuard);
+    private static Task WhenSupervisorIsWaitingOutRestartDelayAsync(FakeTimeProvider time, TimeSpan restartDelay)
+    {
+        var now = time.GetUtcNow();
+        return time.WhenTimerDueWithinAsync(now, now + restartDelay).WaitAsync(HangGuard);
+    }
 
     /// <summary>
     /// Completes the next time <paramref name="service"/> raises <see cref="RcloneProcessService.StatusChanged"/>
@@ -311,7 +320,7 @@ public sealed class RcloneProcessServiceTests
     /// </summary>
     private static async Task RestartAfterAsync(RcloneProcessService service, FakeTimeProvider time, TimeSpan restartDelay)
     {
-        await WhenSupervisorIsWaitingOutRestartDelayAsync(time);
+        await WhenSupervisorIsWaitingOutRestartDelayAsync(time, restartDelay);
 
         var healthyAgain = WhenNextStatusAsync(service, RcloneProcessStatus.Healthy);
         time.Advance(restartDelay);

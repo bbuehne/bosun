@@ -24,7 +24,7 @@ public sealed class HostsEmptyStateViewModel : INotifyPropertyChanged
     /// <summary>The line above the path.</summary>
     public const string DetailText =
         "Add a host to get a Terminal profile and, if you want one, a drive letter. " +
-        "Hosts are kept in this file. You can also edit it by hand; restart Bosun afterwards:";
+        "Hosts are kept in this file. You can also edit it by hand: Bosun reloads it when you save, so there is no need to restart:";
 
     private bool isVisible;
     private bool canAddHost;

@@ -140,11 +140,9 @@ public sealed class ConfigValidatorBoundsTests
     }
 
     [Theory]
-    [InlineData(@"\keys\id")] // rooted on the current drive: not UNC, falls to the existence check
-    [InlineData("/keys/id")]
     [InlineData(@"C:\keys\id")]
-    [InlineData("relative/id")]
-    public void IdentityFile_SingleLeadingSeparatorOrLocalPath_IsNotTreatedAsUnc(string path)
+    [InlineData("C:/keys/id")]
+    public void IdentityFile_LocalAbsolutePath_IsNotTreatedAsUnc(string path)
     {
         var calls = new List<string>();
 
@@ -152,6 +150,16 @@ public sealed class ConfigValidatorBoundsTests
 
         Assert.True(result.IsValid);
         Assert.Equal([path], calls);
+    }
+
+    [Theory]
+    [InlineData(@"\keys\id")] // rooted on the current drive: not UNC, but not absolute either (bs-98hb)
+    [InlineData("/keys/id")]
+    public void IdentityFile_SingleLeadingSeparator_IsNotUncButIsNotAbsolute(string path)
+    {
+        var result = Validate(h => h with { IdentityFile = path }, ThrowingExistenceCheck);
+
+        Assert.Equal("identity-file-not-absolute", Assert.Single(result.Errors).Rule);
     }
 
     [Fact]
@@ -264,7 +272,7 @@ public sealed class ConfigValidatorBoundsTests
     {
         var calls = new List<string>();
 
-        var result = Validate(h => h with { IdentityFile = "N/keys:id" }, p => { calls.Add(p); return true; });
+        var result = Validate(h => h with { IdentityFile = @"C:\keys:id" }, p => { calls.Add(p); return true; });
 
         Assert.True(result.IsValid);
         Assert.Single(calls);

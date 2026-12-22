@@ -61,6 +61,14 @@ public static class ConfigValidator
     private const int MaxProbeTimeoutSeconds = 30;
     private const int MaxSuspendUnmountTimeoutSeconds = 10;
 
+    // bs-98hb: documented maximums for the two mounted-probe cadences. A mounted host is probed at
+    // most this far apart, and failures_before_unmount of them in a row trigger the unmount (I2), so an
+    // unbounded value defeats I2 by waiting too long -- and an int this large, in seconds, is past the
+    // longest delay a .NET timer accepts, which makes the probe loop throw instead of wait. 300 s and
+    // 900 s are 5x and 3x the defaults (60 and 300), so every sane tuning still fits.
+    private const int MaxMountedProbeIntervalSeconds = 300;
+    private const int MaxMountedDeepProbeIntervalSeconds = 900;
+
     private const int MinValidHostPort = 1;
     private const int MaxValidHostPort = 65535;
 
@@ -83,6 +91,10 @@ public static class ConfigValidator
     // Checked BEFORE IPAddress.TryParse, which would also accept '[...]' brackets and a '%zone'
     // suffix -- neither is allowed here (see docs/CONFIG-SCHEMA.md, rule invalid-hostname).
     private static readonly Regex Ipv6CharactersPattern = new(@"\A[0-9A-Fa-f:.]+\z", RegexOptions.Compiled);
+
+    // bs-98hb: \A and \z for the same reason as above -- "#fff\n" must not pass.
+    private static readonly Regex TabColorPattern =
+        new(@"\A#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})\z", RegexOptions.Compiled);
 
     private const int MaxHostnameLength = 253; // RFC 1123 / RFC 1035: 253 characters in text form.
 
@@ -266,6 +278,13 @@ public static class ConfigValidator
                 $"global.mounted_probe_interval_seconds must be positive (got {global.MountedProbeIntervalSeconds}) -- a mounted host must always have a probe cadence (ADR-011)"));
         }
 
+        if (global.MountedProbeIntervalSeconds > MaxMountedProbeIntervalSeconds)
+        {
+            errors.Add(new ConfigValidationError(
+                "mounted-probe-interval-too-large",
+                $"global.mounted_probe_interval_seconds must be at most {MaxMountedProbeIntervalSeconds} (got {global.MountedProbeIntervalSeconds}) -- it multiplies with failures_before_unmount into the time a dead mount stays up before it is unmounted (Invariant I2)"));
+        }
+
         // bs-2eg / ADR-016: the same shape of hole ADR-011 closed for mounted_probe_interval_seconds,
         // now for the periodic DEEP probe run while Mounted. Absent already defaulted to 300 by
         // ConfigParser; only an explicit zero/negative reaches here.
@@ -274,6 +293,13 @@ public static class ConfigValidator
             errors.Add(new ConfigValidationError(
                 "invalid-mounted-deep-probe-interval",
                 $"global.mounted_deep_probe_interval_seconds must be positive (got {global.MountedDeepProbeIntervalSeconds}) -- a mounted host's SSH channel must always be verified, not just its TCP reachability (ADR-016)"));
+        }
+
+        if (global.MountedDeepProbeIntervalSeconds > MaxMountedDeepProbeIntervalSeconds)
+        {
+            errors.Add(new ConfigValidationError(
+                "mounted-deep-probe-interval-too-large",
+                $"global.mounted_deep_probe_interval_seconds must be at most {MaxMountedDeepProbeIntervalSeconds} (got {global.MountedDeepProbeIntervalSeconds}) -- a mount whose SSH channel died would otherwise stay up for a multiple of it before the deep probe notices (ADR-016, Invariant I2)"));
         }
 
         // bs-z3y: the same shape of hole ADR-011 closed for mounted_probe_interval_seconds.
@@ -459,6 +485,8 @@ public static class ConfigValidator
                 $"hosts.{host.Key}: mount.idle_unmount_seconds must not be negative (got {host.Mount.IdleUnmountSeconds})"));
         }
 
+        ValidateTabColor(host, errors);
+
         ValidateSshCommandLineValues(host, errors);
 
         ValidateIdentityFile(host, identityFileExists, mountedDriveLetters, errors);
@@ -480,6 +508,23 @@ public static class ConfigValidator
             errors.Add(new ConfigValidationError(
                 "tmux-requires-session",
                 $"hosts.{host.Key}: session.tmux = true requires a non-empty session.tmux_session"));
+        }
+    }
+
+    // bs-98hb: Windows Terminal reads a profile's tabColor only as "#rgb" or "#rrggbb" (JsonUtils.h,
+    // ConversionTrait<til::color>::CanConvert accepts a string of length 4 or 7 starting with '#'; its
+    // own description of the type is "color (#rrggbb, #rgb)"). Anything else -- a colour name, "#rrggbbaa",
+    // "rgb(...)" -- makes Terminal fail to read the profile from the fragment, so it is refused here,
+    // where the user can still see which field is wrong. Terminal does not check that the digits are hex,
+    // but a value that is not hex is not a colour, so Bosun does. Blank is "no colour", as it is for
+    // ConfigParser, the writer and the fragment generator.
+    private static void ValidateTabColor(HostConfig host, List<ConfigValidationError> errors)
+    {
+        if (host.Session.TabColor is { } tabColor && !string.IsNullOrWhiteSpace(tabColor) && !TabColorPattern.IsMatch(tabColor))
+        {
+            errors.Add(new ConfigValidationError(
+                "invalid-tab-color",
+                $"hosts.{host.Key}: session.tab_color '{tabColor}' must be '#' followed by 3 or 6 hexadecimal digits (#RGB or #RRGGBB), the only forms Windows Terminal accepts"));
         }
     }
 
@@ -517,6 +562,19 @@ public static class ConfigValidator
             errors.Add(new ConfigValidationError(
                 "identity-file-on-mounted-drive",
                 $"hosts.{host.Key}: identity_file '{host.IdentityFile}' is on drive {char.ToUpperInvariant(path[0])}:, which a host mounts -- Bosun does not look for it, because a mounted drive can hang while its host is unreachable, and a key needed to make a mount cannot live on one; use a local path"));
+            return;
+        }
+
+        // bs-98hb: a relative path means three different things -- Bosun's own working directory for the
+        // existence check, the tab's starting directory (%USERPROFILE%) for ssh, and rclone rcd's working
+        // directory for key_file -- so a relative key can pass the check here and then fail in the other two.
+        // Only a path that is fully qualified after ~ expansion names one file everywhere. A blank value is
+        // left to the existence check below, which reports it as not found.
+        if (path.Length > 0 && !Path.IsPathFullyQualified(path))
+        {
+            errors.Add(new ConfigValidationError(
+                "identity-file-not-absolute",
+                $"hosts.{host.Key}: identity_file '{host.IdentityFile}' is not an absolute path -- Bosun, ssh and rclone each resolve a relative path against a different folder; write the full path (for example C:\\Users\\you\\.ssh\\id_ed25519) or start it with ~/"));
             return;
         }
 
@@ -593,14 +651,20 @@ public static class ConfigValidator
 
         // The path is written inside double quotes into a cmd.exe command line. Only a leading '~'
         // is ever expanded (ExpandHome), so '%VAR%' was never supported and loses nothing here.
+        // '$' (bs-98hb): rclone expands environment variables in key_file with os.ExpandEnv (rclone
+        // lib/env ShellExpand, which the sftp backend applies to key_file), so a path containing $name or
+        // ${name} reaches ssh untouched but is rewritten, usually to something shorter, before rclone opens it:
+        // the terminal works and the mount does not. rclone is given the path after ~ expansion, so a '$' in the
+        // user profile folder counts too. Bosun never expands '$' itself, so it is refused.
         // A trailing backslash would turn the closing quote into a literal \" when Windows splits
         // the arguments, so -i would swallow the rest of the line.
         if (host.IdentityFile is not null
-            && (host.IdentityFile.Any(c => c is '"' or '%' or '!' || char.IsControl(c)) || host.IdentityFile.EndsWith('\\')))
+            && (host.IdentityFile.Any(c => c is '"' or '%' or '!' or '$' || char.IsControl(c)) || host.IdentityFile.EndsWith('\\')
+                || ExpandHome(host.IdentityFile).Contains('$')))
         {
             errors.Add(new ConfigValidationError(
                 "invalid-identity-file-characters",
-                $"hosts.{host.Key}: identity_file must not contain a double quote, '%', '!' or a control character, or end with a backslash (the path is placed inside a cmd.exe command line)"));
+                $"hosts.{host.Key}: identity_file must not contain a double quote, '%', '!', '$' or a control character, or end with a backslash ('%' and '!' are special to the cmd.exe command line the path is placed in, '$' is expanded by rclone as an environment variable)"));
         }
     }
 

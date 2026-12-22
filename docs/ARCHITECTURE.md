@@ -795,6 +795,20 @@ right before building any UI.
    orphan unmounts), `mount/mount` once sent, commands, and the probe an enable is
    already running are not preempted: the call they have in flight finishes.
 
+   **A start that runs after a suspend has run** (`bs-j2tc`, ADR-012's amendment 3 of 2026-12-22). The
+   supervisor's start adopts surviving mounts (§6). If the system is already suspended at that point, the
+   suspend drained an empty host set, so the start takes down what it adopted with the sweep a suspend makes
+   (every `Mounted` host to `Draining` as `Suspend`, one batch of unmounts), enables no host, and leaves the
+   hosts `Disabled` for the resume to enable. Not reachable through the startup orchestrator; no new state or
+   transition.
+
+   **A suspend while the start is probing** (`bs-v3ka`, same amendment, item 2). The start runs as a tick, so a suspend
+   cancels the probe it is in: a shallow probe is discarded and the host is left `Disabled` (it enters `Probing` only
+   after its probe has been answered, so there is no `Probing -> Disabled` edge); a pre-mount deep probe abandons the
+   mount as a `Suspend` drain, not a failure. The suspend then unmounts what an earlier host of the start mounted without
+   waiting out the slow host's probe. Calls that are not probes (the adoption's `mount/listmounts`, a `mount/mount` already
+   sent) are still waited for.
+
    **A command that works through several hosts stops between them** (ADR-023
    amendment, `bs-5ga.1`). Resume, a network change, "Unmount all & re-probe" and the
    deferred-remount sweep check for a pending suspend before they start the next unit
@@ -1125,6 +1139,16 @@ by default, quick enough that a genuinely transient failure recovers unnoticed.
 *A successful mount resets the ladder*, exactly as a successful probe resets the
 probe ladder.
 
+*So do the events that may have cured the failure* (`bs-nhvs`, ADR-012's amendment 3). A host
+waiting out a mount-retry pause is `Disabled` and enabled. A **mount-affecting config edit**
+and a **network change** end the pause at once and start the ladder again; a **resume**
+starts the ladder again as it enables the host (it never waited). An edit that arrives while
+the failed mount is still draining does the same when the drain ends. Each retry is an
+ordinary enable: probe, then deep probe, then mount (I1), and none is made while the system
+is suspended or a suspend is pending (I8). Setting the host to `mode = "none"` cancels the
+pause, and an enable that was already queued does nothing for a host that is no longer
+enabled or no longer the one the supervisor holds under its key.
+
 **Pacing is only half the requirement.** A reachable host that cannot be mounted is
 a condition the user must be able to *see*; retrying it quietly forever is the
 failure ADR-012 Decision 3 exists to prevent, and it is worse here than the
@@ -1140,7 +1164,12 @@ job.
 
 Every supervisor tick, compare intended state against `mount/listmounts`. Drift
 is expected — rclone can lose a mount, or a mount can survive a Bosun crash.
-Reconcile toward intended state; log every correction. While the system is
+Reconcile toward intended state; log every correction. That includes a mount at a host's
+letter that serves another host's remote (`bs-nhvs`, ADR-017): a `Mounted` host whose
+letter is listed with a different `fs` than its own is drained like one whose mount is
+missing, and remounts its own remote behind a fresh probe. The comparison allows for rclone's
+canonical form (`RcloneRemoteNaming.IsSameMountFs`), so a healthy drive is never taken for a
+foreign one. While the system is
 suspended the tick skips and makes no rc call, as the idle probe does (ADR-023
 D5 and its `bs-bx06` amendment); the first tick after resume runs as usual.
 
@@ -1184,7 +1213,7 @@ on the channel, so it cannot delay a suspend.
 |---|---|
 | Host unreachable while mounted | Unmount within `interval × failures_before_unmount`. Explorer must not hang. |
 | Host stays TCP-reachable but the mount's SSH channel dies (sleep/resume, a network blip too brief to trip the shallow threshold) | Detected by the recurring deep probe, not the shallow one — the drain begins within `2 × mounted_deep_probe_interval_seconds + 2 × probe_timeout_seconds` (two consecutive failures, the fixed deep-probe failure threshold, each failing probe taking up to the timeout); 610 s with the defaults 300 and 5. See ADR-016 and its 2026-11-02 amendment. |
-| `rclone rcd` dies | Detect via health check, restart it, reconcile mounts from scratch. |
+| `rclone rcd` dies | Detect via health check, restart it, reconcile mounts from scratch. An unexpected error in the supervision itself is logged, published as a fault (`SupervisionFailed`) and retried after the same delay; it never ends the supervision (ADR-020, `bs-qdry`). |
 | `rclone rcd` alive (answers `core/version`, `rc/noopauth`) but its mount calls hang, with no drain under way | Detected by 3 consecutive reconciliation `mount/listmounts` timeouts (not counted while any host is draining; that is the row below's case): the Degraded `rclone.mount-calls-stuck` health issue (banner leads with Restart rclone) and one automatic rclone restart, at most one per 10 minutes shared with the stuck-drain restart, never while suspended. Mounted drives keep working meanwhile (`vfs/*` takes no lock). See §4 rule 4 and ADR-020's `bs-92d` amendment. |
 | `rclone rcd` orphaned by a dead Bosun, still holding the rc port | Prevented by the Job Object; if one survives anyway (the few ms before assignment), the next launch kills it when its command line is exactly Bosun's own and it runs as the current user. Otherwise the port holder is reported by PID and image path. The fault text names the real cause (HTTP 401, exit code, port holder), never a generic "did not respond". See ADR-020 §1-2. |
 | A host's rclone remote cannot be rewritten after an edit (or after rcd restarted) | The host is not mounted or remounted until the remote is confirmed for the definition the supervisor holds (§4 rule 1a); no deep probe is made either, whatever rclone reports. A remote's file (`rclone.conf`) outlives rcd, so a restarted rcd is not assumed to hold the current definition. The reason is on the host's row; other hosts are unaffected. Provisioning is retried on `global.backoff_seconds` and promptly after an rclone recovery, a resume or a config change, and the host mounts when it succeeds. A host that is already mounted with an unchanged definition is left alone. |

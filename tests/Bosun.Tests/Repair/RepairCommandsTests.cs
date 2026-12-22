@@ -333,12 +333,75 @@ public sealed class RepairCommandsTests
         h.Supervisor.RepairAllBlocker = new TaskCompletionSource().Task; // never completes
 
         var command = h.Commands.UnmountAllAsync();
-        h.Time.Advance(RepairCommands.SupervisorTimeout);
+        h.Time.Advance(RepairCommands.SupervisorTimeoutFor(0, 0));
         await command;
 
         Assert.False(h.Commands.IsUnmountingAll); // the guard is released: Restart Bosun is the way out, and the button works again
         var error = Assert.Single(h.Prompt.Errors);
         Assert.Contains("Restart Bosun", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// bs-745r. <b>Protects:</b> the user is not told something false. By the time the limit passes the supervisor
+    /// may have unmounted some drives, so the dialog must not say that nothing was. <b>Catches:</b> the old wording
+    /// ("so nothing was unmounted").
+    /// </summary>
+    [Fact]
+    public async Task The_timeout_message_does_not_claim_that_nothing_was_unmounted()
+    {
+        var h = new Harness();
+        h.Supervisor.RepairAllBlocker = new TaskCompletionSource().Task;
+
+        var command = h.Commands.UnmountAllAsync();
+        h.Time.Advance(RepairCommands.SupervisorTimeoutFor(0, 0));
+        await command;
+
+        var error = Assert.Single(h.Prompt.Errors);
+        Assert.DoesNotContain("nothing was unmounted", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("may already be unmounted", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// bs-745r. <b>Protects:</b> the limit follows the work. Four mounted hosts need at least four drain steps (each an
+    /// unmount of up to 30 s and a verification of up to 10 s), so waiting the old 90 s would give up on a supervisor
+    /// that is doing exactly what it was asked. <b>Catches:</b> a fixed limit.
+    /// </summary>
+    [Fact]
+    public async Task The_limit_grows_with_the_hosts_the_repair_has_to_work_through()
+    {
+        var h = new Harness();
+        h.Supervisor.Snapshot = [Mounted("a", "P:"), Mounted("b", "Q:"), Mounted("c", "R:"), Mounted("d", "S:")];
+        h.Supervisor.RepairAllBlocker = new TaskCompletionSource().Task;
+        var limit = RepairCommands.SupervisorTimeoutFor(4, 0);
+        Assert.True(limit > RepairCommands.SupervisorTimeoutFor(1, 0));
+        Assert.True(limit >= TimeSpan.FromSeconds(4 * (30 + 10)), "four unmounts and their verifications, at their own timeouts");
+
+        var command = h.Commands.UnmountAllAsync();
+        await Task.Yield();
+        h.Time.Advance(limit - TimeSpan.FromSeconds(1));
+        Assert.Empty(h.Prompt.Errors); // still waiting
+        h.Time.Advance(TimeSpan.FromSeconds(1));
+        await command;
+
+        Assert.Single(h.Prompt.Errors);
+    }
+
+    /// <summary>
+    /// bs-745r. <b>Protects:</b> a repair the user was told had timed out stops. The token handed to the supervisor is
+    /// cancelled when the limit passes, which is what lets the supervisor leave the command unrun or stop it before
+    /// the next host. <b>Catches:</b> a limit that only stops the caller's waiting.
+    /// </summary>
+    [Fact]
+    public async Task The_token_given_to_the_supervisor_is_cancelled_when_the_limit_passes()
+    {
+        var h = new Harness();
+        h.Supervisor.RepairAllBlocker = new TaskCompletionSource().Task;
+
+        var command = h.Commands.UnmountAllAsync();
+        h.Time.Advance(RepairCommands.SupervisorTimeoutFor(0, 0));
+        await command;
+
+        Assert.True(h.Supervisor.LastRepairAllToken.IsCancellationRequested);
     }
 
     [Fact]

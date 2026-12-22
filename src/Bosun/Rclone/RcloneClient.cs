@@ -291,17 +291,26 @@ public sealed class RcloneClient : IRcloneClient
         // No parameters: https://rclone.org/rc/#mount-listmounts.
         var body = await PostAsync("mount/listmounts", body: null, ListMountsTimeout, cancellationToken).ConfigureAwait(false);
 
+        // bs-qdry: a reply without a mountPoints array is a failed read, never "nothing is mounted". rclone
+        // always sends the key: cmd/mountlib/rc.go builds `mountPoints := []MountInfo{}` (non-nil, so an empty
+        // list is `{"mountPoints":[]}`) and returns it under "mountPoints". Reading anything else as an empty
+        // list would make the reconciliation drain, or remount, every host on a body it did not understand.
         if (!body.TryGetPropertyValue("mountPoints", out var node) || node is not JsonArray array)
         {
-            return [];
+            throw new RcloneRcException(
+                "mount/listmounts", httpStatusCode: null,
+                "rc call to 'mount/listmounts' returned no 'mountPoints' list, so what is mounted was not read: " + body.ToJsonString());
         }
 
         var result = new List<RcloneMountInfo>(array.Count);
         foreach (var item in array)
         {
+            // An entry that is not an object is one mount Bosun cannot see; skipping it would report it unmounted.
             if (item is not JsonObject entry)
             {
-                continue;
+                throw new RcloneRcException(
+                    "mount/listmounts", httpStatusCode: null,
+                    "rc call to 'mount/listmounts' returned a 'mountPoints' entry that is not an object, so what is mounted was not read: " + (item?.ToJsonString() ?? "null"));
             }
 
             result.Add(new RcloneMountInfo
@@ -331,9 +340,14 @@ public sealed class RcloneClient : IRcloneClient
 
         var body = await PostAsync("operations/list", requestBody, ListTimeout, cancellationToken).ConfigureAwait(false);
 
+        // bs-qdry: this read is the deep probe before a mount, so a reply Bosun did not understand must fail it (I1),
+        // not pass as an empty folder. rclone always sends the key: fs/operations/rc.go builds
+        // `list := []*ListJSONItem{}`, so an empty folder is `{"list":[]}`.
         if (!body.TryGetPropertyValue("list", out var node) || node is not JsonArray array)
         {
-            return [];
+            throw new RcloneRcException(
+                "operations/list", httpStatusCode: null,
+                "rc call to 'operations/list' returned no 'list', so the folder was not read: " + body.ToJsonString());
         }
 
         var result = new List<RcloneListItem>(array.Count);
@@ -501,9 +515,7 @@ public sealed class RcloneClient : IRcloneClient
     /// </summary>
     private async Task<JsonObject> PostAsync(string endpoint, JsonNode? body, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        using var timeoutSource = new CancellationTokenSource();
-        using var timer = _timeProvider.CreateTimer(
-            static state => ((CancellationTokenSource)state!).Cancel(), timeoutSource, timeout, Timeout.InfiniteTimeSpan);
+        using var timeoutSource = new CancellationTokenSource(timeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
 
         try
