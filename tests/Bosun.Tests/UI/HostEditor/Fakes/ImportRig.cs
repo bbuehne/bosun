@@ -38,8 +38,13 @@ internal sealed class FakePpkImporter : IPpkImporter
         };
     }
 
-    public Task<PpkImportResult> ImportAsync(string ppkPath, string destinationPath, CancellationToken cancellationToken = default) =>
-        Task.FromResult(Import(ppkPath, destinationPath));
+    // Like the real converter (which runs on a worker with the token), a token that is already cancelled stops it
+    // before it writes. That is what lets a test tell "the write ignores the window closing" from "it does not".
+    public Task<PpkImportResult> ImportAsync(string ppkPath, string destinationPath, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(Import(ppkPath, destinationPath));
+    }
 }
 
 /// <summary>Scripted answers for <see cref="IImportPrompts"/>; records every question.</summary>
