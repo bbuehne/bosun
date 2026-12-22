@@ -378,7 +378,8 @@ public static class BosunHostFactory
                     : sp.GetRequiredService<IHostConfigStore>(),
                 sp.GetRequiredService<IRemoteMcpServerFactory>(),
                 sp.GetRequiredService<IAppHealthReporter>(),
-                sp.GetRequiredService<ILogger<RemoteMcpListener>>()));
+                sp.GetRequiredService<ILogger<RemoteMcpListener>>(),
+                sp.GetRequiredService<TimeProvider>()));
 
             // bs-6to / ADR-020 Decision 3 + 7: the supervisor watchdog, the process restart it
             // asks for, and the bounded-shutdown guard. Registered AFTER the orchestrator on
