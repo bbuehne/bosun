@@ -23,6 +23,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Published public test keys for the .ppk converter (bs-coy8.2); see Import\PpkFixtures\README.md. -->
+    <EmbeddedResource Include="Import\PpkFixtures\*.ppk;Import\PpkFixtures\*.pub" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Bosun\Bosun.csproj" />
   </ItemGroup>
 
