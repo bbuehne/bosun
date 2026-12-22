@@ -556,8 +556,7 @@ public static class ConfigValidator
             return;
         }
 
-        if (path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':'
-            && mountedDriveLetters.Contains(char.ToUpperInvariant(path[0])))
+        if (IsOnMountedDrive(path, mountedDriveLetters))
         {
             errors.Add(new ConfigValidationError(
                 "identity-file-on-mounted-drive",
@@ -595,12 +594,19 @@ public static class ConfigValidator
         (path.Length >= 2 && path[0] is '\\' or '/' && path[1] is '\\' or '/')
         || path.StartsWith(@"\??\", StringComparison.Ordinal);
 
+    // The identity-file-on-mounted-drive test, shared with the import window's check on where a converted key
+    // may be written (bs-coy8.3): a key needed to make a mount must not live on a drive a mount provides.
+    // The path is the one after ~ expansion.
+    internal static bool IsOnMountedDrive(string expandedPath, IReadOnlySet<char> mountedDriveLetters) =>
+        expandedPath.Length >= 2 && char.IsAsciiLetter(expandedPath[0]) && expandedPath[1] == ':'
+        && mountedDriveLetters.Contains(char.ToUpperInvariant(expandedPath[0]));
+
     // Same population as drive-collision: a mode = "none" host mounts nothing, so its letter is
     // never a live mount and a key on that letter is not at risk of a hang. Only a letter that
     // passes the drive-letter format rule counts: any other value (C:, a lower-case letter) is
     // already rejected as invalid-drive-letter, so no mount can happen on it, and counting it
     // would pile a second, misleading error onto a key under C:\Users.
-    private static HashSet<char> MountedDriveLetters(IReadOnlyDictionary<string, HostConfig> hosts)
+    internal static HashSet<char> MountedDriveLetters(IReadOnlyDictionary<string, HostConfig> hosts)
     {
         var letters = new HashSet<char>();
         foreach (var host in hosts.Values)

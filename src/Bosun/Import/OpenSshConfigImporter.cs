@@ -14,6 +14,9 @@ public sealed record SshHostNameListing
 
     public string? Failure { get; init; }
 
+    /// <summary>True when <see cref="Failure"/> is that there is no config file.</summary>
+    public bool NotFound { get; init; }
+
     public bool Succeeded => Failure is null;
 }
 
@@ -63,7 +66,7 @@ public sealed class OpenSshConfigImporter(
         switch (read.Status)
         {
             case ImportFileStatus.NotFound:
-                return new SshHostNameListing { Failure = "There is no ssh config file (~/.ssh/config)." };
+                return new SshHostNameListing { Failure = "There is no ssh config file (~/.ssh/config).", NotFound = true };
             case ImportFileStatus.TooLarge:
                 return new SshHostNameListing { Failure = "The ssh config file is larger than 1 MB, so it was not read." };
             case ImportFileStatus.Unreadable:
@@ -168,7 +171,7 @@ public sealed class OpenSshConfigImporter(
     }
 
     // What ssh would read as an option or a URL, and what could not be one Host name, is refused.
-    private static string? CheckName(string name)
+    internal static string? CheckName(string name)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Length > MaxNameLength)
         {

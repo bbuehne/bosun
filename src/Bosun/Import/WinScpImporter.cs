@@ -60,7 +60,7 @@ public sealed class WinScpImporter(
 
         if (names is null)
         {
-            return ImportListing.Failed("WinSCP has no saved sites in the registry (its key was not found).");
+            return ImportListing.Failed("WinSCP has no saved sites in the registry (its key was not found).", notFound: true);
         }
 
         var sessions = new List<(string Name, Dictionary<string, string> Values)>();
@@ -110,7 +110,7 @@ public sealed class WinScpImporter(
         switch (read.Status)
         {
             case ImportFileStatus.NotFound:
-                return ImportListing.Failed("WinSCP's settings file (WinSCP.ini) was not found.");
+                return ImportListing.Failed("WinSCP's settings file (WinSCP.ini) was not found.", notFound: true);
             case ImportFileStatus.TooLarge:
                 return ImportListing.Failed("WinSCP's settings file is larger than 8 MB, so it was not read.");
             case ImportFileStatus.Unreadable:

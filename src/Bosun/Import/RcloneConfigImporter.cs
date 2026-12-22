@@ -33,7 +33,7 @@ public sealed class RcloneConfigImporter(IImportFiles files)
         switch (read.Status)
         {
             case ImportFileStatus.NotFound:
-                return ImportListing.Failed("rclone's configuration file (rclone.conf) was not found.");
+                return ImportListing.Failed("rclone's configuration file (rclone.conf) was not found.", notFound: true);
             case ImportFileStatus.TooLarge:
                 return ImportListing.Failed("rclone's configuration file is larger than 8 MB, so it was not read.");
             case ImportFileStatus.Unreadable:

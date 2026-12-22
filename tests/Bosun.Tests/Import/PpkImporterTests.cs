@@ -64,6 +64,51 @@ public sealed class PpkImporterTests : IDisposable
         Assert.False(File.Exists(destination));
     }
 
+    // bs-coy8.3: the import window asks what a key is before it offers anything, and must write nothing to find out.
+    [Fact]
+    public void Inspect_ReportsAConvertibleKey_WithoutWritingAnything()
+    {
+        var ppk = PlaceFixture("sshnet-Key.PuTTY3.Ed25519.ppk");
+        var before = Directory.GetFileSystemEntries(_folder);
+
+        var result = _importer.Inspect(ppk);
+
+        Assert.Equal(PpkImportStatus.Converted, result.Status);
+        Assert.Null(result.DestinationPath);
+        Assert.StartsWith("SHA256:", result.Fingerprint);
+        Assert.Equal(before, Directory.GetFileSystemEntries(_folder));
+    }
+
+    [Fact]
+    public void Inspect_ReportsAProtectedKey_AsProtected()
+    {
+        var ppk = PlaceFixture("sshnet-Key.PuTTY3.Ed25519.Encrypted.Argon2id.12345.ppk");
+
+        Assert.Equal(PpkImportStatus.Protected, _importer.Inspect(ppk).Status);
+    }
+
+    [Fact]
+    public void Inspect_ReportsAMissingFile_AndADamagedOne_WithoutThrowing()
+    {
+        Assert.Equal(PpkImportStatus.ReadFailed, _importer.Inspect(Path.Combine(_folder, "missing.ppk")).Status);
+        Assert.Equal(PpkImportStatus.ReadFailed, _importer.Inspect(" ").Status);
+
+        var damaged = Path.Combine(_folder, "bad.ppk");
+        File.WriteAllText(damaged, PpkTestData.LoadText("sshnet-Key.PuTTY3.RSA.ppk").Replace("Comment: ", "Comment: x"));
+        Assert.Equal(PpkImportStatus.IntegrityCheckFailed, _importer.Inspect(damaged).Status);
+    }
+
+    [Fact]
+    public async Task InspectAsync_GivesTheSameAnswer_AsInspect()
+    {
+        var ppk = PlaceFixture("sshnet-Key.PuTTY3.RSA.ppk");
+
+        var result = await _importer.InspectAsync(ppk);
+
+        Assert.Equal(_importer.Inspect(ppk).Status, result.Status);
+        Assert.Equal(PpkImportStatus.Converted, result.Status);
+    }
+
     [Fact]
     public void AnExistingDestination_IsNeverOverwritten()
     {

@@ -55,6 +55,34 @@ public sealed class PpkImporter : IPpkImporter
         }
     }
 
+    public PpkImportResult Inspect(string ppkPath)
+    {
+        if (string.IsNullOrWhiteSpace(ppkPath))
+        {
+            return PpkImportResult.Failure(PpkImportStatus.ReadFailed, "No key file was given.");
+        }
+
+        var buffer = ReadLimited(ppkPath, out var failure);
+        if (buffer is null)
+        {
+            return failure!;
+        }
+
+        try
+        {
+            // The same conversion Import runs, kept in memory and disposed (zeroed) here: nothing is written.
+            using var conversion = PpkKeyConverter.Convert(buffer);
+            return From(conversion, destinationPath: null);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(buffer);
+        }
+    }
+
+    public Task<PpkImportResult> InspectAsync(string ppkPath, CancellationToken cancellationToken = default) =>
+        Task.Run(() => Inspect(ppkPath), cancellationToken);
+
     public Task<PpkImportResult> ImportAsync(string ppkPath, string destinationPath, CancellationToken cancellationToken = default) =>
         Task.Run(() => Import(ppkPath, destinationPath), cancellationToken);
 

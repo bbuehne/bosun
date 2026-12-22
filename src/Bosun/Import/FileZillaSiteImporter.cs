@@ -42,7 +42,7 @@ public sealed class FileZillaSiteImporter(IImportFiles files)
         switch (read.Status)
         {
             case ImportFileStatus.NotFound:
-                return ImportListing.Failed("FileZilla's site list (sitemanager.xml) was not found.");
+                return ImportListing.Failed("FileZilla's site list (sitemanager.xml) was not found.", notFound: true);
             case ImportFileStatus.TooLarge:
                 return ImportListing.Failed("FileZilla's site list is larger than 8 MB, so it was not read.");
             case ImportFileStatus.Unreadable:

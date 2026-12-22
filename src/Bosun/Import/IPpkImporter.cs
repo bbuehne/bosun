@@ -17,4 +17,14 @@ public interface IPpkImporter
     /// the UI thread) is never blocked on disk or CPU. Cancellation is honoured only before the
     /// work starts; once the destination file has been created it is always finished or removed.</summary>
     Task<PpkImportResult> ImportAsync(string ppkPath, string destinationPath, CancellationToken cancellationToken = default);
+
+    /// <summary>Reads and checks <paramref name="ppkPath"/> exactly as <see cref="Import"/> would, and
+    /// writes nothing: <see cref="PpkImportStatus.Converted"/> means it could be converted now, with
+    /// no <see cref="PpkImportResult.DestinationPath"/>. Used to tell the user, before asking for
+    /// anything, whether the key is protected, damaged or fine. Never changes the <c>.ppk</c> and
+    /// never throws for a bad key or I/O failure.</summary>
+    PpkImportResult Inspect(string ppkPath);
+
+    /// <summary>Runs <see cref="Inspect"/> on a thread-pool thread.</summary>
+    Task<PpkImportResult> InspectAsync(string ppkPath, CancellationToken cancellationToken = default);
 }

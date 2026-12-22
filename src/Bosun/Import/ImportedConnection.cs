@@ -8,6 +8,7 @@ public enum ImportSource
     Putty,
     WinScp,
     Rclone,
+    Bitvise,
 }
 
 /// <summary>
@@ -80,7 +81,13 @@ public sealed record ImportListing
     /// plain message, not an empty success, so the user can tell "nothing saved" from "not found".</summary>
     public string? Failure { get; init; }
 
+    /// <summary>True when <see cref="Failure"/> is that the source is not there at all (no file, no
+    /// registry key), as opposed to being there and unreadable. The import window adds the place that
+    /// was looked in to this case.</summary>
+    public bool NotFound { get; init; }
+
     public bool Succeeded => Failure is null;
 
-    public static ImportListing Failed(string failure) => new() { Failure = failure };
+    public static ImportListing Failed(string failure, bool notFound = false) =>
+        new() { Failure = failure, NotFound = notFound };
 }

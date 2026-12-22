@@ -39,7 +39,7 @@ public sealed class PuttyRegistryImporter(IRegistryKeyReader registry)
 
         if (names is null)
         {
-            return ImportListing.Failed("PuTTY has no saved sessions on this account (its registry key was not found).");
+            return ImportListing.Failed("PuTTY has no saved sessions on this account (its registry key was not found).", notFound: true);
         }
 
         var connections = new List<ImportedConnection>();
