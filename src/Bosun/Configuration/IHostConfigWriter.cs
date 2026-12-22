@@ -25,15 +25,31 @@ namespace Bosun.Configuration;
 /// </remarks>
 public interface IHostConfigWriter
 {
-    /// <summary>Adds a host, or replaces the existing one with the same
-    /// <see cref="HostConfig.Key"/>.</summary>
-    Task<HostConfigWriteResult> SaveHostAsync(HostConfig host, CancellationToken cancellationToken = default);
+    /// <summary>Adds a host or replaces one, as <paramref name="mode"/> says. There is no default
+    /// mode: a caller that means "add" must not be able to overwrite by accident (bs-2yxh). With
+    /// <see cref="HostSaveMode.Add"/> the write is refused, with a <c>duplicate-host-key</c>
+    /// validation error and the file unchanged, if <see cref="HostConfig.Key"/> is already
+    /// configured -- decided against the configuration current at the moment of the write, inside the
+    /// writer's own lock, so two saves racing for one key cannot both win.</summary>
+    Task<HostConfigWriteResult> SaveHostAsync(HostConfig host, HostSaveMode mode, CancellationToken cancellationToken = default);
 
     /// <summary>Removes a host. A host that is currently mounted must be drained before its
     /// definition disappears — a drive letter cannot be left live with nothing describing it
     /// (Invariant I2). Whether this method drains or refuses is the implementation's contract to
     /// state, but it must not simply delete.</summary>
     Task<HostConfigWriteResult> DeleteHostAsync(string hostKey, CancellationToken cancellationToken = default);
+}
+
+/// <summary>What <see cref="IHostConfigWriter.SaveHostAsync"/> may do to the host's key (bs-2yxh).
+/// Deliberately not defaulted anywhere.</summary>
+public enum HostSaveMode
+{
+    /// <summary>The host is new. Refused if its key is already in the configuration.</summary>
+    Add,
+
+    /// <summary>The host exists and is being edited: replaces the entry with the same key. If the
+    /// entry has vanished meanwhile (a hand edit removed it) the host is written anyway, as before.</summary>
+    Update,
 }
 
 /// <summary>Outcome of an attempted write. Never throws for the ordinary failure modes —
