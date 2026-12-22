@@ -366,6 +366,19 @@ must be visible in the supervisor's probe scheduling, not buried in a config
 default, and it is a named test case: a regression that stops probing mounted
 hosts is an I2 violation, not a performance change.
 
+**Amendment (2026-12-22, `bs-98hb`, proposed): the cadence has an upper bound.** The rule above
+clamps the *host's* interval to `mounted_probe_interval_seconds`, but nothing bounded that value, so
+`mounted_probe_interval_seconds = 86400` restored the unbounded unmount latency this ADR exists to
+remove (and `bs-1jg` had capped only `failures_before_unmount`). Proposed: validation refuses a
+`mounted_probe_interval_seconds` above **300** (`mounted-probe-interval-too-large`) and, for ADR-016's
+deep cadence, a `mounted_deep_probe_interval_seconds` above **900**
+(`mounted-deep-probe-interval-too-large`). Both are well above the defaults (60 and 300) and still
+leave a worst case that is measured in tens of minutes, not days; a value past about 49 days of seconds
+would also be refused by a .NET timer. An existing config beyond these values stops loading until it is
+lowered, as happened for `bs-1jg`'s three maxima. The ranges are documented in
+`docs/CONFIG-SCHEMA.md`; the numbers are an engineering proposal, not a maintainer decision, and are
+two constants in `ConfigValidator`.
+
 ---
 
 ## ADR-012 — The startup contract: ordered start, and a channel per failure
@@ -919,6 +932,20 @@ passes the braced GUID — `wt -w 0 new-tab -p "{guid}"` — built in one place,
 name or a GUID; the maintainer confirmed on 2026-11-02 that the braced GUID form
 opens the right profile on their machine. CLAUDE.md §7 item 1 and
 `docs/WORK-BREAKDOWN.md` (E7) state the GUID form.
+
+**Amendment 3 (2026-12-22, `bs-ghrz`, `bs-98hb`, proposed) — the reconnect loop pauses and resets, and two
+more config values are checked before they reach Terminal or ssh.**
+(1) `session.reconnect` ran its five attempts back to back, so a network that was still down used them all
+within seconds, and the count covered the tab's whole life. The loop now waits 5, 10, 20, then 40 seconds
+between quick failures (about 75 s), starts the count again after a connection that lasted 60 s, and stops
+at once on `cmd.exe`'s 9009 (ssh not found). Any exit code other than 255 ends the tab, as before. The
+wait is `ping`, not `timeout`, because `timeout.exe` returns at once when there is no console to read
+from. The cap of 5 stays: it is the limit for failures that waiting does not cure (a host that is down, a
+refused key). The numbers are an engineering proposal, not a maintainer decision.
+(2) `session.tab_color` is checked as `#RGB` or `#RRGGBB` at load, because Windows Terminal reads no
+other form. (3) `identity_file` must be an absolute path after `~` expansion, and may not contain `$`:
+Bosun, ssh and rclone resolved a relative path against three different folders, and rclone expands `$name`
+in `key_file` where ssh does not. Details and the exact rules are in `docs/CONFIG-SCHEMA.md`.
 
 ---
 
@@ -1696,6 +1723,15 @@ problem by refusing to solve it. Rejected as busywork.
 *Parse the Bitvise profile format completely.* Attractive, and it would recover
 port forwarding and SFTP settings too. Rejected for now: undocumented, version
 tagged, and the marginal fields are ones Bosun has no model for anyway.
+
+**Amendment (2026-12-22, `bs-25g0`, proposed): the import no longer reads a port.** The "*What the profile
+format actually is*" paragraph above lists the port among the fields the import extracts. It was the one of
+the three that was never verified against real profiles: the parser took the four bytes after the username
+as the port when they were between 1 and 65535, but in a format of length-prefixed strings those bytes can
+be the next string's length. A wrong port that looks deliberate is worse than the default, so the import now
+extracts hostname and username only and leaves the port at 22, and the form's import notice tells the user
+to check the port against their Bitvise profile. If a later look at real profiles identifies where the port
+is stored, reading it can be added back with a test built from that layout.
 
 
 **Amendment (`bs-kj5`): the editor will not write over a file that failed to reload.**
