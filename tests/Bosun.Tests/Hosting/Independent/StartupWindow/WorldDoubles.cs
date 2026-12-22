@@ -422,7 +422,7 @@ internal sealed record HostSpec(string Key, MountMode Mode, string? Drive, strin
             hostname      = "{Hostname}"
             port          = 22
             user          = "someuser"
-            identity_file = "/fake/identity"
+            identity_file = "C:/fake/identity"
 
             [hosts.{Key}.mount]
             mode = "{mode}"

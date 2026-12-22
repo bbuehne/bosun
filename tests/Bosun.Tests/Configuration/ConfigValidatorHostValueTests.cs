@@ -239,7 +239,7 @@ public sealed class ConfigValidatorHostValueTests
     [InlineData(@"C:\Users\me\.ssh\id_ed25519")]
     [InlineData(@"C:\Program Files\keys\id_ed25519")]
     [InlineData(@"C:\Program Files (x86)\keys\id_ed25519")]
-    [InlineData("/home/me/.ssh/key with spaces")]
+    [InlineData("C:/Users/me/.ssh/key with spaces")]
     public void IdentityFile_AcceptedForms_Pass(string path)
     {
         var result = Validate(h => h with { IdentityFile = path });
@@ -249,9 +249,9 @@ public sealed class ConfigValidatorHostValueTests
 
     [Theory]
     [InlineData("~/.ssh/a\"b")]
-    [InlineData("\"~/.ssh/id_ed25519\"")]
+    [InlineData("C:/keys/\"id\"")]
     [InlineData("~/.ssh/%PATH%")]
-    [InlineData("%USERPROFILE%/.ssh/id")]
+    [InlineData("C:/keys/%USERPROFILE%/id")]
     [InlineData("~/.ssh/100%")]
     [InlineData("~/.ssh/a!b")]
     [InlineData("~/.ssh/a\nb")]

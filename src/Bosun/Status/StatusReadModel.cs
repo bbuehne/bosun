@@ -121,11 +121,13 @@ public sealed class StatusReadModel : IStatusReadModel
         {
             if (!hosts.TryGetValue(snapshot.HostKey, out var hostConfig))
             {
-                // IMountSupervisor's own remarks: a config reload that adds/removes/changes a host
-                // while running is not yet handled (requires an app restart). This should therefore
-                // never actually happen in practice; skip defensively rather than throwing out of a
-                // background poll timer, but log it because it means the supervisor's host set and
-                // the config store's host set have drifted, which is itself worth knowing about.
+                // The supervisor applies config reloads while running (bs-7ck), but a host removed
+                // from the config is drained first and stays in the snapshot until that drain ends
+                // (ADR-019), so a row with no config entry is expected for a short while after a
+                // delete. A row that stays missing means the supervisor's host set and the config
+                // store's host set have drifted, which is worth knowing about. Skip it either way
+                // rather than throwing out of a background poll timer; the repeating-fault log below
+                // reports it once, and says when it recovers.
                 var message =
                     $"Status poll: {snapshot.HostKey} is in the supervisor's snapshot but not in the current config; " +
                     "skipping its row";

@@ -20,11 +20,12 @@ namespace Bosun.Rclone.Process;
 /// believes is up (<c>mount/listmounts</c> on a new process returns empty), so if nothing
 /// reconciles against that fact, in-memory state and reality diverge silently -- exactly the
 /// kind of drift Invariant I2 exists to prevent. This class does not itself own mount state
-/// (that is E5's <c>IMountSupervisor</c>, not yet built), so it cannot perform the reconciliation
+/// (that is E5's <c>IMountSupervisor</c>), so it cannot perform the reconciliation
 /// itself. What it DOES do is make "a fresh process just became healthy" an unmissable, typed
 /// signal: every transition to <see cref="RcloneProcessStatus.Healthy"/> -- the very first start
-/// AND every restart -- raises <see cref="StatusChanged"/>. E5 MUST treat every such event as
-/// "reconcile every host from scratch". See the remarks on <see cref="RcloneProcessStatus.Healthy"/>.
+/// AND every restart -- raises <see cref="StatusChanged"/>. The supervisor's owner reacts to every
+/// such event by reconciling every host from scratch. See the remarks on
+/// <see cref="RcloneProcessStatus.Healthy"/>.
 /// </para>
 /// <para>
 /// <b>Retry policy.</b> <see cref="RcloneProcessFaultKind.ExecutableNotFound"/> does not retry:

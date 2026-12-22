@@ -119,4 +119,4 @@ Beads (work queue):
 
 "@ -ForegroundColor Gray
 
-Write-Host "Next: copy config\hosts.example.toml to config\hosts.toml and edit.`n" -ForegroundColor Cyan
+Write-Host "Next: start Bosun once. It creates %LOCALAPPDATA%\Bosun\hosts.toml (the file it reads) with no hosts in it;`nadd hosts from its window, or copy config\hosts.example.toml over that file and edit. See docs\CONFIG-SCHEMA.md.`n" -ForegroundColor Cyan

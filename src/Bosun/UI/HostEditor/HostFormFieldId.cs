@@ -31,6 +31,10 @@ public enum HostFormFieldId
 
     ProbeIntervalSeconds,
 
+    /// <summary>The tab colour text box. It has no error line of its own in the form: a refused
+    /// colour outlines the box and the message shows in the summary at the bottom (bs-98hb).</summary>
+    TabColor,
+
     /// <summary>Not attributable to one specific control -- a config-wide error (e.g. a
     /// <c>global.*</c> rule) or one this mapper's heuristic did not recognise. Never used to hide
     /// an error: anything landing here is still shown, just without a field-level home. See

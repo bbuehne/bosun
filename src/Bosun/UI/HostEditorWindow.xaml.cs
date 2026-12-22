@@ -56,6 +56,7 @@ public partial class HostEditorWindow : Window
             [HostFormFieldId.IdleUnmountSeconds] = (IdleUnmountSecondsTextBox, IdleUnmountSecondsError),
             [HostFormFieldId.TmuxSession] = (TmuxSessionTextBox, TmuxSessionError),
             [HostFormFieldId.ProbeIntervalSeconds] = (ProbeIntervalSecondsTextBox, ProbeIntervalSecondsError),
+            [HostFormFieldId.TabColor] = (TabColorTextBox, null),
         };
 
         // Enum names are not UI text: bound directly, this showed "OnDemand" and left all three
@@ -206,7 +207,7 @@ public partial class HostEditorWindow : Window
             {
                 MessageBox.Show(
                     this,
-                    "Host saved. Changes to mount mode, drive, or tier take effect only after Bosun restarts -- the mount supervisor builds its host set once at startup.",
+                    "Host saved. Bosun applies the change now; there is no need to restart it. If this host's drive is mounted and you changed its drive letter, folder, address, port, user, key or cache mode, the drive is unmounted and, for a host set to mount automatically, mounted again.",
                     "Host saved",
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);

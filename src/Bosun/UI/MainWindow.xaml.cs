@@ -224,10 +224,11 @@ public partial class MainWindow : Window, IAppWindow
                 editingHostKey: null),
             form,
             importNotice:
-                "Imported from Bitvise — hostname, username, and port were pre-filled from the "
-                + "profile, but the key was not. Bitvise stores keys in its own store, not as "
-                + "files, so this could not be imported: choose an OpenSSH private key file below, "
-                + "or export one from Bitvise's key manager first.")
+                "Imported from Bitvise — hostname and username were pre-filled from the profile. "
+                + "The port is set to 22, the SSH default: Bosun does not read it from the profile, "
+                + "so check it against your Bitvise profile. The key was not imported either. "
+                + "Bitvise stores keys in its own store, not as files: choose an OpenSSH private "
+                + "key file below, or export one from Bitvise's key manager first.")
         { Owner = this }.ShowDialog();
     }
 

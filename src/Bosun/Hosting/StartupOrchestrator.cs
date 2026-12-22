@@ -235,8 +235,8 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
         }
     }
 
-    /// <summary>Raised every time <see cref="Current"/> changes -- E9 (not built yet) is the
-    /// intended subscriber, for the tray icon and status window.</summary>
+    /// <summary>Raised every time <see cref="Current"/> changes. The window layer subscribes (the
+    /// config-state banner in <c>App</c>), as does anything else that reads <see cref="Current"/>.</summary>
     public event EventHandler<StartupReadinessChangedEventArgs>? ReadinessChanged;
 
     public async Task StartAsync(CancellationToken cancellationToken)

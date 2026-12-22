@@ -124,9 +124,12 @@ internal static class FirstRunConfigTemplate
             # Bosun host configuration
             #
             # Created automatically on first run. Configures zero hosts -- Bosun will not attempt
-            # to reach or mount anything until you add a [hosts.<key>] section below and restart
-            # Bosun. Full schema: docs/CONFIG-SCHEMA.md. This file is yours to edit; Bosun only
-            # writes it once, the first time it finds nothing here.
+            # to reach or mount anything until you add a host from its window, or a [hosts.<key>]
+            # section below (Bosun reloads this file when you save it; no restart is needed).
+            # Full schema: docs/CONFIG-SCHEMA.md. This file is yours to edit. Bosun creates it
+            # once, the first time it finds nothing here, and rewrites the whole file whenever you
+            # save a host from its window, keeping one .bak copy of the file it replaced, so
+            # comments you add here do not survive such a save.
             #
             # An annotated, fuller example lives at config/hosts.example.toml in the Bosun
             # repository. The commented-out block below is a copy of one entry from it, to get you

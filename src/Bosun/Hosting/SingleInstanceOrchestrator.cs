@@ -51,7 +51,7 @@ public sealed class SingleInstanceOrchestrator : IDisposable
 
     /// <summary>
     /// Raised when a later launch asks this (the primary) instance to come to the foreground.
-    /// The window layer (bs-ww9.3, not yet built) is the intended subscriber -- this class has no
+    /// <c>App</c> subscribes and brings the main window forward (bs-ww9.3) -- this class has no
     /// notion of windows and never will; see the class remarks.
     /// </summary>
     public event EventHandler? ActivationRequested

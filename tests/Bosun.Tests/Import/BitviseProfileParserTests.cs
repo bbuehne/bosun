@@ -165,8 +165,10 @@ public sealed class BitviseProfileParserTests
     }
 
     [Fact]
-    public void Parse_DetectsPort_WhenARawInt32ImmediatelyFollowsTheUsernameString()
+    public void Parse_DoesNotReadAPort_EvenWhenARawInt32ImmediatelyFollowsTheUsernameString()
     {
+        // bs-25g0: the position of the port in the format was never verified, so the import reports
+        // the SSH default rather than a number that may be something else.
         using var stream = new MemoryStream();
         WriteString(stream, "Tunnelier 9.51");
         WriteString(stream, "127.0.0.1");
@@ -179,7 +181,24 @@ public sealed class BitviseProfileParserTests
         Assert.True(result.Succeeded);
         Assert.Equal("example.net", result.Hostname);
         Assert.Equal("ubuntu", result.Username);
-        Assert.Equal(2222, result.Port);
+        Assert.Equal(22, result.Port);
+    }
+
+    [Fact]
+    public void Parse_DoesNotTakeTheNextStringsLengthPrefix_AsAPort()
+    {
+        // The failure the old rule had: in a format of length-prefixed strings, the four bytes after the
+        // username are usually the NEXT string's length. Here that is 7 ("ssh-rsa"), a valid-looking port.
+        using var stream = new MemoryStream();
+        WriteString(stream, "example.net");
+        WriteString(stream, "ubuntu");
+        WriteString(stream, "ssh-rsa");
+
+        var result = _parser.Parse(stream.ToArray());
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("ubuntu", result.Username);
+        Assert.Equal(22, result.Port);
     }
 
     [Fact]

@@ -70,12 +70,12 @@ public sealed class ConfigValidatorAdversarialTests
                 ["host-c"] = ValidHost("host-c") with
                 {
                     Mount = ValidMount() with { Drive = "S:" },
-                    IdentityFile = "/keys/missing",                                      // identity-file-not-found
+                    IdentityFile = "C:/keys/missing",                                      // identity-file-not-found
                 },
             },
         };
 
-        var result = ConfigValidator.Validate(config, path => path != "/keys/missing");
+        var result = ConfigValidator.Validate(config, path => path != "C:/keys/missing");
 
         Assert.Equal(
             [
@@ -124,10 +124,10 @@ public sealed class ConfigValidatorAdversarialTests
     public void Validate_IdentityFileMissingForOneOfTwoHosts_BlamesOnlyThatHost()
     {
         var config = ConfigOf(
-            ValidHost("present") with { Mount = ValidMount() with { Drive = "N:" }, IdentityFile = "/keys/present" },
-            ValidHost("absent") with { Mount = ValidMount() with { Drive = "R:" }, IdentityFile = "/keys/absent" });
+            ValidHost("present") with { Mount = ValidMount() with { Drive = "N:" }, IdentityFile = "C:/keys/present" },
+            ValidHost("absent") with { Mount = ValidMount() with { Drive = "R:" }, IdentityFile = "C:/keys/absent" });
 
-        var result = ConfigValidator.Validate(config, path => path == "/keys/present");
+        var result = ConfigValidator.Validate(config, path => path == "C:/keys/present");
 
         var error = Assert.Single(result.Errors);
         Assert.Equal("identity-file-not-found", error.Rule);
@@ -560,7 +560,7 @@ public sealed class ConfigValidatorAdversarialTests
         Hostname = $"{key}.example.internal",
         Port = 22,
         User = "someuser",
-        IdentityFile = $"/keys/{key}",
+        IdentityFile = $"C:/keys/{key}",
         Mount = ValidMount(),
         Session = new SessionConfig
         {
