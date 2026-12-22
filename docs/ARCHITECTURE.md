@@ -342,6 +342,14 @@ nothing, so there is nothing to unmount. (A supervisor that was constructed but
 whose initial `StartAsync` failed *is* subscribed, and a suspend then sweeps whatever
 that supervisor holds.)
 
+The adapter is subscribed *before* the supervisor's `StartAsync` is awaited, not after it (`bs-k4yc`, ADR-012's
+amendment of 2026-12-21). `StartAsync` probes the hosts one after another and holds the supervisor's channel for the
+whole time, so anything subscribed afterwards missed a suspend that arrived during it. The orchestrator builds the
+adapter, queues the start, and only then starts the source, so an event is always queued behind the start. A suspend that
+arrives during it closes the I8 gate at once and nothing mounts from then on; what is already up is drained as soon as the
+start releases the channel, which can be later than the suspend budget if the start is inside a probe or mount call that
+cannot be cancelled. The amendment gives the exact window. Config reloads and rclone's status changes follow the same rule.
+
 ### Tray notifications
 
 The tray raises a balloon (through `TrayIconController.ShowBalloon`, the one place a balloon

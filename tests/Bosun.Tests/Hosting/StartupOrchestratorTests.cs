@@ -286,7 +286,11 @@ public sealed class StartupOrchestratorTests
         // The supervisor's own channel processes the recovery asynchronously (it is driven by
         // SupervisorTime/its own loop task, not RcloneTime), so poll briefly for the mount to land
         // rather than asserting the instant RcloneHealthy flips.
-        await AdvanceUntilAsync(harness.SupervisorTime, TimeSpan.FromSeconds(1), () => harness.RcloneClient.MountCalls.Count > 0);
+        await AdvanceUntilAsync(
+            harness.SupervisorTime,
+            TimeSpan.FromSeconds(1),
+            () => harness.RcloneClient.MountCalls.Count > 0
+                && harness.MountSupervisor.GetSnapshot().Single(h => h.HostKey == "nas").State == MountState.Mounted);
 
         Assert.Single(harness.RcloneClient.MountCalls);
         var snapshot = harness.MountSupervisor.GetSnapshot().Single(h => h.HostKey == "nas");
@@ -319,7 +323,14 @@ public sealed class StartupOrchestratorTests
 
         // SupervisorTime is deliberately NOT advanced (step zero): the 30 s reconciliation tick must
         // not be what recovers the mount. Only the Healthy-transition reconcile can.
-        await AdvanceUntilAsync(harness.SupervisorTime, TimeSpan.Zero, () => harness.RcloneClient.MountCalls.Count == 2);
+        // Wait for the state, not for the mount call: the fake records the call on entry, but the
+        // supervisor moves Mounting -> Mounted only afterwards, on its own channel (bs-k4yc: this
+        // wait used to be on MountCalls alone and failed under load with Mounting).
+        await AdvanceUntilAsync(
+            harness.SupervisorTime,
+            TimeSpan.Zero,
+            () => harness.RcloneClient.MountCalls.Count == 2
+                && harness.MountSupervisor.GetSnapshot().Single(h => h.HostKey == "nas").State == MountState.Mounted);
 
         Assert.Equal(MountState.Mounted, harness.MountSupervisor.GetSnapshot().Single(h => h.HostKey == "nas").State);
         Assert.Equal(2, harness.RcloneClient.MountCalls.Count);

@@ -525,6 +525,69 @@ because a provisioning failure would then surface as a mysterious mount failure
 rather than a startup condition the user can see and fix.
 
 
+### Amendment (2026-12-21, bs-k4yc): nothing is subscribed after the supervisor's start; it is subscribed before
+
+**Defect.** Decision 1's sequence ends "-> run the supervisor", and the code ended with "then subscribe": rclone's
+`StatusChanged`, `IHostConfigStore.ConfigChanged` and the system events were attached only after
+`IMountSupervisor.StartAsync` returned. That call probes each enabled host in turn (`probe_timeout_seconds` per
+unreachable host, 5 s by default) while holding the supervisor's one command channel, so whatever happened meanwhile
+was lost: an rcd that recovered (the gate stayed shut, no remote was provisioned, the banner kept the old fault), a
+`hosts.toml` edit (never applied), a suspend (nothing unmounted, Invariant I8).
+
+**Decision.** The ordered sequence is unchanged; the subscriptions move inside it.
+
+1. **Rclone status** is subscribed before rcd is started. Until the sequence has provisioned and queued the supervisor's
+   start, an event only counts itself; the sequence then hands over, in the same locked step that queues the start, to
+   one reconcile loop. The loop acts on rclone's *current* status, one pass at a time, and runs again if an event
+   arrived during a pass, so the final state is always the latest status whatever order the handlers ran in. A pass
+   opens the mounting gate only if nothing newer has happened since it began. Provisioning, readiness and the banner
+   take effect immediately; the gate and the supervisor reconcile are supervisor commands and take effect when the start
+   gives the channel back, in the order they were queued.
+2. **Config reloads** are subscribed before the start is queued. A reload ahead of the start in the supervisor's queue is
+   ignored there (`!started`) and the start reads the newest config itself; a reload after it is applied behind it.
+3. **System events**: the adapter is built before the start is queued, but the source is started after it, so an OS event
+   can only be queued behind the start, never ahead of it (a suspend ahead of the start would run against an empty host
+   set). The suspend then closes the I8 gate on the caller's thread (`SuspendAsync`, ADR-023), `EnableHostAsync` skips
+   every host it has not yet begun, and the suspend drains what is up as soon as the start releases the channel.
+4. A start that is **cancelled** detaches everything the sequence attached. A **shutdown** tears down what was attached
+   and, under a lock shared with the attach steps, nothing is attached after it. A start that fails for any other reason
+   leaves the subscriptions in place: the supervisor may be running, and removing its suspend handling would breach I8.
+
+**What cannot be closed (and why).** Both gaps are the cost of the supervisor's single command channel, which this
+amendment does not change.
+
+*Gap 1: the mounting gate.* A gate change is a supervisor command, so it takes effect after the start. If rclone goes
+unhealthy mid-start, a host whose probe passes can still try to mount under the gate the start began with. Length: the
+start's duration, i.e. up to one probe timeout per unreachable host. Consequence: against a dead rcd the pre-mount deep
+probe fails first (I1), so the attempt ends as an ordinary failed mount. Closing it would need the gate to be closed on
+the caller's thread as `pendingSuspends` is. Not done here, to keep this fix out of the supervisor.
+
+*Gap 2: a suspend while the start is inside a call that is not preempted (`bs-v3ka`).* A pending suspend cuts the start
+short (`EnableHostAsync` leaves the remaining hosts Disabled; `TryBeginMountAsync` refuses a mount, or abandons one whose
+deep probe has passed), but it cannot cancel a call that has begun: the adoption calls (`mount/listmounts`, 10 s; a
+`mount/unmount` per orphan, 30 s), the shallow probe and the pre-mount deep probe (`probe_timeout_seconds`, default 5, at
+most 30), and a `mount/mount` already sent (60 s). The suspend action runs only when the start returns. What is up by
+then is a host an earlier iteration of the same start mounted (a reachable persistent host ahead of an unreachable one;
+the realistic case) or a mount adopted at the start (nearly unreachable: rcd is always a fresh child, and a stale own rcd
+is killed before launch, so `mount/listmounts` is empty).
+
+So a mount can outlast the suspend budget. Windows allows about two seconds (the adapter waits
+`global.suspend_unmount_timeout_seconds`, default 3, at most 10), so the exposure is a suspend arriving while the in-flight
+call has more than about two seconds left; with defaults, the first three seconds of an unreachable host's five-second
+probe. It needs all of: a host already mounted by this start, a later host with a slow call, and a suspend in that interval.
+
+If the machine then sleeps, the mount stands through the sleep (the I8 exposure). Recovery after the wake is safe: the
+queue is first-in first-out, so the suspend action runs before the resume; it carries the time the suspend arrived
+(`SuspendAsync`), so `DrainAllForSuspendAsync` goes straight to a forced unmount; the host ends Disabled; and
+`ResumeAsync` re-derives (`ReDeriveAfterTransitionAsync`) and re-enables it, which mounts only after a fresh probe (I1).
+What is not given back is the time the mount stood through the sleep. Shortening it needs a `Probing -> Disabled` edge that
+the state machine (ARCHITECTURE section 4) does not have.
+
+*Also not changed, and out of scope:* `MountSupervisor.StartAsync` adopts mounts even if a suspend action has already
+run ahead of it (`bs-j2tc`; unreachable through the orchestrator, which now queues the start before any event can arrive); and
+two config changes can still be applied out of order, which `bs-dh6n` addresses.
+
+
 ---
 
 ## ADR-013 — The Terminal profile contract: the config key is the identity
