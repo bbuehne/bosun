@@ -28,6 +28,17 @@ supervised SFTP drive mounts.
 
 Drive letters mean drag-and-drop with real Explorer windows, in both directions.
 
+### Importing hosts you already have
+
+The window's **Import...** button fills in the new-host form from a connection saved by
+another tool. It reads the OpenSSH config (`~/.ssh/config`), FileZilla, PuTTY, WinSCP,
+rclone (the sftp remotes in its configuration file) or a Bitvise profile you choose. Nothing is read
+until you pick a source, you pick one connection, and nothing is saved until you press
+Save in the form. Saved passwords and passphrases are never read. For a PuTTY `.ppk` key
+Bosun offers to write an unprotected OpenSSH copy where you say; it never does it silently, and a
+passphrase-protected key is not converted. See `docs/OPERATIONS.md` (*Importing hosts*) and
+ADR-019's `bs-coy8` amendment.
+
 ## Status
 
 Early. Built for one person's daily workflow and shared in case it is useful to

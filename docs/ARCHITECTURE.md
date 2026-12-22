@@ -61,7 +61,13 @@ an empty-state panel (`HostsEmptyStateViewModel`): "No hosts configured yet", an
 Add Host button, and the full path of `hosts.toml`. The panel is hidden when the
 config did not load, because the banner explains that case. The tray icon is the
 always-on surface and keeps every obligation ADR-012 gave it, because the window
-is closed most of the time. Exactly one instance may run — a second launch
+is closed most of the time. The window's **Import...** button (`bs-coy8.3`, ADR-019
+amendment) opens `ImportWindow`, a thin window over `ImportHostsController`, which holds
+every decision: it reads one source (OpenSSH config, FileZilla, PuTTY, WinSCP, rclone,
+Bitvise) only after the user picks it, lists the connections, runs `ssh -G` only for the
+one OpenSSH name picked, and deals with a PuTTY key (`KeyLocationPolicy` holds the rule for
+where a key may be read from and written). Its result pre-fills the ordinary new-host form;
+the controller has no writer, so only that form's Save writes `hosts.toml`. Exactly one instance may run — a second launch
 focuses the first and exits (`bs-2wa`), which is what keeps two supervisors from
 racing for the same drive letters.
 

@@ -79,6 +79,42 @@ ships in the repository for reference — it is not what gets copied to
 `%LOCALAPPDATA%\Bosun\hosts.toml` automatically. Full schema:
 `docs/CONFIG-SCHEMA.md`.
 
+## Importing hosts
+
+The window's **Import...** button fills in the new-host form from a connection another
+tool saved. Choose where to import from; nothing is read until you do:
+
+| Source | Read from |
+|---|---|
+| OpenSSH config | `%USERPROFILE%\.ssh\config` (and the files it `Include`s) |
+| FileZilla | `%APPDATA%\FileZilla\sitemanager.xml` (or **Choose file...**) |
+| PuTTY | the registry key `HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions` |
+| WinSCP | the registry key `HKEY_CURRENT_USER\Software\Martin Prikryl\WinSCP 2\Sessions`, otherwise `%APPDATA%\WinSCP.ini` (or **Choose file...**) |
+| rclone | the sftp remotes in Bosun's configured rclone configuration file (`rclone_config_path`), or **Choose file...** |
+| Bitvise | a profile file (`.bscp` or `.tlp`) you choose |
+
+A source that is not there says so and names the place Bosun looked. Pick one connection;
+connections Bosun cannot use are listed with the reason and cannot be picked. A connection
+whose host, user and port are already configured is marked, and can still be imported. Then
+Bosun asks for the host's short name and opens the ordinary new-host form with what it found.
+**Nothing is saved until you press Save**, and cancelling at any step changes nothing.
+
+- **Passwords and passphrases are never read.** Only host, port, user, key file and starting folder are.
+- **OpenSSH config:** the list shows names only. After you press Import, Bosun asks `ssh -G` about that one name,
+  because ssh evaluates `Match exec` lines in the config by running their commands. When the config sets no
+  `User`, ssh reports your Windows account name; Bosun fills it in and says it may be a guess.
+- **A PuTTY `.ppk` key** cannot be read by ssh or rclone. Bosun offers to write a new copy in OpenSSH format,
+  at a place you choose in a save dialog (it suggests one beside the `.ppk`, or, when that place is not allowed or is
+  your `.ssh` folder, `%LOCALAPPDATA%\Bosun\keys`). The copy has **no passphrase**, only your Windows account can read
+  it, and the `.ppk` is not changed. It cannot be saved on a network path or drive, or on a drive letter one of your
+  hosts mounts. If you decline or cancel, the key file field stays empty and the form says why. If you then cancel
+  the form, Bosun tells you where the new key file is; it is yours to keep or delete.
+- **A passphrase-protected `.ppk`** is not converted, and a protected key cannot mount a drive today (Bosun gives
+  rclone no way to unlock it). The key file field stays empty. To use that key anyway, make an unprotected OpenSSH copy yourself:
+  in PuTTYgen load the key (it asks for the passphrase), empty both passphrase boxes, then *Conversions* >
+  *Export OpenSSH key*, and choose that file in the form. That is a copy of your key without its protection; keep
+  it somewhere only you can read. (This route was not run on this machine.)
+
 ## rclone remotes
 
 Bosun creates its own sftp remotes from `hosts.toml` via `config/create`, so you
@@ -419,7 +455,7 @@ carry millisecond timestamps with your local offset; compare against your own no
 ### Suggested order
 
 Quick tests first, the overnight one last, so a mistake in the setup does not cost a
-night: T11, T16, T14, T4, T5, T9, T8, T15, T10, T3, T2, T7, T6, then T1. T12, T13 and T9 part E
+night: T11, T16, T17, T14, T4, T5, T9, T8, T15, T10, T3, T2, T7, T6, then T1. T12, T13 and T9 part E
 need the Debug build with an injected fault (*Shared steps > Debug build with an injected
 fault*), so do them together in one sitting, after the tests above that use your normal
 Bosun. The whole set takes a few hours of attended time plus the overnight sleep.
@@ -1334,6 +1370,197 @@ and points it at temporary files. It only lists the host's top folder.
 
 **VOID** when B1 lists folders.
 
+### T17 — Import from other tools  *(ADR-019 amendment; bs-coy8.3)*
+
+The unit tests use fakes for the files, the registry, ssh, the key converter and the dialogs, so none of
+them has opened the real Import window, read a real registry key, run the real `ssh`, or written a key
+with the real file-permission call. This test does. It never mounts anything and takes about 40 minutes.
+
+**What it touches, and how it cleans up.** It adds throwaway entries named `t17...` to your ssh config
+(Part A1) and to two registry keys (A3, A4), writes files under `$env:TEMP\bosun-t17`, and writes converted
+keys under that folder (and, in B8, under `%LOCALAPPDATA%\Bosun\keys`). Part B saves one host and deletes it again. Step Z removes everything else. It does not change your `known_hosts`, your real
+FileZilla, PuTTY, WinSCP or rclone data, or any existing host.
+
+Before you start: run the Bosun you use day to day. Paste:
+
+```powershell
+$T17 = Join-Path $env:TEMP 'bosun-t17'
+New-Item -ItemType Directory $T17 -Force | Out-Null
+$Fixtures = '<path of your checkout>\tests\Bosun.Tests\Import\PpkFixtures'   # published test keys, safe to copy
+Copy-Item "$Fixtures\sshnet-Key.PuTTY3.Ed25519.ppk" "$T17\plain.ppk"
+Copy-Item "$Fixtures\sshnet-Key.PuTTY3.Ed25519.Encrypted.Argon2id.12345.ppk" "$T17\locked.ppk"
+$HostsToml = "$env:LOCALAPPDATA\Bosun\hosts.toml"
+$HostsBefore = (Get-FileHash $HostsToml).Hash
+```
+
+**Part A: each source.** In each step: open the window's **Import...** button, choose the source, and
+check the list; select the row, press **Import**, then check the short-name prompt and the form.
+
+1. **A1, OpenSSH config.** Add this at the **top** of `%USERPROFILE%\.ssh\config` (a
+   `Match exec` that records that ssh ran it), and these lines at the end:
+
+   ```
+   Match exec "cmd /c echo ran>>%TEMP%\bosun-t17\ssh-ran.txt"
+
+   Host t17-ssh
+       HostName 192.0.2.10
+       User t17user
+       Port 2222
+   ```
+
+   Open Import > **OpenSSH config**.
+   **Expected:** the list shows `t17-ssh` with no host, user or port (its Note says details are read when you
+   press Import), and one sentence says only the picked entry is looked up with ssh. `Test-Path "$T17\ssh-ran.txt"`
+   is **False**: choosing the source ran no ssh.
+2. Select `t17-ssh`, press **Import**.
+   **Expected:** `Test-Path "$T17\ssh-ran.txt"` is now **True** (ssh ran, for that name). The short-name prompt
+   suggests `t17-ssh`. After **Continue** the form shows host `192.0.2.10`, port `2222`, user `t17user`, an empty
+   key file field with the import notice saying no key file was found, and the **On demand** tier: not
+   mounting. Close the form with **Cancel** (and **Yes** if it asks to discard).
+   **Expected:** `(Get-FileHash $HostsToml).Hash -eq $HostsBefore` is True.
+3. **A2, a user that is only a guess.** Remove the `User t17user` line from the `t17-ssh` block, and import
+   it again.
+   **Expected:** the form's user is your Windows account name, and the import notice says it is the Windows account
+   name that ssh uses when the config sets none, and may be a guess. Cancel the form.
+4. **A3, PuTTY.** Create a throwaway session, then import from **PuTTY**:
+
+   ```powershell
+   $k = 'HKCU:\Software\SimonTatham\PuTTY\Sessions\t17%20putty'
+   New-Item $k -Force | Out-Null
+   Set-ItemProperty $k HostName '192.0.2.20'; Set-ItemProperty $k Protocol 'ssh'
+   Set-ItemProperty $k UserName 't17user'; Set-ItemProperty $k PortNumber 2200 -Type DWord
+   Set-ItemProperty $k PublicKeyFile "$T17\plain.ppk"
+   ```
+
+   **Expected:** a row `t17 putty` with host `192.0.2.20`, user `t17user`, port `2200`. (Your other PuTTY
+   sessions are listed too; a session that is not ssh is greyed out with the reason and cannot be selected.)
+   Do not import it yet: Part B uses it.
+5. **A4, WinSCP.** Create a throwaway site, then import from **WinSCP**:
+
+   ```powershell
+   $k = 'HKCU:\Software\Martin Prikryl\WinSCP 2\Sessions\t17%20winscp'
+   New-Item $k -Force | Out-Null
+   Set-ItemProperty $k HostName '192.0.2.30'; Set-ItemProperty $k UserName 't17user'
+   Set-ItemProperty $k RemoteDirectory '/srv/t17'
+   ```
+
+   **Expected:** a row `t17 winscp`. Select it, **Import**, **Continue**: the form's remote path is `/srv/t17`, the
+   tier is still **On demand**. Cancel the form. (Where WinSCP keeps its sites in `WinSCP.ini` and has no registry key,
+   the list comes from `%APPDATA%\WinSCP.ini`; use **Choose file...** with a temporary `.ini` to see that path.)
+6. **A5, FileZilla and rclone, by file.** Write two files:
+
+   ```powershell
+   @'
+   <FileZilla3><Servers><Server><Host>192.0.2.40</Host><Port>2022</Port><Protocol>1</Protocol><Logontype>5</Logontype><User>t17user</User><Keyfile>C:\Windows\System32\drivers\etc\hosts</Keyfile><Name>t17 filezilla</Name></Server></Servers></FileZilla3>
+   '@ | Set-Content "$T17\sitemanager.xml"
+   "[t17rclone]`ntype = sftp`nhost = 192.0.2.50`nuser = t17user`nkey_file = C:\Windows\System32\drivers\etc\hosts`n" | Set-Content "$T17\rclone.conf"
+   ```
+
+   Import > **FileZilla** > **Choose file...** > `sitemanager.xml`, then **rclone** > **Choose file...** >
+   `rclone.conf`. (The key path is an existing file that is not a key; this only checks that the path is carried over.)
+   **Expected:** each shows one row (`t17 filezilla` with port `2022`; `t17rclone`). Importing either shows the
+   key file field filled with `C:\Windows\System32\drivers\etc\hosts`, and neither mentions a password. Cancel the form.
+   With no file chosen, **FileZilla** and **rclone** read `%APPDATA%\FileZilla\sitemanager.xml` and your configured
+   rclone file; **Expected:** your own sites or remotes are listed, or the message names that exact path.
+7. **A6, Bitvise.** Choose **Bitvise**.
+   **Expected:** a file dialog opens at once; cancelling it leaves the message asking you to choose a profile.
+   Choose a real `.bscp` or `.tlp` profile: **Expected:** one row named after the file, host and user filled in, port
+   22, and the form's notice says Bosun does not read the port or the key from a Bitvise profile. (**NOT RUN** if you
+   have no Bitvise profile.)
+
+**Part B: a PuTTY key.** Use the `t17 putty` session (key `$T17\plain.ppk`).
+
+1. **B1.** Import > **PuTTY** > `t17 putty` > **Import**.
+   **Expected:** a question names `plain.ppk`, says ssh and rclone cannot read the format, that a new copy in
+   OpenSSH format without a passphrase will be written, that only this Windows account can read it, that the `.ppk` is not
+   changed, and suggests a place (`$T17\plain`). Nothing was written yet: `Get-ChildItem $T17` shows no new file.
+   Note `(Get-FileHash "$T17\plain.ppk").Hash`.
+2. **B2.** Answer **No**.
+   **Expected:** the short-name prompt opens; after **Continue** the key file field is empty and the notice says
+   the key was not converted. Cancel the form. No file was written.
+3. **B3.** Import it again, answer **Yes**, then **Cancel** the save dialog.
+   **Expected:** the dialog opened at `$T17\plain`. The form's key file field is empty and the notice says no place
+   was chosen. No file was written.
+4. **B4.** Import again, **Yes**, and in the save dialog type `P:\key` (or the drive letter of any host that is, or is
+   configured to be, mounted; add a throwaway on-demand host with a drive letter if you have none).
+   **Expected:** a message says that drive is one your hosts mount and a key cannot be kept on it; the save dialog opens
+   again. **Cancel** it. Nothing was written to that drive.
+5. **B5.** Import again, **Yes**, and type `\\localhost\c$\Temp\t17key`.
+   **Expected:** a message says a network or device path is not allowed; the dialog opens again. If you have a mapped
+   network drive, `X:\key` is refused the same way. **Cancel** the dialog.
+6. **B6.** Import again, **Yes**, accept `$T17\plain`, then **Continue** the name and look at the form.
+   **Expected:** the key file field holds `$T17\plain` and the notice says the key was converted and where. Then:
+
+   ```powershell
+   (Get-FileHash "$T17\plain.ppk").Hash      # unchanged from B1
+   icacls "$T17\plain"                       # one entry: your account, (F); no "(I)" inherited entry
+   ssh-keygen -l -f "$T17\plain"             # prints a fingerprint
+   ```
+
+   **Expected:** the `.ppk` hash is unchanged; the new file lists only your account (and not Everyone, Users or
+   Authenticated Users); ssh-keygen reads the key (no "bad permissions" and no passphrase prompt).
+7. **B7.** Press **Cancel** in the form (and **Yes** if it asks to discard).
+   **Expected:** a message says no host was added and gives the path `$T17\plain`. The file is still there.
+8. **B8.** Copy the `.ppk` into `%USERPROFILE%\.ssh` (`Copy-Item "$T17\plain.ppk" "$env:USERPROFILE\.ssh\t17plain.ppk"`), point the
+   `t17 putty` session at it (`Set-ItemProperty $k PublicKeyFile "$env:USERPROFILE\.ssh\t17plain.ppk"`), import, answer **Yes**.
+   **Expected:** the suggested place in the save dialog is under `%LOCALAPPDATA%\Bosun\keys`, not `.ssh`; that folder is
+   only created if you accept. Cancel the dialog, then check `Test-Path "$env:LOCALAPPDATA\Bosun\keys"` is False (or was
+   already True before this step). Delete `$env:USERPROFILE\.ssh\t17plain.ppk`.
+9. **B9, a protected key.** Point the session at `$T17\locked.ppk` and import.
+   **Expected:** no question is asked. The form's key file field is empty and the notice says the key is protected by a
+   passphrase, that Bosun cannot convert a protected key yet, and that a protected key cannot mount a drive today.
+10. **B10, a destination that is taken.** Import `plain.ppk` again, **Yes**, and type `$T17\plain` (the file from B6).
+    **Expected:** a message says a file with that name exists and nothing is replaced; the dialog opens again.
+11. **B11, saving, and a duplicate is marked.** Point the session back at `$T17\plain.ppk`. Import it, **Yes**, type
+    `$T17\plain2`, **Continue** with the short name `t17putty`, and press **Save** in the form. **Expected:** "Host saved"; the
+    host `t17putty` is in the window's list; it is not mounted. Now open Import > **PuTTY**. **Expected:** the `t17 putty` row says
+    `Already added as 't17putty'` and can still be selected. Close the window.
+12. **B12.** Right-click `t17putty` > **Delete Host...** > **Yes**. **Expected:** it is gone, and `hosts.toml` is back to its
+    earlier content apart from the formatting a save rewrites.
+
+**Part C: cancelling.** Hash `hosts.toml` before and after each step; it must not change.
+
+1. **C1.** Open Import, choose a source, **Cancel** the window. **Expected:** nothing else opens.
+2. **C2.** Pick a row, **Import**, then **Cancel** at the short-name prompt. **Expected:** nothing opens; the hash is unchanged.
+3. **C3.** Pick a row, **Import**, **Continue**, change a field in the form, close it. **Expected:** it asks whether to discard;
+   after **Yes** the hash is unchanged and no host was added.
+4. **C4.** Choose a source and watch the window while it reads. **Expected:** it says **Reading...** with a moving bar,
+   and the source box, **Choose file...** and **Import** are disabled until the read ends, so a second read cannot start.
+   Closing the window during a read closes it with no error and nothing else opens. (**NOT RUN** is acceptable when no
+   read is slow enough to see.)
+
+**Part D: a source that is not there.**
+
+1. **D1.** For each source you do not have (no FileZilla, no PuTTY sessions, no WinSCP, no rclone configuration, no `~/.ssh/config`),
+   choose it. **Expected:** one plain message saying it was not found, ending in `Looked in:` and the exact place (a file path, or the
+   registry key and, for WinSCP, `WinSCP.ini` too). Nothing is listed and **Import** stays disabled.
+2. **D2.** Choose **FileZilla** > **Choose file...** > `$T17\rclone.conf`. **Expected:** a message that it is not a FileZilla site list; no crash.
+
+**Part E: `hosts.toml` did not load.** Quit Bosun, put a line `this is not toml` at the end of `$HostsToml` (keep a copy first), start
+Bosun, and press **Import...**. **Expected:** the same message as **Add Host...** ("Hosts cannot be added or changed ... could not be loaded"),
+and no Import window. Restore the file and start Bosun again.
+
+**Step Z, clean up.**
+
+```powershell
+Remove-Item 'HKCU:\Software\SimonTatham\PuTTY\Sessions\t17%20putty' -ErrorAction SilentlyContinue
+Remove-Item 'HKCU:\Software\Martin Prikryl\WinSCP 2\Sessions\t17%20winscp' -ErrorAction SilentlyContinue
+Remove-Item "$env:USERPROFILE\.ssh\t17plain.ppk" -ErrorAction SilentlyContinue
+Remove-Item $T17 -Recurse -Force
+```
+
+Then remove the `Match exec` line and the `Host t17-ssh` block from `%USERPROFILE%\.ssh\config`, and
+`%LOCALAPPDATA%\Bosun\keys\t17*` if B8 created anything there.
+
+**PASS** when every Expected line holds. **FAIL** in any of these cases:
+- `ssh-ran.txt` exists before a name was picked (A1), or `hosts.toml` changed without a Save (any hash check).
+- A key was written on a mounted drive, a network path or over an existing file (B4, B5, B10).
+- The converted key is readable by anyone besides your account (B6), or the `.ppk` changed.
+- The `.ppk` was converted without the question (B1), or a protected key was offered a conversion (B9).
+- An Expected message is missing, or names the wrong place.
+
+**VOID** when the Import window cannot be opened because `hosts.toml` did not load (use Part E only).
+
 ### Results
 
 Leave a cell empty until the run has happened. "Performed on" is the date you ran it;
@@ -1366,6 +1593,10 @@ the notes beside it.
 | T16 Part A, existing hosts still mount (bs-k9x) | | | | | |
 | T16 Part B, rclone's refusal texts (bs-k9x) | | | | | |
 | T16 Part C, window sentence, no mount (bs-k9x) | | | | | |
+| T17 Part A, each source reads and pre-fills (bs-coy8.3) | | | | | |
+| T17 Part B, .ppk conversion (bs-coy8.3) | | | | | |
+| T17 Part C, cancel at each step (bs-coy8.3) | | | | | |
+| T17 Parts D and E, missing source; hosts.toml not loaded (bs-coy8.3) | | | | | |
 
 `CLAUDE.md` §7 items 4 and 5 are T1 and T2. The ADR-020 recovery paths in `bs-e90`
 that are not repeated here (an orphaned rcd, the health banner and Repair buttons,
@@ -1538,7 +1769,7 @@ once.
 | Drive appears then vanishes | Expected on probe failure — check whether the host is genuinely reachable. If the host row says `mount failed ...; last error: P: is presented as a Fixed drive instead of a network drive`, the drive appeared and Bosun unmounted it on purpose: rclone mounted it but did not honour `--network-mode` (Invariant I7), which would make Explorer misbehave. Check the rclone version and its `mount/mount` handling of `network_mode`; Bosun retries on the mount-retry ladder, so the drive may flash up again until the cause is fixed. Other reasons seen here: `does not exist (drive type NoRootDirectory)` (rclone reported success but no drive letter is there) and `could not verify that P: is a network drive` (the drive type could not be read; the message carries the exception). |
 | Terminal profiles missing | Terminal reports **nothing** when a fragment fails to parse — no toast, no UI surface, no default log entry; it skips that fragment and loads the rest. Profiles appearing in the dropdown is the only confirmation available. Check `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\Bosun\bosun.json` exists and is valid JSON, then restart Terminal. Bosun's own log records each write. (The Store-vs-unpackaged path distinction is a red herring — see ADR-006's amendment.) |
 | Profile opens but the connection fails | Bosun connects with the host's own `hostname`, `port`, `user` and `identity_file` (ADR-013 Amendment 1), so check those first. Reproduce exactly what the profile runs: `ssh -i "<identity_file>" -p <port> -- <user>@<hostname>`. `Could not resolve hostname` means the `hostname` field is wrong, not that an `ssh_config` alias is missing — none is needed. If a Terminal profile still runs the old `ssh <host-key>` form, its fragment predates the amendment; restart Bosun to rewrite it. |
-| `ssh: no key found` / `failed to parse private key file` | `identity_file` points at a **public** key (`.pub`) or a PuTTY `.ppk`. rclone and ssh both need the OpenSSH-format private half. Convert a `.ppk` with PuTTYgen → *Conversions* → *Export OpenSSH key*; export from Bitvise via *Client key manager* → *Export* → OpenSSH format. |
+| `ssh: no key found` / `failed to parse private key file` | `identity_file` points at a **public** key (`.pub`) or a PuTTY `.ppk`. rclone and ssh both need the OpenSSH-format private half. For a `.ppk` without a passphrase, use **Import...** > PuTTY (or any source that names that key): Bosun offers to write an OpenSSH copy (see *Importing hosts*). For a passphrase-protected `.ppk`, Bosun does not convert it; follow the PuTTYgen steps under *Importing hosts*. Export a Bitvise key via *Client key manager* → *Export* → OpenSSH format. |
 | Profile lost its colours or font after a rename | Terminal derives profile identity from the GUID, and Bosun derives that GUID from the host's **config key**, not `display_name` (ADR-013). Renaming `display_name` should be safe; renaming the TOML key is what creates a new profile. |
 | Terminal profiles duplicated | Something wrote to `settings.json`. Invariant I5 violation. |
 | Files fail to save from an editor | `vfs_cache_mode` below `writes`. Validation should have caught this. |
