@@ -1855,6 +1855,15 @@ rules.
   XML is parsed with DTDs prohibited and no external resolver, and a malformed or encrypted source is a
   failure result, not an exception. Values from the files are checked before use and shown with control
   characters removed.
+- **Converting a `.ppk` writes a second copy of a private key.** The maintainer asked for automatic conversion
+  (`bs-coy8.2`). This is the one exception to "import never supplies key material", and only for a key file the user already
+  has. A key without a passphrase is converted in Bosun's own code: .NET has the cryptography it needs, and no Windows tool
+  was found that converts without a window. The file's integrity check and the match between its private and public halves
+  are verified first. The copy is a new file, never an overwrite, readable only by the current Windows user from the moment
+  it exists; the `.ppk` is not changed. Bosun does not delete the copy later: the host needs it, and it is the user's file.
+  It must not be written to a drive a host mounts, which would send it to that server. A passphrase-protected key is
+  recognised and refused for now. The maintainer chose to convert those keeping the passphrase and to mount through the SSH
+  agent, once a test shows that rclone can sign in that way (`bs-coy8.4` to `.6`).
 - **`ssh -G` can run commands.** For the OpenSSH config, Bosun lists concrete `Host` names itself (following
   `Include`) and asks `ssh -G` what one chosen name means, so ssh's own matching rules apply and are not
   copied. `-G` evaluates `Match` blocks, and a `Match exec` block runs its command (seen with
