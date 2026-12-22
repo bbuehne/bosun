@@ -211,9 +211,8 @@ public sealed class HostConfigWriterTests : IDisposable
 
         await harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
 
-        var entries = Directory.GetFiles(_tempDirectory);
-        Assert.Single(entries);
-        Assert.Equal(harness.ConfigPath, entries[0]);
+        // hosts.toml and its one backup (bs-425x); nothing else.
+        Assert.Equal(new[] { harness.ConfigPath, harness.ConfigPath + ".bak" }, FilesIn(_tempDirectory));
     }
 
     /// <summary>
@@ -239,8 +238,9 @@ public sealed class HostConfigWriterTests : IDisposable
         }
 
         Assert.Equal(originalBytes, File.ReadAllText(harness.ConfigPath));
-        // The failed attempt's temp file must not litter the directory either.
-        Assert.DoesNotContain(Directory.GetFiles(_tempDirectory), f => f != harness.ConfigPath);
+        // The failed attempt's temp file must not litter the directory either. (The backup was made
+        // before the replace was tried, and holds what hosts.toml still holds.)
+        Assert.DoesNotContain(Directory.GetFiles(_tempDirectory), f => f != harness.ConfigPath && f != harness.ConfigPath + ".bak");
         // A lock that never lifts is retried a bounded number of times, then reported -- not forever.
         Assert.Equal(5, harness.WriterTime.Delays.Count);
     }
@@ -276,7 +276,8 @@ public sealed class HostConfigWriterTests : IDisposable
         var written = ConfigParser.Parse(File.ReadAllText(harness.ConfigPath), "written");
         Assert.True(written.Hosts.ContainsKey("new-host"));
         Assert.True(harness.Store.Current.Hosts.ContainsKey("new-host"));
-        Assert.Single(Directory.GetFiles(_tempDirectory)); // and no temp file left behind
+        // and no temp file left behind: just hosts.toml and its backup
+        Assert.Equal(new[] { harness.ConfigPath, harness.ConfigPath + ".bak" }, FilesIn(_tempDirectory));
     }
 
     /// <summary>
@@ -410,7 +411,6 @@ public sealed class HostConfigWriterTests : IDisposable
         // Simulate the watcher catching up: the fake reader now serves exactly what landed on
         // real disk, and a Changed event fires, exactly as FileSystemConfigWatcher would in
         // production once it observes the writer's own rename.
-        harness.Reader.Content = File.ReadAllText(harness.ConfigPath);
         harness.Watcher.RaiseChanged();
         harness.Time.Advance(harness.Options.DebounceDelay);
 
@@ -434,10 +434,10 @@ public sealed class HostConfigWriterTests : IDisposable
         Assert.Single(changes);
 
         // A real external edit -- different content from what the writer produced.
-        harness.Reader.Content = ValidTwoHostToml.Replace(
+        File.WriteAllText(harness.ConfigPath, ValidTwoHostToml.Replace(
             "hostname      = \"nas.example.internal\"",
             "hostname      = \"nas-edited-externally.example.internal\"",
-            StringComparison.Ordinal);
+            StringComparison.Ordinal));
         harness.Watcher.RaiseChanged();
         harness.Time.Advance(harness.Options.DebounceDelay);
 
@@ -489,7 +489,6 @@ public sealed class HostConfigWriterTests : IDisposable
     private static void HandEdit(Harness harness, string content)
     {
         File.WriteAllText(harness.ConfigPath, content);
-        harness.Reader.Content = content;
         harness.Watcher.RaiseChanged();
         harness.Time.Advance(harness.Options.DebounceDelay);
     }
@@ -660,7 +659,6 @@ public sealed class HostConfigWriterTests : IDisposable
     {
         using var harness = Harness.WithTwoHosts(_tempDirectory);
         File.WriteAllText(harness.ConfigPath, HandEditedInvalid);
-        harness.Reader.Content = HandEditedInvalid;
         harness.Watcher.RaiseChanged(); // notification seen; the debounce timer has not fired
         var before = File.ReadAllBytes(harness.ConfigPath);
 
@@ -683,7 +681,6 @@ public sealed class HostConfigWriterTests : IDisposable
         using var harness = Harness.WithTwoHosts(_tempDirectory);
         var validHandEdit = ValidTwoHostToml.Replace("Jump", "Jump (hand edit)", StringComparison.Ordinal);
         File.WriteAllText(harness.ConfigPath, validHandEdit);
-        harness.Reader.Content = validHandEdit;
         harness.Watcher.RaiseChanged();
 
         var save = harness.Writer.SaveHostAsync(ValidNewHost(), HostSaveMode.Add);
@@ -704,7 +701,6 @@ public sealed class HostConfigWriterTests : IDisposable
         using var harness = Harness.WithTwoHosts(_tempDirectory);
         File.WriteAllText(harness.ConfigPath, HandEditedInvalid);
         harness.Reader.EnqueueResult(string.Empty); // an editor's truncate-then-write, seen mid-save
-        harness.Reader.Content = HandEditedInvalid;
         harness.Watcher.RaiseChanged();
         harness.Time.Advance(harness.Options.DebounceDelay);
 
@@ -725,7 +721,6 @@ public sealed class HostConfigWriterTests : IDisposable
         AssertSucceeded(await harness.Writer.SaveHostAsync(ValidNewHost("first", "P:"), HostSaveMode.Add));
 
         // The watcher reports Bosun's own write; the store reads back exactly what it adopted.
-        harness.Reader.Content = File.ReadAllText(harness.ConfigPath);
         harness.Watcher.RaiseChanged();
 
         var second = harness.Writer.SaveHostAsync(ValidNewHost("second", "Q:") with { DisplayName = "Second Host" }, HostSaveMode.Add);
@@ -833,7 +828,6 @@ public sealed class HostConfigWriterTests : IDisposable
         // arriving now must wait for the reload's outcome, not build a rewrite that deletes the new key.
         using var harness = Harness.WithTwoHosts(_tempDirectory);
         File.WriteAllText(harness.ConfigPath, WithUnknownKeys);
-        harness.Reader.Content = WithUnknownKeys;
         harness.Watcher.RaiseChanged(); // seen; the debounce timer has not fired
         var before = File.ReadAllBytes(harness.ConfigPath);
 
@@ -1055,7 +1049,10 @@ public sealed class HostConfigWriterTests : IDisposable
             var configPath = Path.Combine(tempDirectory, "hosts.toml");
             File.WriteAllText(configPath, initialToml);
 
-            var reader = new FakeConfigFileReader { Content = initialToml };
+            // The store's reads come from the real temp file, the same one the writer replaces, so
+            // "what is on disk" means one thing (bs-425x: the writer now compares the disk with what the
+            // store loaded). Tests change the disk by writing the file, as an editor would.
+            var reader = new FakeConfigFileReader { Content = initialToml, Source = () => File.ReadAllText(configPath) };
             var watcher = new FakeConfigFileWatcher();
             var time = new FakeTimeProvider();
             var options = new HostConfigStoreOptions();

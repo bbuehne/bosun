@@ -14,6 +14,11 @@ internal sealed class FakeConfigFileReader : IConfigFileReader
 
     public string Content { get; set; } = string.Empty;
 
+    /// <summary>When set, reads that are not scripted come from here instead of
+    /// <see cref="Content"/>. <c>HostConfigWriterTests</c> points it at the real temp file so the
+    /// store's idea of "what is on disk" is the disk (bs-425x).</summary>
+    public Func<string>? Source { get; set; }
+
     public int ReadCount { get; private set; }
 
     public void EnqueueResult(string content) => _scriptedResults.Enqueue(() => content);
@@ -23,6 +28,6 @@ internal sealed class FakeConfigFileReader : IConfigFileReader
     public string ReadAllText(string path)
     {
         ReadCount++;
-        return _scriptedResults.TryDequeue(out var next) ? next() : Content;
+        return _scriptedResults.TryDequeue(out var next) ? next() : Source is not null ? Source() : Content;
     }
 }
