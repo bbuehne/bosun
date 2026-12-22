@@ -74,6 +74,40 @@ public sealed class PpkKeyConverterTests
         AssertKeyWorks(key);
     }
 
+    [Fact]
+    public void AnEcdsaPrivateValueWithLeadingZeroBytes_IsPaddedBackToTheFieldWidth()
+    {
+        // PuTTY stores d as an mpint, which drops leading zero bytes, so about 1 key in 256 has a
+        // 31-byte d (when the next byte has no top bit; otherwise a sign byte refills it). Find one
+        // among freshly generated keys: no fixture has this shape.
+        for (var attempt = 0; attempt < 20000; attempt++)
+        {
+            using var generated = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var parameters = generated.ExportParameters(includePrivateParameters: true);
+            if (parameters.D![0] != 0 || parameters.D[1] >= 0x80)
+            {
+                continue;
+            }
+
+            using var pub = new PpkWireWriter();
+            pub.WriteAscii("ecdsa-sha2-nistp256");
+            pub.WriteAscii("nistp256");
+            pub.WriteString([0x04, .. parameters.Q.X!, .. parameters.Q.Y!]);
+            using var priv = new PpkWireWriter();
+            priv.WriteMpint(parameters.D);
+            Assert.True(priv.Written.Length < 4 + 32, "the stored private value must be shorter than the field");
+
+            var file = PpkTestWriter.Build(3, "ecdsa-sha2-nistp256", "short-d", pub.Written.ToArray(), priv.Written.ToArray());
+            using var result = PpkKeyConverter.Convert(file);
+
+            Assert.Equal(PpkImportStatus.Converted, result.Status);
+            AssertKeyWorks(DecodedOpenSshKey.Parse(result.OpenSshKey));
+            return;
+        }
+
+        Assert.Fail("no short private value found in 20000 generated keys");
+    }
+
     /// <summary>Builds a real .NET key from the converted private fields and checks it signs and
     /// verifies against the public blob: the private half is usable and agrees with the public half.</summary>
     private static void AssertKeyWorks(DecodedOpenSshKey key)
