@@ -85,6 +85,7 @@ public static class HostValidationFieldMapper
         "invalid-port" => [HostFormFieldId.Port],
         "invalid-tmux-session" => [HostFormFieldId.TmuxSession],
         "invalid-identity-file-characters" => [HostFormFieldId.IdentityFile],
+        "duplicate-host-key" => [HostFormFieldId.Key],
         "duplicate-display-name" => [HostFormFieldId.DisplayName],
         "drive-collision" => [HostFormFieldId.Drive],
         _ => [HostFormFieldId.General],

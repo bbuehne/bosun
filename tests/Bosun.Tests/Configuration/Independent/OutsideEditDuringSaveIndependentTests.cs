@@ -30,7 +30,7 @@ public sealed class OutsideEditDuringSaveIndependentTests
 
     private static Task<HostConfigWriteResult> Run(ConfigChangeRig rig, Operation operation) =>
         operation == Operation.Save
-            ? rig.Writer.SaveHostAsync(ConfigChangeRig.Host("added", "P:"))
+            ? rig.Writer.SaveHostAsync(ConfigChangeRig.Host("added", "P:"), HostSaveMode.Update)
             : rig.Writer.DeleteHostAsync("nas");
 
     private static byte[]? Apply(ConfigChangeRig rig, Edit edit)
@@ -56,7 +56,7 @@ public sealed class OutsideEditDuringSaveIndependentTests
     private static async Task<ConfigChangeRig> StartWithABackup()
     {
         var rig = ConfigChangeRig.Start();
-        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(ConfigChangeRig.Host("first", "F:")));
+        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(ConfigChangeRig.Host("first", "F:"), HostSaveMode.Add));
         File.WriteAllText(rig.ConfigPath, ConfigChangeRig.BaseText + "# later\n");
         rig.RaiseAndReload();
         return rig;
@@ -452,7 +452,7 @@ public sealed class OutsideEditDuringSaveIndependentTests
     /// cannot until the first is done; the wait then just runs out.</summary>
     private static Task<HostConfigWriteResult> SaveSecondHost(ConfigChangeRig rig)
     {
-        var save = Task.Run(() => rig.Writer.SaveHostAsync(ConfigChangeRig.Host("second", "S:")));
+        var save = Task.Run(() => rig.Writer.SaveHostAsync(ConfigChangeRig.Host("second", "S:"), HostSaveMode.Add));
         save.Wait(TimeSpan.FromSeconds(5));
         return save;
     }

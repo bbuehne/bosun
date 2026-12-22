@@ -5,8 +5,8 @@ namespace Bosun.Configuration;
 
 /// <summary>
 /// Default <see cref="IHostConfigWriter"/> (bs-ww9.8, ADR-019). Builds the candidate
-/// <see cref="BosunConfig"/> from <see cref="HostConfigStore.Current"/> plus the requested
-/// change, validates it with the exact same <see cref="ConfigValidator"/> the loader uses,
+/// <see cref="BosunConfig"/> from the store's settled snapshot of <see cref="HostConfigStore.Current"/>
+/// (see <see cref="HostConfigStore.WaitForSettledStateAsync"/>) plus the requested change, validates it with the exact same <see cref="ConfigValidator"/> the loader uses,
 /// serializes it back to TOML (<see cref="HostConfigTomlWriter"/>), and writes it atomically
 /// (temp file in the same directory, then an atomic rename over the original).
 /// </summary>
@@ -80,6 +80,16 @@ namespace Bosun.Configuration;
 /// difference, so the user's next save is judged against what the file now says.
 /// </para>
 /// <para>
+/// <b>One save at a time (bs-2yxh, bs-425x).</b> <see cref="SaveHostAsync"/> and
+/// <see cref="DeleteHostAsync"/> each hold one write gate for the whole of settle, build and write, so a
+/// second call waits for the first to finish and then settles on what the first wrote. The duplicate-key
+/// check of <see cref="HostSaveMode.Add"/> reads the same settled snapshot the candidate is built from, never
+/// <see cref="HostConfigStore.Current"/> separately: a key an outside edit added without an event is not in
+/// the snapshot, so the disk check refuses the save before the key check could be wrong, and once the edit
+/// is loaded the add is refused as a duplicate. The look before every replace attempt remains the
+/// protection against a writer outside this process (the gate cannot cover one).
+/// </para>
+/// <para>
 /// <b>One backup (bs-425x).</b> Every successful write replaces the file with <c>File.Replace</c>, which
 /// keeps the file it replaces as <c>hosts.toml.bak</c> beside it, so the file as it was before the latest
 /// <i>successful</i> save can always be recovered (a failed save leaves the earlier backup alone). That
@@ -115,6 +125,10 @@ public sealed class HostConfigWriter : IHostConfigWriter
     private readonly Func<string, bool>? _identityFileExists;
     private readonly TimeProvider _timeProvider;
 
+    // Serialises every read-modify-write of the file (bs-2yxh). Without it two saves can both read the
+    // same Current, both pass the duplicate-key check of HostSaveMode.Add, and the later rename wins.
+    private readonly SemaphoreSlim _writeGate = new(1, 1);
+
     /// <param name="path">Path to <c>hosts.toml</c> -- must be the same path
     /// <paramref name="store"/> was loaded from and watches.</param>
     /// <param name="store">The store this writer coordinates with to avoid the two-writer hazard
@@ -142,17 +156,45 @@ public sealed class HostConfigWriter : IHostConfigWriter
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
-    public async Task<HostConfigWriteResult> SaveHostAsync(HostConfig host, CancellationToken cancellationToken = default)
+    public async Task<HostConfigWriteResult> SaveHostAsync(
+        HostConfig host, HostSaveMode mode, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(host);
+        if (!Enum.IsDefined(mode))
+        {
+            throw new ArgumentOutOfRangeException(nameof(mode), mode, "Say whether this is an add or an update.");
+        }
 
+        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await SaveHostLockedAsync(host, mode, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    // Runs under _writeGate: settle, build and write are one read-modify-write (bs-2yxh, bs-425x).
+    private async Task<HostConfigWriteResult> SaveHostLockedAsync(
+        HostConfig host, HostSaveMode mode, CancellationToken cancellationToken)
+    {
         var settled = await SettleAsync(cancellationToken).ConfigureAwait(false);
         if (settled.Refusal is { } refusal)
         {
             return refusal;
         }
 
+        // The settled snapshot, not _store.Current: it is the configuration the candidate is built from and
+        // the one the last look compares the disk against (bs-425x). Keys compare ordinally, exactly as the
+        // loader's dictionary and HostKeyPromptWindow do.
         var current = settled.Config;
+        if (mode == HostSaveMode.Add && current.Hosts.ContainsKey(host.Key))
+        {
+            return HostConfigWriteResult.Invalid([DuplicateHostKeyError(host.Key)]);
+        }
+
         var hosts = new Dictionary<string, HostConfig>(current.Hosts, StringComparer.Ordinal)
         {
             [host.Key] = host,
@@ -161,6 +203,13 @@ public sealed class HostConfigWriter : IHostConfigWriter
 
         return await WriteAsync(candidate, settled.LoadedText, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>The refusal for adding a host whose key is taken (bs-2yxh). Worded with the
+    /// <c>hosts.&lt;key&gt;:</c> prefix every per-host rule uses, so the host editor maps it onto the
+    /// short-name field.</summary>
+    internal static ConfigValidationError DuplicateHostKeyError(string hostKey) => new(
+        "duplicate-host-key",
+        $"hosts.{hostKey}: a host with the short name '{hostKey}' already exists -- choose a different short name");
 
     /// <remarks>
     /// See the class remarks: this method trusts the caller has already drained the host if it
@@ -172,6 +221,20 @@ public sealed class HostConfigWriter : IHostConfigWriter
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(hostKey);
 
+        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await DeleteHostLockedAsync(hostKey, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    // Runs under _writeGate, like SaveHostLockedAsync.
+    private async Task<HostConfigWriteResult> DeleteHostLockedAsync(string hostKey, CancellationToken cancellationToken)
+    {
         var settled = await SettleAsync(cancellationToken).ConfigureAwait(false);
         if (settled.Refusal is { } refusal)
         {

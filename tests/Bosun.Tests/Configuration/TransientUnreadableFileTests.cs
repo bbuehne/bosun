@@ -16,7 +16,7 @@ public sealed class TransientUnreadableFileTests
     private const int Delays = 5;
 
     private static Task<HostConfigWriteResult> Save(ConfigChangeRig rig) =>
-        rig.Writer.SaveHostAsync(ConfigChangeRig.Host("added", "P:"));
+        rig.Writer.SaveHostAsync(ConfigChangeRig.Host("added", "P:"), HostSaveMode.Add);
 
     private static FileStream Hold(ConfigChangeRig rig) =>
         new(rig.ConfigPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);

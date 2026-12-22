@@ -67,7 +67,7 @@ public sealed class RealConfigWatcherIndependentTests
     public async Task AnEditAndItsUndo_AreBothLoaded_HoweverTheEditorSaves(SaveStyle style)
     {
         using var rig = ConfigChangeRig.StartWithRealWatcher();
-        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(ConfigChangeRig.Host("added", "P:")));
+        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(ConfigChangeRig.Host("added", "P:"), HostSaveMode.Add));
         var written = File.ReadAllText(rig.ConfigPath);
 
         SaveAs(rig, style, written + ConfigChangeRig.HostToml("outside", "Q:"));
@@ -90,7 +90,7 @@ public sealed class RealConfigWatcherIndependentTests
     public async Task ABadEditAndItsUndo_RecordAndThenClearTheFailure(SaveStyle style)
     {
         using var rig = ConfigChangeRig.StartWithRealWatcher();
-        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(ConfigChangeRig.Host("added", "P:")));
+        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(ConfigChangeRig.Host("added", "P:"), HostSaveMode.Add));
         var written = File.ReadAllText(rig.ConfigPath);
 
         SaveAs(rig, style, "not = = toml\n");

@@ -31,7 +31,7 @@ public sealed class ConfigBackupAndCleanupIndependentTests
         byte[] original = [.. encoding.GetPreamble(), .. encoding.GetBytes(text)];
         using var rig = ConfigChangeRig.Start(original);
 
-        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(Added));
+        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(Added, HostSaveMode.Add));
         Assert.Equal(original, rig.BackupBytes);
         Assert.Equal(NonAscii, rig.ConfigOnDisk.Hosts["office"].DisplayName);
 
@@ -68,7 +68,7 @@ public sealed class ConfigBackupAndCleanupIndependentTests
                 break;
         }
 
-        var save = await rig.Writer.SaveHostAsync(Added);
+        var save = await rig.Writer.SaveHostAsync(Added, HostSaveMode.Add);
         var delete = await rig.Writer.DeleteHostAsync("nas");
         holder?.Dispose();
 
@@ -90,7 +90,7 @@ public sealed class ConfigBackupAndCleanupIndependentTests
         var file = rig.ConfigBytes;
         File.SetAttributes(rig.ConfigPath, FileAttributes.ReadOnly);
 
-        var result = await rig.Writer.SaveHostAsync(Added);
+        var result = await rig.Writer.SaveHostAsync(Added, HostSaveMode.Add);
 
         Assert.Empty(rig.Strays);
         if (result.Succeeded)
@@ -116,7 +116,7 @@ public sealed class ConfigBackupAndCleanupIndependentTests
 
         for (var i = 0; i < 3; i++)
         {
-            await rig.Writer.SaveHostAsync(Added);
+            await rig.Writer.SaveHostAsync(Added, HostSaveMode.Add);
         }
 
         Assert.Empty(rig.Strays);
@@ -130,10 +130,10 @@ public sealed class ConfigBackupAndCleanupIndependentTests
         using var rig = ConfigChangeRig.Start();
         var file = rig.ConfigBytes;
         File.SetAttributes(rig.ConfigPath, FileAttributes.ReadOnly);
-        await rig.Writer.SaveHostAsync(Added);
+        await rig.Writer.SaveHostAsync(Added, HostSaveMode.Add);
         File.SetAttributes(rig.ConfigPath, FileAttributes.Normal);
 
-        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(ConfigChangeRig.Host("second", "S:")));
+        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(ConfigChangeRig.Host("second", "S:"), HostSaveMode.Add));
         Assert.True(rig.ConfigOnDisk.Hosts.ContainsKey("second"));
         Assert.NotEqual(file, rig.ConfigBytes);
     }
@@ -147,12 +147,12 @@ public sealed class ConfigBackupAndCleanupIndependentTests
     public async Task ASaveThatCannotReplaceTheFile_LeavesTheEarlierBackupAlone()
     {
         using var rig = ConfigChangeRig.Start();
-        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(Added));
+        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(Added, HostSaveMode.Add));
         var file = rig.ConfigBytes;
         HostConfigWriteResult result;
         using (new FileStream(rig.ConfigPath, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
-            result = await rig.Writer.SaveHostAsync(ConfigChangeRig.Host("second", "S:"));
+            result = await rig.Writer.SaveHostAsync(ConfigChangeRig.Host("second", "S:"), HostSaveMode.Add);
         }
 
         rig.AssertRefusedClearly(result);
@@ -208,7 +208,7 @@ public sealed class ConfigBackupAndCleanupIndependentTests
         var succeeded = false;
         try
         {
-            succeeded = (await rig.Writer.SaveHostAsync(Added, cancel.Token)).Succeeded;
+            succeeded = (await rig.Writer.SaveHostAsync(Added, HostSaveMode.Add, cancel.Token)).Succeeded;
         }
         catch (OperationCanceledException)
         {
@@ -233,7 +233,7 @@ public sealed class ConfigBackupAndCleanupIndependentTests
             Assert.Equal(backup, rig.BackupBytes);
         }
 
-        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(Added));
+        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(Added, HostSaveMode.Add));
         Assert.Equal(file, rig.BackupBytes);
         Assert.Empty(rig.Strays);
     }
@@ -247,7 +247,7 @@ public sealed class ConfigBackupAndCleanupIndependentTests
         File.WriteAllText(rig.ConfigPath, edit);
         rig.Watcher.RaiseChanged();
         using var cancel = new CancellationTokenSource();
-        var save = rig.Writer.SaveHostAsync(Added, cancel.Token);
+        var save = rig.Writer.SaveHostAsync(Added, HostSaveMode.Add, cancel.Token);
         Assert.False(save.IsCompleted);
 
         cancel.Cancel();

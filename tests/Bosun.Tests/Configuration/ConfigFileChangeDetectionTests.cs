@@ -152,7 +152,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
     public async Task SeveralEventsForOneOfBosunsOwnSaves_NeverReprocessThatSave()
     {
         using var rig = Rig.Start(_directory);
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
         Assert.Single(rig.Changes);
         var afterSave = rig.Store.Current;
 
@@ -174,7 +174,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
     public async Task AnEditThenAnUndoBackToTheTextBosunLastWrote_BothReload()
     {
         using var rig = Rig.Start(_directory);
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
         var written = File.ReadAllText(rig.ConfigPath);
         Assert.Contains("added", rig.Store.Current.Hosts.Keys);
 
@@ -194,13 +194,13 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
     public async Task AnInvalidEditThenAnUndoBackToTheTextBosunLastWrote_ClearsTheFailureAndAllowsSaves()
     {
         using var rig = Rig.Start(_directory);
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
         var written = File.ReadAllText(rig.ConfigPath);
         var changesBefore = rig.Changes.Count;
 
         rig.ExternalEdit(written.Replace("\"writes\"", "\"off\"", StringComparison.Ordinal));
         Assert.Single(rig.Failures);
-        Assert.False((await rig.Writer.SaveHostAsync(NewHost("second", "Q:"))).Succeeded);
+        Assert.False((await rig.Writer.SaveHostAsync(NewHost("second", "Q:"), HostSaveMode.Update)).Succeeded);
 
         rig.ExternalEdit(written); // the undo
 
@@ -208,7 +208,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         Assert.Equal(changesBefore + 1, rig.Changes.Count);
 
         Assert.Contains("added", rig.Changes[^1].Hosts.Keys);
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("second", "Q:")));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("second", "Q:"), HostSaveMode.Update));
         Assert.Contains("second", ConfigParser.Parse(File.ReadAllText(rig.ConfigPath), "x").Hosts.Keys);
     }
 
@@ -240,7 +240,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         rig.SilentEdit(outside);
         var filesBefore = FilesIn(_directory);
 
-        var result = await rig.Writer.SaveHostAsync(NewHost());
+        var result = await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update);
 
         Assert.False(result.Succeeded);
         Assert.Empty(result.ValidationErrors);
@@ -278,12 +278,12 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         using var rig = Rig.Start(_directory);
         var outside = Base.Replace("nas.example.internal", "nas-outside.example.internal", StringComparison.Ordinal);
         rig.SilentEdit(outside);
-        Assert.False((await rig.Writer.SaveHostAsync(NewHost())).Succeeded);
+        Assert.False((await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update)).Succeeded);
 
         rig.Time.Advance(rig.Options.DebounceDelay); // the reload the refusal started
         Assert.Equal("nas-outside.example.internal", rig.Store.Current.Hosts["nas"].Hostname);
 
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
         var written = ConfigParser.Parse(File.ReadAllText(rig.ConfigPath), "x");
         Assert.Equal("nas-outside.example.internal", written.Hosts["nas"].Hostname);
         Assert.Contains("added", written.Hosts.Keys);
@@ -295,9 +295,9 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         // A second save straight after the refusal waits for the reload the first one started, then works.
         using var rig = Rig.Start(_directory);
         rig.SilentEdit(Base.Replace("nas.example.internal", "nas-outside.example.internal", StringComparison.Ordinal));
-        Assert.False((await rig.Writer.SaveHostAsync(NewHost())).Succeeded);
+        Assert.False((await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update)).Succeeded);
 
-        var retry = rig.Writer.SaveHostAsync(NewHost());
+        var retry = rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update);
         Assert.False(retry.IsCompleted);
 
         rig.Time.Advance(rig.Options.DebounceDelay);
@@ -310,7 +310,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         using var rig = Rig.Start(_directory);
         File.Delete(rig.ConfigPath);
 
-        var result = await rig.Writer.SaveHostAsync(NewHost());
+        var result = await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update);
 
         Assert.False(result.Succeeded);
         Assert.Contains("no longer exists", result.Error, StringComparison.Ordinal);
@@ -337,14 +337,14 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
     {
         using var rig = Rig.Start(_directory);
         File.Delete(rig.ConfigPath);
-        Assert.False((await rig.Writer.SaveHostAsync(NewHost())).Succeeded);
+        Assert.False((await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update)).Succeeded);
         rig.Time.Advance(rig.Options.DebounceDelay); // the reload the refusal started: the file is still missing
 
         // The user puts the same text back; the watcher sees it appear.
         rig.ExternalEdit(Base);
         rig.Time.Advance(rig.Options.ReadRetryDelay);
 
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
     }
 
     [Fact]
@@ -361,7 +361,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         var before = File.ReadAllBytes(rig.ConfigPath);
         var filesBefore = FilesIn(_directory);
 
-        var result = await rig.Writer.SaveHostAsync(NewHost());
+        var result = await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update);
 
         Assert.False(result.Succeeded);
         Assert.Contains("could not be read", result.Error, StringComparison.Ordinal);
@@ -380,7 +380,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         rig.Reader.EnqueueResult(Base);                       // up-front check: unchanged
         rig.Reader.EnqueueResult(Base + "\n# sneaked in\n");  // last look: changed
 
-        var result = await rig.Writer.SaveHostAsync(NewHost());
+        var result = await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update);
 
         Assert.False(result.Succeeded);
         Assert.Contains("changed outside Bosun", result.Error, StringComparison.Ordinal);
@@ -396,7 +396,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         using var rig = Rig.Start(_directory);
         rig.ExternalEdit(Base.Replace("NAS", "NAS (hand edit)", StringComparison.Ordinal));
 
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
 
         Assert.Equal("NAS (hand edit)", ConfigParser.Parse(File.ReadAllText(rig.ConfigPath), "x").Hosts["nas"].DisplayName);
     }
@@ -406,8 +406,8 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
     {
         // After the first save, "what was loaded" is what Bosun wrote, which is what is on disk.
         using var rig = Rig.Start(_directory);
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("first", "P:")));
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("second", "Q:")));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("first", "P:"), HostSaveMode.Update));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("second", "Q:"), HostSaveMode.Update));
         AssertSucceeded(await rig.Writer.DeleteHostAsync("first"));
     }
 
@@ -467,7 +467,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         using var rig = Rig.Start(_directory, writerIdentityFileExists: hold.Callback);
         hold.Arm();
 
-        var save = Task.Run(() => rig.Writer.SaveHostAsync(NewHost()));
+        var save = Task.Run(() => rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
         hold.WaitUntilEntered();
 
         var outside = Base.Replace("nas.example.internal", "nas-outside.example.internal", StringComparison.Ordinal);
@@ -488,7 +488,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
 
         // The store already has the edit, so no reload is pending and the retry needs no waiting; it is built
         // from the edit.
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
         var written = ConfigParser.Parse(File.ReadAllText(rig.ConfigPath), "x");
         Assert.Equal("nas-outside.example.internal", written.Hosts["nas"].Hostname);
         Assert.Contains("added", written.Hosts.Keys);
@@ -501,7 +501,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
     {
         using var hold = new ValidationHold();
         using var rig = Rig.Start(_directory, writerIdentityFileExists: hold.Callback);
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("other", "Q:")));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("other", "Q:"), HostSaveMode.Update));
         var backupBefore = File.ReadAllBytes(rig.BackupPath);
         var changesBefore = rig.Changes.Count;
         hold.Arm();
@@ -536,7 +536,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         using var rig = Rig.Start(_directory);
         var before = File.ReadAllBytes(rig.ConfigPath);
 
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
 
         Assert.Equal(before, File.ReadAllBytes(rig.BackupPath));
         Assert.NotEqual(before, File.ReadAllBytes(rig.ConfigPath));
@@ -547,10 +547,10 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
     public async Task EachSaveReplacesTheBackup_SoItAlwaysHoldsTheContentJustBeforeTheLatestSave()
     {
         using var rig = Rig.Start(_directory);
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("first", "P:")));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("first", "P:"), HostSaveMode.Update));
         var afterFirst = File.ReadAllBytes(rig.ConfigPath);
 
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("second", "Q:")));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("second", "Q:"), HostSaveMode.Update));
 
         Assert.Equal(afterFirst, File.ReadAllBytes(rig.BackupPath));
         Assert.Equal(new[] { rig.ConfigPath, rig.BackupPath }, FilesIn(_directory)); // one backup, not a series
@@ -561,7 +561,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
     {
         using var rig = Rig.Start(_directory);
         var before = File.ReadAllBytes(rig.ConfigPath);
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
 
         AssertSucceeded(await rig.Writer.DeleteHostAsync("added"));
 
@@ -580,7 +580,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         using var rig = Rig.Start(_directory, handWritten);
         var before = File.ReadAllBytes(rig.ConfigPath);
 
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
 
         var after = File.ReadAllText(rig.ConfigPath);
         Assert.DoesNotContain("My notes", after, StringComparison.Ordinal);
@@ -596,7 +596,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         using var rig = Rig.Start(_directory, template);
         Assert.Empty(rig.Store.Current.Hosts);
 
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
 
         Assert.Equal(template, File.ReadAllText(rig.BackupPath));
         Assert.Contains("added", ConfigParser.Parse(File.ReadAllText(rig.ConfigPath), "x").Hosts.Keys);
@@ -608,7 +608,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         using var rig = Rig.Start(_directory);
         rig.SilentEdit(Base + "\n# outside\n");
 
-        Assert.False((await rig.Writer.SaveHostAsync(NewHost())).Succeeded);
+        Assert.False((await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update)).Succeeded);
         rig.Time.Advance(rig.Options.DebounceDelay); // the reload that refusal started: the store has caught up
         rig.SilentEdit(Base + "\n# outside again\n");
         Assert.False((await rig.Writer.DeleteHostAsync("nas")).Succeeded);
@@ -621,7 +621,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
     {
         using var rig = Rig.Start(_directory);
 
-        var result = await rig.Writer.SaveHostAsync(NewHost(drive: "C:"));
+        var result = await rig.Writer.SaveHostAsync(NewHost(drive: "C:"), HostSaveMode.Update);
 
         Assert.False(result.Succeeded);
         Assert.Equal(new[] { rig.ConfigPath }, FilesIn(_directory));
@@ -637,7 +637,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         Directory.CreateDirectory(rig.BackupPath);
         var before = File.ReadAllBytes(rig.ConfigPath);
 
-        var result = await rig.Writer.SaveHostAsync(NewHost());
+        var result = await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update);
 
         Assert.False(result.Succeeded);
         Assert.Empty(result.ValidationErrors);
@@ -672,11 +672,11 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
     {
         using var rig = Rig.Start(_directory);
         Directory.CreateDirectory(rig.BackupPath);
-        Assert.False((await rig.Writer.SaveHostAsync(NewHost())).Succeeded);
+        Assert.False((await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update)).Succeeded);
 
         Directory.Delete(rig.BackupPath);
 
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
         Assert.True(File.Exists(rig.BackupPath));
     }
 
@@ -690,7 +690,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
 
         try
         {
-            AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+            AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
         }
         finally
         {
@@ -706,10 +706,10 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
     {
         // The store never reads hosts.toml.bak: even a garbled one changes nothing it loads or reports.
         using var rig = Rig.Start(_directory);
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost()));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost(), HostSaveMode.Update));
         File.WriteAllText(rig.BackupPath, "this is = [not toml");
 
-        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("second", "Q:")));
+        AssertSucceeded(await rig.Writer.SaveHostAsync(NewHost("second", "Q:"), HostSaveMode.Update));
 
         Assert.Empty(rig.Failures);
         Assert.Contains("added", ConfigParser.Parse(File.ReadAllText(rig.BackupPath), "x").Hosts.Keys);
@@ -742,7 +742,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         Assert.Equal("nas-outside.example.internal", config.Hosts["nas"].Hostname);
 
         var writer = new HostConfigWriter(path, store, AlwaysExists);
-        AssertSucceeded(await writer.SaveHostAsync(NewHost()).WaitAsync(TimeSpan.FromSeconds(30)));
+        AssertSucceeded(await writer.SaveHostAsync(NewHost(), HostSaveMode.Update).WaitAsync(TimeSpan.FromSeconds(30)));
         var written = ConfigParser.Parse(File.ReadAllText(path), "x");
         Assert.Equal("nas-outside.example.internal", written.Hosts["nas"].Hostname);
         Assert.Contains("added", written.Hosts.Keys);
@@ -763,7 +763,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
         var outside = Base.Replace("nas.example.internal", "nas-outside.example.internal", StringComparison.Ordinal);
         File.WriteAllText(path, outside);
 
-        var result = await writer.SaveHostAsync(NewHost());
+        var result = await writer.SaveHostAsync(NewHost(), HostSaveMode.Update);
 
         Assert.False(result.Succeeded);
         Assert.Contains("changed outside Bosun", result.Error, StringComparison.Ordinal);

@@ -95,7 +95,7 @@ public sealed class ConfigChangeModelTests
         log.Add((delete ? "delete " : "save ") + key);
         var task = delete
             ? rig.Writer.DeleteHostAsync(key)
-            : rig.Writer.SaveHostAsync(ConfigChangeRig.Host(key, Drives[key], name));
+            : rig.Writer.SaveHostAsync(ConfigChangeRig.Host(key, Drives[key], name), HostSaveMode.Update);
         if (model.EventPending)
         {
             Assert.False(task.IsCompleted, Trace(seed, log, "answered while a reload was pending"));

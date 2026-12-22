@@ -18,14 +18,14 @@ public sealed class ConfigReloadAfterSaveIndependentTests
     public async Task ASaveRightAfterAnEditAndItsUndo_WaitsAndThenSucceeds()
     {
         using var rig = ConfigChangeRig.Start();
-        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(Added));
+        ConfigChangeRig.AssertSucceeded(await rig.Writer.SaveHostAsync(Added, HostSaveMode.Add));
         var written = File.ReadAllText(rig.ConfigPath);
         File.WriteAllText(rig.ConfigPath, written + "\n# a thought\n");
         rig.Watcher.RaiseChanged();
         File.WriteAllText(rig.ConfigPath, written);
         rig.Watcher.RaiseChanged();
 
-        var save = rig.Writer.SaveHostAsync(ConfigChangeRig.Host("second", "S:"));
+        var save = rig.Writer.SaveHostAsync(ConfigChangeRig.Host("second", "S:"), HostSaveMode.Add);
         Assert.False(save.IsCompleted, "the save did not wait for the pending reload");
         rig.Time.Advance(ConfigChangeRig.WholeReload);
 
@@ -46,13 +46,13 @@ public sealed class ConfigReloadAfterSaveIndependentTests
         File.WriteAllText(rig.ConfigPath, "this is not toml = = =\n");
         rig.RaiseAndReload();
         Assert.Single(rig.Failures);
-        var refused = await rig.Writer.SaveHostAsync(Added);
+        var refused = await rig.Writer.SaveHostAsync(Added, HostSaveMode.Add);
         rig.AssertRefusedClearly(refused);
         Assert.Contains(rig.Failures[0].Errors[0], refused.Error, StringComparison.Ordinal);
 
         File.WriteAllText(rig.ConfigPath, text);
         rig.RaiseAndReload();
-        var result = await rig.Writer.SaveHostAsync(Added);
+        var result = await rig.Writer.SaveHostAsync(Added, HostSaveMode.Add);
 
         rig.AssertRefusedClearly(result);
         Assert.Contains("newer_table", result.Error, StringComparison.Ordinal);
@@ -86,7 +86,7 @@ public sealed class ConfigReloadAfterSaveIndependentTests
             Assert.True(read.Wait(FakeTimeDriver.HangGuard));
         });
 
-        var result = await rig.Writer.SaveHostAsync(Added);
+        var result = await rig.Writer.SaveHostAsync(Added, HostSaveMode.Add);
         release.Set();
         await reload!.WaitAsync(FakeTimeDriver.HangGuard);
 
@@ -115,7 +115,7 @@ public sealed class ConfigReloadAfterSaveIndependentTests
         rig.Time.Advance(ConfigChangeRig.WholeReload);
 
         using var cancel = new CancellationTokenSource();
-        var save = rig.Writer.SaveHostAsync(Added, cancel.Token);
+        var save = rig.Writer.SaveHostAsync(Added, HostSaveMode.Add, cancel.Token);
 
         // The delay only bounds a test that is already failing.
         var answered = await Task.WhenAny(save, Task.Delay(FakeTimeDriver.HangGuard)) == save;
