@@ -1,12 +1,10 @@
 using System.Collections.ObjectModel;
-using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Bosun.Configuration;
 using Bosun.Health;
-using Bosun.Import;
 using Bosun.Supervisor;
 using Bosun.UI.Banner;
 using Bosun.UI.HostEditor;
@@ -70,10 +68,11 @@ public partial class MainWindow : Window, IAppWindow
     private IIdentityFilePicker? _identityFilePicker;
     private IDriveLetterInspector? _driveLetterInspector;
 
-    // bs-ww9.9 / ADR-019: Bitvise/Tunnelier profile import. Null until ConfigureHostEditor is
-    // called, same lifecycle as the fields above.
-    private IBitviseProfilePicker? _bitviseProfilePicker;
-    private IBitviseProfileParser? _bitviseProfileParser;
+    // bs-ww9.9 / bs-coy8.3 / ADR-019: import from another tool (OpenSSH config, FileZilla, PuTTY, WinSCP,
+    // rclone, Bitvise). Null until ConfigureHostEditor is called, same lifecycle as the fields above.
+    private ImportHostsController? _importController;
+    private IImportFilePicker? _importFilePicker;
+    private IKeyDestinationPicker? _keyDestinationPicker;
 
     public ILogger<MainWindow>? Logger { get; set; }
 
@@ -117,15 +116,17 @@ public partial class MainWindow : Window, IAppWindow
         IHostConfigStore hostConfigStore,
         IIdentityFilePicker identityFilePicker,
         IDriveLetterInspector driveLetterInspector,
-        IBitviseProfilePicker bitviseProfilePicker,
-        IBitviseProfileParser bitviseProfileParser)
+        ImportHostsController importController,
+        IImportFilePicker importFilePicker,
+        IKeyDestinationPicker keyDestinationPicker)
     {
         _hostEditorController = hostEditorController;
         _hostConfigStore = hostConfigStore;
         _identityFilePicker = identityFilePicker;
         _driveLetterInspector = driveLetterInspector;
-        _bitviseProfilePicker = bitviseProfilePicker;
-        _bitviseProfileParser = bitviseProfileParser;
+        _importController = importController;
+        _importFilePicker = importFilePicker;
+        _keyDestinationPicker = keyDestinationPicker;
     }
 
     /// <summary>Wires the zero-hosts panel (bs-ww9.1.3): the full path of <c>hosts.toml</c> to show, and
@@ -179,81 +180,77 @@ public partial class MainWindow : Window, IAppWindow
             form) { Owner = this }.ShowDialog();
     }
 
-    /// <summary>"Import from Bitvise..." (bs-ww9.9, ADR-019): picks a profile file, parses it, and
-    /// -- only on success -- opens the ordinary new-host flow with the form pre-filled. Never
-    /// writes a host directly; the user still confirms via <see cref="HostEditorWindow"/>'s normal
-    /// Save.</summary>
-    private async void OnImportBitviseClick(object sender, RoutedEventArgs e)
+    /// <summary>"Import..." (bs-ww9.9, bs-coy8.3, ADR-019): the Import window reads one source and picks one
+    /// connection; then the short-name prompt and the ordinary new-host form open, pre-filled. Never writes a
+    /// host directly; the user still confirms via <see cref="HostEditorWindow"/>'s normal Save. Every step is
+    /// a modal dialog, and cancelling any of them changes nothing: the one exception is a converted key file
+    /// the user agreed to write, and they are told where it is.</summary>
+    private void OnImportClick(object sender, RoutedEventArgs e)
     {
-        if (_hostEditorController is null || _identityFilePicker is null
-            || _bitviseProfilePicker is null || _bitviseProfileParser is null || _hostConfigStore is null)
+        try
         {
-            ShowHostEditorUnavailable();
-            return;
-        }
+            if (_hostEditorController is null || _identityFilePicker is null || _importController is null
+                || _importFilePicker is null || _keyDestinationPicker is null || _hostConfigStore is null)
+            {
+                ShowHostEditorUnavailable();
+                return;
+            }
 
-        var path = _bitviseProfilePicker.PickProfileFile();
-        if (path is null)
-        {
-            return;
-        }
+            var importWindow = new ImportWindow(_importController, _importFilePicker, _keyDestinationPicker, Logger) { Owner = this };
+            if (importWindow.ShowDialog() != true || importWindow.Outcome is not { Connection: { } connection } outcome)
+            {
+                return;
+            }
 
-        // bs-gc9t: off the UI thread (a slow share must not freeze the window) and size-limited.
-        var read = await BitviseProfileFile.ReadAsync(path);
-        if (ApplicationExit.Current.IsExiting)
-        {
-            // Shutdown began while the file was read; a window cannot be opened once it has.
-            return;
-        }
+            var prompt = new HostKeyPromptWindow(_hostEditorController, outcome.SuggestedShortName) { Owner = this };
+            if (prompt.ShowDialog() != true)
+            {
+                TellWhereTheKeyWasKept(outcome);
+                return;
+            }
 
-        if (!read.Succeeded)
+            var form = _hostEditorController.CreateImportedHostForm(prompt.HostKey, connection);
+            var saved = new HostEditorWindow(
+                _hostEditorController,
+                _identityFilePicker,
+                HostEditorController.BuildDriveLetterOptions(
+                    _hostConfigStore.Current,
+                    _driveLetterInspector!.InUseLetters(),
+                    editingHostKey: null),
+                form,
+                importNotice: outcome.FormNotice) { Owner = this }.ShowDialog() == true;
+            if (!saved)
+            {
+                TellWhereTheKeyWasKept(outcome);
+            }
+        }
+        catch (Exception ex)
         {
-            Logger?.LogWarning("Could not read Bitvise profile {Path}: {Error}", path, read.Error);
+            Logger?.LogError(ex, "Import failed unexpectedly");
             MessageBox.Show(
                 this,
-                read.Error ?? $"Could not read '{path}'.",
-                "Import failed",
-                MessageBoxButton.OK,
-                MessageBoxImage.Error);
-            return;
-        }
-
-        var imported = _bitviseProfileParser.Parse(read.Bytes!);
-        if (!imported.Succeeded)
-        {
-            Logger?.LogInformation("Bitvise import of {Path} did not find a usable hostname: {Error}", path, imported.Error);
-            MessageBox.Show(
-                this,
-                $"Could not import '{Path.GetFileName(path)}':{Environment.NewLine}{imported.Error}",
+                "Something went wrong during the import, and no host was added. The log has the details.",
                 "Import failed",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
-            return;
         }
+    }
 
-        var suggestedKey = BitviseShortNameDeriver.Derive(Path.GetFileName(path));
-        var prompt = new HostKeyPromptWindow(_hostEditorController, suggestedKey) { Owner = this };
-        if (prompt.ShowDialog() != true)
+    // A key Bosun converted for this import stays on disk when the host is not saved; the user agreed to write it
+    // and now has to know where it is.
+    private void TellWhereTheKeyWasKept(ImportOutcome outcome)
+    {
+        if (outcome.KeyFileWritten is not { } path)
         {
             return;
         }
 
-        var form = _hostEditorController.CreateImportedHostForm(prompt.HostKey, imported);
-        new HostEditorWindow(
-            _hostEditorController,
-            _identityFilePicker!,
-            HostEditorController.BuildDriveLetterOptions(
-                _hostConfigStore.Current,
-                _driveLetterInspector!.InUseLetters(),
-                editingHostKey: null),
-            form,
-            importNotice:
-                "Imported from Bitvise — hostname and username were pre-filled from the profile. "
-                + "The port is set to 22, the SSH default: Bosun does not read it from the profile, "
-                + "so check it against your Bitvise profile. The key was not imported either. "
-                + "Bitvise stores keys in its own store, not as files: choose an OpenSSH private "
-                + "key file below, or export one from Bitvise's key manager first.")
-        { Owner = this }.ShowDialog();
+        MessageBox.Show(
+            this,
+            ImportTexts.KeyKeptMessage(path),
+            ImportTexts.KeyWasWrittenTitle,
+            MessageBoxButton.OK,
+            MessageBoxImage.Information);
     }
 
     private void OpenEditHostDialog(string hostKey)

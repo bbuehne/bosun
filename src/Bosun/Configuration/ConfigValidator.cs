@@ -556,8 +556,7 @@ public static class ConfigValidator
             return;
         }
 
-        if (path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':'
-            && mountedDriveLetters.Contains(char.ToUpperInvariant(path[0])))
+        if (IsOnMountedDrive(path, mountedDriveLetters))
         {
             errors.Add(new ConfigValidationError(
                 "identity-file-on-mounted-drive",
@@ -591,16 +590,23 @@ public static class ConfigValidator
     // pair as UNC, so that is refused too. \??\ is the NT object-manager spelling of the same
     // thing (\??\UNC\server\share, \??\C:\...): .NET treats it as an extended path and Windows passes
     // it through unchanged, so it would reach File.Exists despite starting with one backslash.
-    private static bool IsUncOrDevicePath(string path) =>
+    internal static bool IsUncOrDevicePath(string path) =>
         (path.Length >= 2 && path[0] is '\\' or '/' && path[1] is '\\' or '/')
         || path.StartsWith(@"\??\", StringComparison.Ordinal);
+
+    // The identity-file-on-mounted-drive test, shared with the import window's check on where a converted key
+    // may be written (bs-coy8.3): a key needed to make a mount must not live on a drive a mount provides.
+    // The path is the one after ~ expansion.
+    internal static bool IsOnMountedDrive(string expandedPath, IReadOnlySet<char> mountedDriveLetters) =>
+        expandedPath.Length >= 2 && char.IsAsciiLetter(expandedPath[0]) && expandedPath[1] == ':'
+        && mountedDriveLetters.Contains(char.ToUpperInvariant(expandedPath[0]));
 
     // Same population as drive-collision: a mode = "none" host mounts nothing, so its letter is
     // never a live mount and a key on that letter is not at risk of a hang. Only a letter that
     // passes the drive-letter format rule counts: any other value (C:, a lower-case letter) is
     // already rejected as invalid-drive-letter, so no mount can happen on it, and counting it
     // would pile a second, misleading error onto a key under C:\Users.
-    private static HashSet<char> MountedDriveLetters(IReadOnlyDictionary<string, HostConfig> hosts)
+    internal static HashSet<char> MountedDriveLetters(IReadOnlyDictionary<string, HostConfig> hosts)
     {
         var letters = new HashSet<char>();
         foreach (var host in hosts.Values)
@@ -658,9 +664,7 @@ public static class ConfigValidator
         // user profile folder counts too. Bosun never expands '$' itself, so it is refused.
         // A trailing backslash would turn the closing quote into a literal \" when Windows splits
         // the arguments, so -i would swallow the rest of the line.
-        if (host.IdentityFile is not null
-            && (host.IdentityFile.Any(c => c is '"' or '%' or '!' or '$' || char.IsControl(c)) || host.IdentityFile.EndsWith('\\')
-                || ExpandHome(host.IdentityFile).Contains('$')))
+        if (host.IdentityFile is not null && HasUnsafeIdentityFileCharacters(host.IdentityFile))
         {
             errors.Add(new ConfigValidationError(
                 "invalid-identity-file-characters",
@@ -668,8 +672,17 @@ public static class ConfigValidator
         }
     }
 
-    private static bool IsSafeName(string? value) =>
+    // internal, not private: the connection importers (bs-coy8) clean what they read with the same rules
+    // rather than a second copy of them. The form validates again on save.
+    internal static bool IsSafeName(string? value) =>
         !string.IsNullOrEmpty(value) && value[0] != '-' && SafeNameCharactersPattern.IsMatch(value);
+
+    /// <summary>The invalid-identity-file-characters rule: a double quote, '%', '!', a control
+    /// character, or a trailing backslash (the path is placed inside a cmd.exe command line), or a '$', also
+    /// after '~' is expanded (rclone would expand it, bs-98hb).</summary>
+    internal static bool HasUnsafeIdentityFileCharacters(string identityFile) =>
+        identityFile.Any(c => c is '"' or '%' or '!' or '$' || char.IsControl(c)) || identityFile.EndsWith('\\')
+        || ExpandHome(identityFile).Contains('$');
 
     /// <summary>An RFC 1123 DNS name (a single-label alias such as <c>nas</c> included), an IPv4
     /// literal (itself a legal string under the DNS grammar) or an unbracketed IPv6 literal. A

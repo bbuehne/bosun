@@ -1974,6 +1974,79 @@ holding the previous content, replaced on each save.
 - **Flush.** The temp file is flushed to disk (`FlushFileBuffers`) before the rename; the rename could
   otherwise reach the disk before the data and a power loss could leave an empty file.
 
+**Amendment (`bs-coy8`, 2026-12-22): import from other tools; a key path may be filled in, key material never.**
+*The maintainer chose the sources, having been told that a key file's path would be filled in, and chose to leave Termius
+out. The rules below are the engineering decisions that follow.* Decision 4 (import pre-fills a form,
+the user saves) extends from Bitvise to five more sources: the OpenSSH client config (`~/.ssh/config`),
+FileZilla's `sitemanager.xml`, PuTTY's and WinSCP's saved sessions (registry, and `WinSCP.ini` for WinSCP)
+and the sftp remotes of `rclone.conf`. They share one result shape (`ImportedConnection`) and the same
+rules.
+
+- **Decision 5 is read as "no key material", not "no key path".** Bitvise keeps its keys inside its own
+  store, so nothing could be filled in. The other tools name a key *file*; filling that path in is not
+  supplying key material. `identity_file` must still exist when the host is saved (I10) and goes through
+  `ConfigValidator` like any typed value; an importer applies the same host, user, port and key-path rules
+  first, so what reaches the form is valid or absent. A PuTTY `.ppk` path is returned with a marker that it
+  needs converting to OpenSSH format, because neither `ssh` nor rclone reads `.ppk`; the conversion is a
+  separate step (`bs-coy8.2`).
+- **Saved passwords and passphrases are never read.** Importers keep only the fields they name (the
+  registry seam can only read named values; ini and XML readers skip every other line or element
+  unread). A password in a result, log line or exception text is a bug.
+- **Read-only, bounded, untrusted.** Nothing is written to another tool's store. Files have a size limit,
+  XML is parsed with DTDs prohibited and no external resolver, and a malformed or encrypted source is a
+  failure result, not an exception. Values from the files are checked before use and shown with control
+  characters removed.
+- **Converting a `.ppk` writes a second copy of a private key.** The maintainer asked for automatic conversion
+  (`bs-coy8.2`). This is the one exception to "import never supplies key material", and only for a key file the user already
+  has. A key without a passphrase is converted in Bosun's own code: .NET has the cryptography it needs, and no Windows tool
+  was found that converts without a window. The file's integrity check and the match between its private and public halves
+  are verified first. The copy is a new file, never an overwrite, readable only by the current Windows user from the moment
+  it exists; the `.ppk` is not changed. Bosun does not delete the copy later: the host needs it, and it is the user's file.
+  It must not be written to a drive a host mounts, which would send it to that server. A passphrase-protected key is
+  recognised and refused for now. The maintainer chose to convert those keeping the passphrase and to mount through the SSH
+  agent, once a test shows that rclone can sign in that way (`bs-coy8.4` to `.6`).
+- **`ssh -G` can run commands.** For the OpenSSH config, Bosun lists concrete `Host` names itself (following
+  `Include`) and asks `ssh -G` what one chosen name means, so ssh's own matching rules apply and are not
+  copied. `-G` evaluates `Match` blocks, and a `Match exec` block runs its command (seen with
+  OpenSSH_for_Windows 9.5p2 on a made-up config), so only the entry the user picked is resolved. ADR-013 already allows Bosun to
+  read `~/.ssh/config`; running ssh is the new part.
+- **A jump host is not carried over.** An entry using `ProxyJump` or `ProxyCommand` (or a PuTTY or WinSCP
+  proxy or tunnel) gets a notice: rclone's mount does not read ssh config, so it would not go through the
+  jump host.
+
+**Amendment (`bs-coy8.3`, 2026-12-22): the import window. Proposed engineering decisions, not decisions the maintainer has made.**
+The window has one **Import...** button, in place of "Import from Bitvise...", for the six sources above (Bitvise's
+file-picker flow is now one source among them). These are the rules the code follows where the amendment above
+left room, for the maintainer to confirm or change.
+
+- **Nothing is read until the user picks a source, and a source is read from its standard place:**
+  `%USERPROFILE%\.ssh\config`; `%APPDATA%\FileZilla\sitemanager.xml`; PuTTY's registry key; for WinSCP the registry key, and
+  `%APPDATA%\WinSCP.ini` when the registry has no saved sites; the rclone file named by Bosun's `rclone_config_path`. FileZilla,
+  WinSCP (the `.ini`) and rclone also take a file the user chooses; Bitvise always does. A source that is not there is
+  reported with the place that was looked in, not as an empty list.
+- **One connection at a time, and an unusable one is shown but cannot be picked.** A connection whose host (any case), user and
+  port already match a configured host is marked in the list and noted in the form, never blocked.
+- **`ssh -G` runs after the pick, for the picked name only** (refining the `ssh -G` rule above): choosing the OpenSSH source
+  lists names without running ssh. A name ssh would read as an option or a URL is listed and cannot be picked. When the
+  resolved user equals the current Windows account name, which is what ssh reports when the config sets none, the form's notice
+  says it may be a guess; the value stays filled in.
+- **A `.ppk` conversion is offered, never silent, and needs two answers**: yes to a plain-language explanation (a new copy
+  in OpenSSH format, no passphrase, readable only by this Windows account, the `.ppk` unchanged), then a save dialog whose default
+  is `PpkDestination`'s suggestion. On refusal, a cancelled dialog, a failure, or a passphrase-protected key (recognised before
+  anything is asked, and said to be protected, not convertible yet, and unable to mount a drive today), the key file field stays
+  empty and the form's notice says why. If the host is then not saved, the user is told where the new key file is.
+- **Where a key may be read from or written to** is `KeyLocationPolicy`, enforced in code and not only in the dialog: not a UNC or
+  device path, not a network drive, not a drive letter a configured host mounts (`ConfigValidator`'s own
+  `identity-file-on-mounted-drive` test, shared rather than copied), and for a destination also a full path that `identity_file`
+  can hold (`ConfigValidator`'s character rule) with nothing already there. The suggestion is beside the `.ppk` unless that place
+  breaks a rule or is the user's `~/.ssh`, then `%LOCALAPPDATA%\Bosun\keys`, created only after the user agrees. A `.ppk` on such a
+  place is not opened at all. The user may still choose `~/.ssh` in the dialog.
+- **The form is prefilled, not saved.** The import controller holds no `IHostConfigWriter`. The remote folder fills only the
+  `remote_path` field; the tier stays `on-demand`, as for any new host. The short name is derived from the entry's label
+  (`ShortNameDeriver`, formerly the Bitvise-only `BitviseShortNameDeriver`).
+- **The window reads off the UI thread, blocks a second action while one runs, cancels the read when closed, and is held open only
+  while a converted key is being written** (so the user is always told where the file went).
+
 
 ---
 

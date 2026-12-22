@@ -369,13 +369,36 @@ public partial class App : Application
                 configStore,
                 supervisor,
                 services.GetRequiredService<ILogger<HostEditorController>>());
+
+            // bs-coy8.3: the Import window. The importers read the user's own files and registry keys and run
+            // only when the user picks a source; ssh runs only for the one name they pick. The real readers are
+            // built here and nowhere a test can reach (no default-suite test constructs them).
+            var importFiles = new ImportFiles();
+            var importController = new ImportHostsController(
+                new ImportServices
+                {
+                    OpenSsh = new OpenSshConfigImporter(
+                        importFiles,
+                        new ProcessSshConfigDumper(),
+                        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
+                    FileZilla = new FileZillaSiteImporter(importFiles),
+                    Putty = new PuttyRegistryImporter(new CurrentUserRegistryKeyReader()),
+                    WinScp = new WinScpImporter(new CurrentUserRegistryKeyReader(), importFiles),
+                    Rclone = new RcloneConfigImporter(importFiles),
+                    Bitvise = new BitviseProfileParser(),
+                    Ppk = new PpkImporter(),
+                },
+                ImportEnvironment.FromSystem(() => configStore.Current.Global.ResolveRcloneConfigPath()),
+                () => configStore.Current,
+                services.GetRequiredService<ILogger<ImportHostsController>>());
             _mainWindow.ConfigureHostEditor(
                 hostEditorController,
                 configStore,
                 new Win32IdentityFilePicker(),
                 new Win32DriveLetterInspector(),
-                new Win32BitviseProfilePicker(),
-                new BitviseProfileParser());
+                importController,
+                new Win32ImportFilePicker(),
+                new Win32KeyDestinationPicker());
         }
         else
         {

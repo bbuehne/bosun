@@ -1,3 +1,7 @@
 # Installed by `graphify hook install` (CLAUDE.md section 3). Inert while
 # graphify-out/ is gitignored; kept so the driver is registered if that changes.
 graphify-out/graph.json merge=graphify
+
+# Published test keys: keep their bytes exactly as the upstream projects shipped them (bs-coy8.2).
+tests/Bosun.Tests/Import/PpkFixtures/*.ppk -text
+tests/Bosun.Tests/Import/PpkFixtures/*.pub -text
