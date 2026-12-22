@@ -335,6 +335,13 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         /// <see cref="TryBeginMountAsync"/>.</summary>
         public BackoffState MountRetryBackoff = BackoffState.Initial;
 
+        /// <summary>How many enables of this host have run (bs-nhvs). An enable that waits, on a retry timer or in
+        /// the command queue, remembers the value it was scheduled at and is dropped if another enable has run
+        /// since: that one tried the host, and if it failed it armed its own pause. Disposing the timer is not
+        /// enough, because it does not withdraw a command the timer has already queued. See
+        /// <see cref="EnableIfCurrentAsync"/>.</summary>
+        public long EnablesRun;
+
         /// <summary>Consecutive mount-ATTEMPT failures (bs-ww9.4) -- incremented alongside
         /// <see cref="MountRetryBackoff"/>.<c>RecordFailure()</c> at both failure sites in
         /// <see cref="TryBeginMountAsync"/> (deep probe failure, <c>mount/mount</c> failure), and
@@ -2035,6 +2042,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 host.Key, trigger);
             return;
         }
+
+        // bs-nhvs: from here this enable acts, so every enable still waiting for this host is out of date.
+        host.EnablesRun++;
 
         // ADR-022 decisions 2 and 3: the remount record belongs to THIS probe, the first one after the
         // suspend drain. A failed probe drops it (below). A successful one hands it to
@@ -4427,7 +4437,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 // an edit that arrives while the host waits Disabled (RetryDisabledHostNowAsync). Queued, as
                 // every re-enable here is; EnableHostAsync probes first (I1).
                 host.MountRetryBackoff = BackoffState.Initial;
-                Enqueue(ct2 => EnableHostAsync(host, "config change: definition replaced after a failed mount", ct2));
+                EnqueueEnable(host, "config change: definition replaced after a failed mount");
             }
             else if (host.DrainCause == DrainCause.MountFailure)
             {
@@ -4446,11 +4456,35 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 var trigger = host.DrainCause == DrainCause.Repair
                     ? "repair: re-probe after drain"
                     : "auto re-enable after drain";
-                Enqueue(ct2 => EnableHostAsync(host, trigger, ct2));
+                EnqueueEnable(host, trigger);
             }
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>Queues a re-enable that is dropped if another enable of the host runs before its turn comes.</summary>
+    private void EnqueueEnable(HostRuntime host, string trigger)
+    {
+        var scheduledAt = host.EnablesRun;
+        Enqueue(ct => EnableIfCurrentAsync(host, trigger, scheduledAt, ct));
+    }
+
+    /// <summary>bs-nhvs: an enable that waited its turn (a fired retry timer, the re-enable a drain queues). If the
+    /// host was enabled by something else in the meantime (a network change, an edit, a resume), that attempt
+    /// stands: running this one too would retry a mount that has just failed with no pause at all
+    /// (docs/ARCHITECTURE.md section 4, "a failed mount is never retried immediately").</summary>
+    private Task EnableIfCurrentAsync(HostRuntime host, string trigger, long scheduledAt, CancellationToken ct)
+    {
+        if (host.EnablesRun != scheduledAt)
+        {
+            logger.LogDebug(
+                "Dropping the queued enable of {HostKey} ({Trigger}): the host was enabled by something else since",
+                host.Key, trigger);
+            return Task.CompletedTask;
+        }
+
+        return EnableHostAsync(host, trigger, ct);
     }
 
     /// <summary>Paces the re-enable that follows a <see cref="DrainCause.MountFailure"/> drain using
@@ -4466,9 +4500,10 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         host.ProbeTimer?.Dispose();
 
         var delaySeconds = host.MountRetryBackoff.NextDelaySeconds(global.BackoffSeconds);
+        var scheduledAt = host.EnablesRun;
         host.ProbeTimer = CreateOneShotTimer(
             TimeSpan.FromSeconds(Math.Max(delaySeconds, 0)),
-            () => Enqueue(ct => OnMountRetryElapsedAsync(host, ct)));
+            () => Enqueue(ct => OnMountRetryElapsedAsync(host, scheduledAt, ct)));
     }
 
     /// <summary>The paced re-enable after a failed mount attempt (<see cref="ArmMountRetryTimer"/>).
@@ -4477,7 +4512,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// <see cref="MountState.Disabled"/> and <see cref="ResumeAsync"/> enables every enabled
     /// <c>Disabled</c> host. (Even if this did enable the host, <see cref="TryBeginMountAsync"/> would
     /// still refuse to mount; skipping here just avoids probe traffic in the seconds before sleep.)</summary>
-    private Task OnMountRetryElapsedAsync(HostRuntime host, CancellationToken ct)
+    private Task OnMountRetryElapsedAsync(HostRuntime host, long scheduledAt, CancellationToken ct)
     {
         if (MountingSuspended)
         {
@@ -4487,7 +4522,7 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             return Task.CompletedTask;
         }
 
-        return EnableHostAsync(host, "mount-retry backoff elapsed", ct);
+        return EnableIfCurrentAsync(host, "mount-retry backoff elapsed", scheduledAt, ct);
     }
 
     /// <summary>bs-nhvs: the enable of a <see cref="MountState.Disabled"/> host that is waiting out a mount-retry
