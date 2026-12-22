@@ -109,7 +109,9 @@ namespace Bosun.Hosting;
 /// surviving mounts nothing would drain). A suspend that arrives during the start closes the I8
 /// gate at once (<see cref="IMountSupervisor.SuspendAsync"/> does that on the caller's thread), so
 /// nothing mounts from then on; what is already up is drained as soon as the start gives the channel
-/// back. The one thing that cannot be closed is the time that takes: see ADR-012's amendment.</item>
+/// back. The probes the start is inside are cut by the suspend (bs-v3ka), so what remains is the time of a
+/// call that cannot be cancelled (the adoption's listing of mounts, a <c>mount/mount</c> already sent): see
+/// ADR-012's amendment 3.</item>
 /// <item><b>Provisioning the rclone remotes (bs-dh6n)</b> is one path, <c>RemoteProvisioningCoordinator</c>,
 /// whoever asks: startup, an rclone recovery, a config change, a resume and its own retry timer. One pass
 /// runs at a time, from the newest config; a request for everything cancels a pass in flight and starts the

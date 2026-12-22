@@ -84,7 +84,30 @@ public sealed class RandomEventSequenceSpecTests
                 await world.Orchestrator.WhenRcloneReconciledAsync().WaitAsync(StartupWorld.Guard);
                 rounds += provisions;
                 suspended |= name == "suspend";
-                Assert.False(world.Start.IsCompleted);
+
+                // Once a suspend has cancelled the probe the start is held in, nothing holds the supervisor any
+                // more: it finishes the start, drains, and runs the commands behind it while the next event is
+                // raised. Each event is raised against a supervisor that has settled, as it was when the start
+                // stayed held until released, so a mount the tape lists after a suspend can only be a real one.
+                if (suspended && IsPreemptedBySuspend(holds[i].Point))
+                {
+                    // The start will not reach its later holds, but a resume that follows enables the hosts again
+                    // on its own and would walk into them: nothing is left to wait for there.
+                    foreach (var later in holds.Skip(i + 1).ToList())
+                    {
+                        world.Checkpoints.Disarm(later);
+                        holds.Remove(later);
+                    }
+
+                    await world.QuiesceAsync();
+                }
+
+                // A suspend cancels the probe the start is held in (bs-v3ka: the shallow probe of a host and the
+                // deep probe before a mount), so the start may finish without the hold being released. The other
+                // calls (the listing of mounts, a mount/mount in flight) are not cancelled and keep it waiting.
+                Assert.False(
+                    world.Start.IsCompleted && !(suspended && IsPreemptedBySuspend(holds[i].Point)),
+                    world.Explain($"the start finished while held at {holds[i].Point}"));
                 world.AssertUserIsTold(world.Rclone.Alive);
             }
 
@@ -144,6 +167,8 @@ public sealed class RandomEventSequenceSpecTests
             world.Provisions(always) == rounds,
             world.Explain($"{world.Provisions(always)} rounds of provisioning, expected {rounds}"));
     }
+
+    private static bool IsPreemptedBySuspend(string point) => point.Split(':')[0] is "shallow" or "deep";
 
     private static bool NeedsTheRemote(string point) => point.Split(':')[0] is "deep" or "mount";
 

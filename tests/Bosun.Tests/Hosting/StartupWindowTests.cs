@@ -267,7 +267,9 @@ public sealed class StartupWindowTests
         Assert.Equal(new[] { "P:" }, h.RcloneClient.UnmountCalls);
         Assert.Empty(h.RcloneClient.MountCalls);
         Assert.Equal(MountState.Disabled, h.Snapshot("nas").State);
-        Assert.Equal(MountState.Ready, h.Snapshot("backup").State);
+        // The suspend cut the probe the start was in (bs-v3ka), so the host was never answered and is left
+        // Disabled for the resume, not Ready.
+        Assert.Equal(MountState.Disabled, h.Snapshot("backup").State);
 
         // And nothing is lost: the resume brings both back.
         h.EventSource.RaiseResume();

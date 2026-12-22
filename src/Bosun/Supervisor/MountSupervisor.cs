@@ -525,7 +525,17 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     // IMountSupervisor
     // ------------------------------------------------------------------------------------------
 
-    public Task StartAsync(CancellationToken cancellationToken = default) => EnqueueAndWait(async ct =>
+    /// <summary>
+    /// Adopts or clears the mounts that survived a crash, then enables every host in turn. One channel action,
+    /// run as a preemptible tick (<see cref="RunTickAsync"/>, bs-v3ka): a suspend that arrives while it is
+    /// probing a host cancels that probe at once instead of waiting for it, so what an earlier host of the
+    /// same start has already mounted is drained inside the suspend budget (Invariant I8). See
+    /// <see cref="StartHostsAsync"/>.
+    /// </summary>
+    public Task StartAsync(CancellationToken cancellationToken = default) =>
+        EnqueueAndWait(ct => RunTickAsync(StartHostsAsync, ct), cancellationToken);
+
+    private async Task StartHostsAsync(CancellationToken ct, CancellationToken preemption)
     {
         if (started)
         {
@@ -583,11 +593,11 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
                 continue;
             }
 
-            await EnableHostAsync(host, "startup", ct).ConfigureAwait(false);
+            await EnableHostAsync(host, "startup", ct, preemption).ConfigureAwait(false);
         }
 
         ArmReconciliationTimer();
-    }, cancellationToken);
+    }
 
     public Task StopAsync(CancellationToken cancellationToken = default) => EnqueueAndWait(_ =>
     {
@@ -1951,7 +1961,15 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     // Disabled -> Probing -> Ready | Unreachable
     // ------------------------------------------------------------------------------------------
 
-    private async Task EnableHostAsync(HostRuntime host, string trigger, CancellationToken ct)
+    /// <param name="preemption">Only the supervisor's start passes one (bs-v3ka); <c>default</c> everywhere else.
+    /// With one, the initial probe is preemptible by a suspend: it runs BEFORE the host enters
+    /// <see cref="MountState.Probing"/>, and a probe the suspend preempted leaves the host
+    /// <see cref="MountState.Disabled"/> (no transition, no counter, no backoff), where resume enables it, exactly as
+    /// the pending-suspend return below does. That is how the start avoids a <c>Probing -&gt; Disabled</c> edge
+    /// (ADR-023 D2, not taken). The cost is that <c>Probing</c> is entered once the probe has answered, not while
+    /// it runs, so a start's hosts read "waiting to start" instead of "checking" during their first probe.</param>
+    private async Task EnableHostAsync(
+        HostRuntime host, string trigger, CancellationToken ct, CancellationToken preemption = default)
     {
         if (host.State != MountState.Disabled)
         {
@@ -1980,16 +1998,38 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         // already, so the mode test is belt and braces for a persistent host, which mounts itself.
         var hadRemountRecord = host.RemountAfterResume && host.Config.Mount.Mode == MountMode.OnDemand;
 
-        SetState(host, MountState.Probing, trigger);
+        ShallowProbeResult result;
+        if (preemption.CanBeCanceled)
+        {
+            result = await ProbeShallowSafelyAsync(
+                host.Config.Hostname, host.Config.Port, ProbeTimeout(), ct, preemption).ConfigureAwait(false);
 
-        var result = await ProbeShallowSafelyAsync(
-            host.Config.Hostname, host.Config.Port, ProbeTimeout(), ct).ConfigureAwait(false);
+            // Decided by the token alone (ADR-023 decision 3): whatever the probe returned, a Success too, is
+            // discarded. Nothing has changed yet -- the host is still Disabled and the remount record untouched.
+            if (preemption.IsCancellationRequested)
+            {
+                logger.LogInformation(
+                    "The initial probe of {HostKey} ({Trigger}) was preempted by a pending suspend (Invariant I8, " +
+                    "bs-v3ka): its result is discarded and the host stays Disabled -- resume enables it",
+                    host.Key, trigger);
+                return;
+            }
+
+            SetState(host, MountState.Probing, trigger);
+        }
+        else
+        {
+            SetState(host, MountState.Probing, trigger);
+
+            result = await ProbeShallowSafelyAsync(
+                host.Config.Hostname, host.Config.Port, ProbeTimeout(), ct).ConfigureAwait(false);
+        }
 
         if (result.Outcome == ShallowProbeOutcome.Success)
         {
             host.Backoff = BackoffState.Initial;
             SetState(host, MountState.Ready, $"initial probe succeeded ({trigger})");
-            await OnEnteredReadyAsync(host, ct).ConfigureAwait(false);
+            await OnEnteredReadyAsync(host, ct, preemption).ConfigureAwait(false);
         }
         else
         {
@@ -2022,11 +2062,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// a network change), exactly as rule 6 intends; it only skips the one arrival immediately
     /// following the user's own "take it down" instruction.
     /// </remarks>
-    private async Task OnEnteredReadyAsync(HostRuntime host, CancellationToken ct)
+    private async Task OnEnteredReadyAsync(HostRuntime host, CancellationToken ct, CancellationToken preemption = default)
     {
         if (host.Config.Mount.Mode == MountMode.Persistent && !host.UserParked)
         {
-            await TryBeginMountAsync(host, "persistent tier: auto-mount on becoming Ready", ct).ConfigureAwait(false);
+            await TryBeginMountAsync(host, "persistent tier: auto-mount on becoming Ready", ct, preemption)
+                .ConfigureAwait(false);
             if (host.State != MountState.Ready)
             {
                 // Moved on to Mounting/Mounted/Draining -- that path owns its own timers now.
@@ -2412,7 +2453,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
         }
     }
 
-    private async Task TryBeginMountAsync(HostRuntime host, string trigger, CancellationToken ct)
+    /// <param name="preemption">Only the supervisor's start passes one (bs-v3ka); <c>default</c> everywhere else. With
+    /// one, the pre-mount deep probe is preemptible by a suspend, and a probe it preempted is not a failed probe: the
+    /// result is discarded and the mount is abandoned on the existing <c>Mounting -&gt; Draining</c> edge exactly as when
+    /// the probe passed and a suspend is pending (ADR-023 D1).</param>
+    private async Task TryBeginMountAsync(
+        HostRuntime host, string trigger, CancellationToken ct, CancellationToken preemption = default)
     {
         if (host.State != MountState.Ready)
         {
@@ -2510,8 +2556,12 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
 
         // The PRE-MOUNT deep probe (IProbe.ProbeDeepAsync): lists the mount's exact fs string, so it
         // also proves mount.remote_path exists. The mounted probes below use ProbeMountedAsync (bs-8cm).
-        var deep = await ProbeDeepSafelyAsync(host.Key, ProbeTimeout(), ct).ConfigureAwait(false);
-        if (deep.Outcome != DeepProbeOutcome.Success)
+        var deep = await ProbeDeepSafelyAsync(host.Key, ProbeTimeout(), ct, preemption).ConfigureAwait(false);
+
+        // Decided by the token alone, never by what the probe returned (ADR-023 decision 3): a probe a suspend
+        // cancelled reports Cancelled or throws, and either would otherwise be counted as a failed mount.
+        var preempted = preemption.IsCancellationRequested;
+        if (!preempted && deep.Outcome != DeepProbeOutcome.Success)
         {
             logger.LogWarning(
                 "Deep probe failed for {HostKey} while entering Mounting ({Outcome}: {Detail}); draining rather " +
@@ -2554,10 +2604,10 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             return;
         }
 
-        if (MountingSuspended)
+        if (preempted || MountingSuspended)
         {
-            // ADR-023 decision D1 / Invariant I8: the deep probe is not preempted, so a suspend can
-            // arrive while it runs. The mount is the one thing that must not follow it -- a drive
+            // ADR-023 decision D1 / Invariant I8: the deep probe is not preempted (except the start's, bs-v3ka),
+            // so a suspend can arrive while it runs. The mount is the one thing that must not follow it -- a drive
             // created now would be torn down at once by the suspend, or would survive the sleep if
             // that teardown runs out of budget. Checked AFTER the deep probe's failure branch, so a
             // genuine deep-probe failure still wins and is still a mount failure; checked BEFORE
@@ -2577,9 +2627,9 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
             }
 
             logger.LogInformation(
-                "Abandoning the mount of {HostKey} ({Trigger}): its deep probe passed but a suspend is pending " +
-                "(Invariant I8); mount/mount is not sent. Draining as a suspend, not a mount failure (ADR-023)",
-                host.Key, trigger);
+                "Abandoning the mount of {HostKey} ({Trigger}): a suspend is pending and its deep probe " +
+                "{ProbeState} (Invariant I8); mount/mount is not sent. Draining as a suspend, not a mount failure (ADR-023)",
+                host.Key, trigger, preempted ? "was preempted" : "passed");
             await BeginDrainAsync(
                 host, "system suspend pending: mount abandoned before mount/mount", DrainCause.Suspend, ct)
                 .ConfigureAwait(false);

@@ -802,6 +802,13 @@ right before building any UI.
    hosts `Disabled` for the resume to enable. Not reachable through the startup orchestrator; no new state or
    transition.
 
+   **A suspend while the start is probing** (`bs-v3ka`, same amendment, item 2). The start runs as a tick, so a suspend
+   cancels the probe it is in: a shallow probe is discarded and the host is left `Disabled` (it enters `Probing` only
+   after its probe has been answered, so there is no `Probing -> Disabled` edge); a pre-mount deep probe abandons the
+   mount as a `Suspend` drain, not a failure. The suspend then unmounts what an earlier host of the start mounted without
+   waiting out the slow host's probe. Calls that are not probes (the adoption's `mount/listmounts`, a `mount/mount` already
+   sent) are still waited for.
+
    **A command that works through several hosts stops between them** (ADR-023
    amendment, `bs-5ga.1`). Resume, a network change, "Unmount all & re-probe" and the
    deferred-remount sweep check for a pending suspend before they start the next unit

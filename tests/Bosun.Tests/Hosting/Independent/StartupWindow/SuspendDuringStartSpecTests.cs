@@ -8,8 +8,9 @@ namespace Bosun.Tests.Hosting.Independent.StartupWindow;
 /// moment nothing is mounted until the resume (Invariant I8), what was up is unmounted, and what comes
 /// back does so only behind probes sent after the wake (Invariant I1, ADR-017).
 /// </summary>
-/// <remarks>The one accepted limit is <c>bs-v3ka</c>: the drain waits for the call the start is in. It is
-/// documented by <see cref="A_drive_already_up_outlasts_the_budget_while_a_probe_hangs_and_is_then_unmounted_first"/>.</remarks>
+/// <remarks>The limit that remains of <c>bs-v3ka</c>: a call the suspend cannot cancel (the listing of mounts a
+/// start adopts from, a <c>mount/mount</c> already sent) is still waited for. The probes of the start are cancelled,
+/// see <see cref="A_drive_already_up_is_unmounted_at_once_while_a_probe_hangs_and_the_start_ends"/>.</remarks>
 public sealed class SuspendDuringStartSpecTests
 {
     /// <summary>Two persistent hosts, then the tiers a start does not mount, then a persistent one the
@@ -142,28 +143,45 @@ public sealed class SuspendDuringStartSpecTests
         world.AssertSafety();
     }
 
-    [Fact]
-    public async Task A_drive_already_up_outlasts_the_budget_while_a_probe_hangs_and_is_then_unmounted_first()
+    [Theory]
+    [InlineData("shallow:media")]
+    [InlineData("deep:media")]
+    public async Task A_drive_already_up_is_unmounted_at_once_while_a_probe_hangs_and_the_start_ends(string point)
     {
-        // bs-v3ka, known and accepted: documented here, not approved. The first group of assertions describes
-        // the limit and is expected to change when it is lifted; the second group must hold either way.
+        // bs-v3ka, closed: the suspend cancels the probe the start is in, so the drive an earlier host of the
+        // same start mounted is taken down inside the budget instead of after the probe. The held call is never
+        // released: only the suspend ends it.
         await using var world = new StartupWorld(Mixed);
-        var hold = await world.StartHeldAtAsync("shallow:media");
-
-        // Returns only once Windows would have its thread back, so the budget does bound the handler.
-        await world.SuspendAsync();
-        var suspended = world.Tape.Count;
-
+        await world.StartHeldAtAsync(point);
         Assert.Equal(["P:"], world.DrivesUp());
-        Assert.Equal(MountState.Mounted, world.State("nas"));
+
+        await world.SuspendAsync();
+        await world.Start.WaitAsync(StartupWorld.Guard);
+        await world.QuiesceAsync();
+
+        Assert.Empty(world.DrivesUp());
+        // media's own drive may be unmounted first when the deep probe was cut (the abandoned mount is drained
+        // like any other, a no-op for a mount never sent): what matters is that P: went too, with no probe released.
+        Assert.Contains("P:", world.Tape.Of(Happened.Unmount).Select(e => e.Drive));
+        world.AssertSafety();
+        Assert.Equal(MountState.Disabled, world.State("media"));
+        Assert.Empty(world.Tape.Of(Happened.MountSent, "media"));
+    }
+
+    [Fact]
+    public async Task A_drive_the_start_adopted_is_unmounted_even_though_the_listing_of_mounts_is_not_cancelled()
+    {
+        // What a suspend cannot cancel (the listing the adoption waits for, a mount/mount in flight) is still
+        // waited for, and drained behind: the accepted limit that remains of bs-v3ka.
+        await using var world = new StartupWorld(Mixed);
+        world.Rclone.SurviveFromAnEarlierRun(Mixed[0]);
+        var hold = await world.StartHeldAtAsync("list");
+
+        await world.SuspendAsync();
         Assert.False(world.Start.IsCompleted);
+        Assert.Equal(["P:"], world.DrivesUp());
 
         await world.FinishStartAsync(hold);
-
-        // The probe that was in flight returns, and the very next call to anything is the unmount.
-        var after = world.Tape.Entries.Skip(suspended).ToList();
-        Assert.Equal([Happened.ShallowProbe, Happened.Unmount], after.Take(2).Select(e => e.What));
-        Assert.Equal("P:", after[1].Drive);
         Assert.Empty(world.DrivesUp());
     }
 
@@ -197,7 +215,10 @@ public sealed class SuspendDuringStartSpecTests
 
         await world.SuspendAsync();
         await world.FinishStartAsync(hold);
-        Assert.Equal(MountState.Unreachable, world.State("media"));
+
+        // The suspend cancelled the probe (bs-v3ka): its answer is discarded, so the host is not Unreachable but
+        // still waiting for its first probe, which the resume sends.
+        Assert.Equal(MountState.Disabled, world.State("media"));
 
         world.Probe.SetReachable(Mixed[1].Hostname, true);
         world.Resume();

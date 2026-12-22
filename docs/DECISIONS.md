@@ -562,7 +562,8 @@ start's duration, i.e. up to one probe timeout per unreachable host. Consequence
 probe fails first (I1), so the attempt ends as an ordinary failed mount. Closing it would need the gate to be closed on
 the caller's thread as `pendingSuspends` is. Not done here, to keep this fix out of the supervisor.
 
-*Gap 2: a suspend while the start is inside a call that is not preempted (`bs-v3ka`).* A pending suspend cuts the start
+*Gap 2: a suspend while the start is inside a call that is not preempted (`bs-v3ka`; the probes were made preemptible by Amendment 3
+item 2 below, so what follows holds now for the calls that are not probes).* A pending suspend cuts the start
 short (`EnableHostAsync` leaves the remaining hosts Disabled; `TryBeginMountAsync` refuses a mount, or abandons one whose
 deep probe has passed), but it cannot cancel a call that has begun: the adoption calls (`mount/listmounts`, 10 s; a
 `mount/unmount` per orphan, 30 s), the shallow probe and the pre-mount deep probe (`probe_timeout_seconds`, default 5, at
@@ -782,6 +783,31 @@ the restart nudge, the snapshot).
    after the start is queued, so a suspend can only be queued behind it) and is closed for the callers that reach the supervisor
    directly. No state or edge was added. A suspend that is only *pending* when the start runs is unchanged: it is queued behind the
    start and drains what the start adopted.
+
+2. **The probes the start runs are preempted by a suspend (`bs-v3ka`).** This closes the part of "Gap 2" above that concerns the
+   start's own probes, and amends ADR-023 decisions 3 and 4 and the text of "D2" for the start only. `MountSupervisor.StartAsync`
+   now runs its host loop as a tick (`RunTickAsync`), so `SuspendAsync`'s prologue cancels the token the start's probes are linked
+   to, exactly as it cancels a periodic tick's. For each host the start probes the host shallow **before** moving it to `Probing`;
+   if a suspend has been called by the time the probe returns (decided by the token alone, so a probe that finishes with
+   `Success` just as the suspend arrives is discarded as well), the host is left `Disabled`: no transition, no counter, no
+   backoff, no failure row, and the resume enables it behind fresh probes. A host that passed its shallow probe is `Ready` as
+   before, and a persistent one's pre-mount deep probe is linked to the same token: a cut deep probe abandons the mount on the
+   existing `Mounting -> Draining` edge with `DrainCause.Suspend` (decision 5, D1), not as a failed deep probe. Consequence for the
+   suspend budget: a suspend that arrives while the start sits in a slow host's probe no longer waits for that probe (5 s by
+   default, up to 30 s); the start returns at once and the suspend action unmounts what an earlier host of the same start
+   mounted, inside the budget.
+
+   *Why not the alternatives.* **Splitting the start into one channel command per host** lets a suspend run between hosts but not
+   inside one, so a single slow probe still outlasts the budget; it was not enough on its own. **A `Probing -> Disabled` edge** (D2)
+   would let the start enter `Probing` first and abandon the probe; it was not taken, because it changes the state-machine table
+   and rule 10 for a probe that the same result is reached without: entering `Probing` after the probe leaves the host in exactly
+   the state a refused enable leaves it in (`Disabled`). The edge is therefore still absent, and no state or edge was added.
+   *Behaviour change to note:* a host whose initial probe is cut short by a suspend is now `Disabled` rather than `Unreachable`;
+   it was never a verdict on the host, and the resume probes it again either way.
+
+   *Still not preempted.* The calls that are not probes: the adoption's `mount/listmounts` (10 s) and per-orphan `mount/unmount`
+   (30 s), a `mount/mount` already sent (60 s), and drains. A suspend arriving inside one of them still waits for it, as Gap 2
+   describes, and that remains the accepted limit.
 
 ---
 
@@ -2751,7 +2777,8 @@ worst case, and the troubleshooter's analysis of 2026-11-02 (at `9a93b77`) measu
    probe timer (ADR-011, I2).
 4. **Not preempted:** drains, `mount/mount` once sent, commands (resume, network change, user actions,
    repair, config change, `OnRcloneRestartedAsync`), and the probe that `EnableHostAsync` is already running.
-   There is no `Probing -> Disabled` edge and none is added. *(Amended 2026-11-06, `bs-5ga.1`: the call a
+   There is no `Probing -> Disabled` edge and none is added. *(Amended 2026-12-22, `bs-v3ka`: the probes the supervisor's
+   start runs are preempted, with no edge: see ADR-012 Amendment 3 item 2.)* *(Amended 2026-11-06, `bs-5ga.1`: the call a
    command has in flight is still never cancelled, but a command that works through several hosts now
    declines to start the next one once a suspend is pending. See the amendment below.)*
 5. **D1: a mount that has passed its deep probe is abandoned if a suspend is pending.** After the deep probe
