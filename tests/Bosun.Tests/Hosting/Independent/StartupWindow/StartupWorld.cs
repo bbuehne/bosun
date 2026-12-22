@@ -218,8 +218,7 @@ internal sealed class StartupWorld : IAsyncDisposable
     {
         AssertEventsCanArrive();
         Asleep = true;
-        upAtSuspend.Add(Rclone.Mounts);
-        Tape.Record(Happened.Suspend);
+        upAtSuspend.Add(Rclone.RecordSuspend());
 
         var handler = Task.Run(Events.RaiseSuspend);
         await AdapterTime.WhenActiveTimerCountAtLeastAsync(1).WaitAsync(Guard);

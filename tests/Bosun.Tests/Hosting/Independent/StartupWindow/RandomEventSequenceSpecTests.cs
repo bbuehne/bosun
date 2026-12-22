@@ -99,15 +99,19 @@ public sealed class RandomEventSequenceSpecTests
                         holds.Remove(later);
                     }
 
+                    await world.Start.WaitAsync(StartupWorld.Guard);
                     await world.QuiesceAsync();
                 }
 
                 // A suspend cancels the probe the start is held in (bs-v3ka: the shallow probe of a host and the
-                // deep probe before a mount), so the start may finish without the hold being released. The other
-                // calls (the listing of mounts, a mount/mount in flight) are not cancelled and keep it waiting.
-                Assert.False(
-                    world.Start.IsCompleted && !(suspended && IsPreemptedBySuspend(holds[i].Point)),
-                    world.Explain($"the start finished while held at {holds[i].Point}"));
+                // deep probe before a mount), so the start finishes without the hold being released, and what it
+                // had mounted is down at once. The other calls (the listing of mounts, a mount/mount in flight) are
+                // not cancelled and keep it waiting.
+                var cut = suspended && IsPreemptedBySuspend(holds[i].Point);
+                Assert.True(
+                    world.Start.IsCompleted == cut,
+                    world.Explain($"the start {(cut ? "is still running" : "finished")} while held at {holds[i].Point}"));
+                Assert.True(!cut || !world.Asleep || world.DrivesUp().Count == 0, world.Explain("a drive is up while suspended"));
                 world.AssertUserIsTold(world.Rclone.Alive);
             }
 
@@ -207,7 +211,7 @@ public sealed class RandomEventSequenceSpecTests
     {
         while (true)
         {
-            switch (random.Next(12))
+            switch (random.Next(16))
             {
                 case 0 or 1 or 2:
                     return ("suspend", 0, world.SuspendAsync);
@@ -230,9 +234,26 @@ public sealed class RandomEventSequenceSpecTests
 
                     // Until rclone has once been healthy there is nothing to rewrite; its recovery will.
                     return (name, everProvisioned ? 1 : 0, () => Now(() => world.Publish(hosts)));
+                case 12:
+                    // Up to three, so that the ladder (5, 15, 30 s) is over long before the world has settled.
+                    var refused = world.Hosts[random.Next(world.Hosts.Count)].Key;
+                    var times = random.Next(1, 4);
+                    return ($"refuse({refused} x{times})", 0, () => Now(() => world.Rclone.RefuseMounts(refused, times)));
+                case 13 when world.DrivesUp().Count > 0:
+                    var drive = world.DrivesUp()[random.Next(world.DrivesUp().Count)];
+                    HostSpec? instead = random.Next(3) == 0 ? null : HostSpec.Persistent("stranger", drive);
+                    return ($"{(instead is null ? "lose" : "wrong-remote")}({drive})", 0, () => Now(() => world.Rclone.Replace(drive, instead)));
+                case 14:
+                    return ("unmount-all", 0, () => Now(() => Repair(world, CancellationToken.None)));
+                case 15:
+                    return ("unmount-all-given-up", 0, () => Now(() => Repair(world, new CancellationToken(canceled: true))));
             }
         }
     }
+
+    /// <summary>"Unmount all and re-probe", behind the start. During a sleep it is refused, which is an answer.</summary>
+    private static void Repair(StartupWorld world, CancellationToken caller) => _ = world.Supervisor.RepairAllAsync(caller)
+        .ContinueWith(t => t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
 
     private static HostSpec[] RandomHosts(Random random)
     {
