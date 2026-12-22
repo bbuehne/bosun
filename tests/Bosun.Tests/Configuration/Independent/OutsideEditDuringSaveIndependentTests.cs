@@ -449,11 +449,12 @@ public sealed class OutsideEditDuringSaveIndependentTests
     }
 
     /// <summary>Starts a second save and lets it finish if it can. If the writer makes saves take turns, it
-    /// cannot until the first is done; the wait then just runs out.</summary>
+    /// cannot until the first is done; the wait then just runs out. It is short next to the hang guard, so that
+    /// a busy machine does not turn the overlap into a timeout (bs-vavj).</summary>
     private static Task<HostConfigWriteResult> SaveSecondHost(ConfigChangeRig rig)
     {
         var save = Task.Run(() => rig.Writer.SaveHostAsync(ConfigChangeRig.Host("second", "S:"), HostSaveMode.Add));
-        save.Wait(TimeSpan.FromSeconds(5));
+        save.Wait(TimeSpan.FromSeconds(1));
         return save;
     }
 
