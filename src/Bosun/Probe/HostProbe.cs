@@ -22,9 +22,7 @@ public sealed class HostProbe(
     {
         var start = timeProvider.GetUtcNow();
 
-        using var timeoutSource = new CancellationTokenSource();
-        using var timer = timeProvider.CreateTimer(
-            static state => ((CancellationTokenSource)state!).Cancel(), timeoutSource, timeout, Timeout.InfiniteTimeSpan);
+        using var timeoutSource = new CancellationTokenSource(timeout, timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
 
         try
@@ -70,9 +68,7 @@ public sealed class HostProbe(
     {
         var start = timeProvider.GetUtcNow();
 
-        using var timeoutSource = new CancellationTokenSource();
-        using var timer = timeProvider.CreateTimer(
-            static state => ((CancellationTokenSource)state!).Cancel(), timeoutSource, timeout, Timeout.InfiniteTimeSpan);
+        using var timeoutSource = new CancellationTokenSource(timeout, timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
 
         try

@@ -30,9 +30,20 @@ internal sealed class FakeHttpMessageHandler : HttpMessageHandler
         Requests.Add(new RecordedRequest(
             request.RequestUri!.AbsolutePath.TrimStart('/'), body, request.Headers.Authorization));
 
-        return _scriptedResponses.TryDequeue(out var next)
-            ? next
-            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+        if (_scriptedResponses.TryDequeue(out var next))
+        {
+            return next;
+        }
+
+        // The unscripted reply is what rclone sends when there is nothing to report. The two list endpoints always
+        // carry their list, even when it is empty (bs-qdry); a bare {} there is a reply rclone never sends.
+        var emptyReply = Requests[^1].Endpoint switch
+        {
+            "operations/list" => """{"list":[]}""",
+            "mount/listmounts" => """{"mountPoints":[]}""",
+            _ => "{}",
+        };
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(emptyReply, Encoding.UTF8, "application/json") };
     }
 }
 

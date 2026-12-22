@@ -37,10 +37,22 @@ namespace Bosun.Rclone.Process;
 /// <see cref="RcloneProcessFaultKind.HealthCheckUnauthorized"/>,
 /// <see cref="RcloneProcessFaultKind.ProcessExitedBeforeHealthy"/>,
 /// <see cref="RcloneProcessFaultKind.PortHeldByOtherProcess"/>,
-/// <see cref="RcloneProcessFaultKind.ProcessExitedUnexpectedly"/>) retries indefinitely with a
-/// fixed delay (<see cref="RcloneProcessServiceOptions.RestartDelay"/>) until
+/// <see cref="RcloneProcessFaultKind.ProcessExitedUnexpectedly"/>,
+/// <see cref="RcloneProcessFaultKind.SupervisionFailed"/>) retries indefinitely until
 /// <see cref="StopAsync"/> is called -- these are plausibly transient (antivirus killed it, a
-/// momentary port conflict, a slow machine on resume from sleep).
+/// momentary port conflict, a slow machine on resume from sleep). The wait before each attempt is always
+/// <see cref="RcloneProcessServiceOptions.RestartDelay"/>: a delay that grows for an rcd that keeps crashing was
+/// considered (bs-qdry) and not added, because the fixed delay is the documented behaviour and the
+/// whole-application specs assume it (ADR-020's bs-qdry amendment).
+/// </para>
+/// <para>
+/// <b>An unexpected error ends one pass, not the supervision (bs-qdry).</b> Any exception other than
+/// the loop's own cancellation -- from the launcher, the port guard, a status subscriber, the kill
+/// -- is logged, published as <see cref="RcloneProcessFaultKind.SupervisionFailed"/>, and the process
+/// that may be running is stopped (I1/I2: <see cref="StatusChanged"/> subscribers learn that rcd is no
+/// longer to be trusted, and the mounting gate closes). The loop then waits and tries again, exactly as
+/// after a crash. Before this, the first such exception faulted the loop task for good: nothing restarted
+/// rcd again, and <see cref="RestartAsync"/> and <see cref="StopAsync"/> rethrew it when they awaited the task.
 /// </para>
 /// <para>
 /// <b>An rcd that stops answering is restarted (bs-u68d; ADR-020, "an rcd that stops answering is
@@ -107,6 +119,7 @@ public sealed class RcloneProcessService(
     // bs-qcs: the supervise loop retries every RestartDelay forever, so one persistent fault would
     // otherwise write the same Error every few seconds. Faults are logged once, then as a reminder.
     private const string AttemptFaultSource = "rclone rcd start";
+    private const string SuperviseFaultSource = "rclone supervision";
     private readonly RepeatingFaultLogger _attemptFaults = new(timeProvider, options.FaultReminderInterval);
 
     public RcloneProcessStatus Status { get; private set; } = RcloneProcessStatus.Stopped;
@@ -127,7 +140,8 @@ public sealed class RcloneProcessService(
         // stopped when the supervisor's drain begins.
         SubscribeToSystemEvents();
 
-        var firstAttemptSucceeded = await AttemptStartAsync(cancellationToken).ConfigureAwait(false);
+        // An unexpected error here must not leave rcd unsupervised: the first start is only the first pass.
+        var firstAttemptSucceeded = await AttemptStartGuardedAsync(cancellationToken, announceStarting: true).ConfigureAwait(false);
 
         // ExecutableNotFound is terminal (see class remarks) -- no supervise loop in that case.
         if (!firstAttemptSucceeded && FaultKind == RcloneProcessFaultKind.ExecutableNotFound)
@@ -199,10 +213,7 @@ public sealed class RcloneProcessService(
 
             // 2. The loop must not observe the kill below as the process dying on its own.
             _loopCts?.Cancel();
-            if (_superviseLoopTask is not null)
-            {
-                await _superviseLoopTask.ConfigureAwait(false);
-            }
+            await AwaitSuperviseLoopAsync().ConfigureAwait(false);
 
             _loopCts?.Dispose();
             _loopCts = null;
@@ -215,12 +226,18 @@ public sealed class RcloneProcessService(
 
                 // 4. The one launch path. Linked so shutdown (the lifetime) and the caller can both stop it.
                 using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, cancellationToken);
-                succeeded = await AttemptStartAsync(attemptCts.Token, announceStarting: false).ConfigureAwait(false);
+                succeeded = await AttemptStartGuardedAsync(attemptCts.Token, announceStarting: false).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
                 // Shutdown or the caller gave up; the finally block decides about the loop.
                 logger.LogInformation("rclone rcd restart was cancelled");
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // Not the attempt itself (AttemptStartGuardedAsync reports that): the kill or the wait before
+                // it. The loop still comes back below, so rcd is not left unsupervised.
+                RecordUnexpectedFault(ex, "a requested restart");
             }
             finally
             {
@@ -273,10 +290,7 @@ public sealed class RcloneProcessService(
         // reacts to the same token); KillAndConfirmExitAsync below still has its own bounded
         // TimeProvider-driven timeout for the one wait that is genuinely open-ended (the child
         // process confirming exit), so an unbounded wait here does not risk StopAsync hanging.
-        if (_superviseLoopTask is not null)
-        {
-            await _superviseLoopTask.ConfigureAwait(false);
-        }
+        await AwaitSuperviseLoopAsync().ConfigureAwait(false);
 
         await KillAndConfirmExitAsync(cancellationToken).ConfigureAwait(false);
         SetStatus(RcloneProcessStatus.Stopped, RcloneProcessFaultKind.None, null);
@@ -303,73 +317,219 @@ public sealed class RcloneProcessService(
     /// <summary>The ongoing supervise loop: while a process is healthy, wait for it to exit
     /// unexpectedly; whenever there is no healthy process, keep retrying (unless the last
     /// attempt was terminal). Runs until <paramref name="cancellationToken"/> fires (from
-    /// <see cref="StopAsync"/>).</summary>
+    /// <see cref="StopAsync"/>). An unexpected exception ends one pass, never the loop (bs-qdry).</summary>
     private async Task SuperviseAsync(CancellationToken cancellationToken)
     {
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                if (Status == RcloneProcessStatus.Healthy)
+                try
                 {
-                    var handle = _handle;
-                    if (handle is null)
+                    if (!await SuperviseOnceAsync(cancellationToken).ConfigureAwait(false))
                     {
-                        // Should not happen (Healthy implies _handle is set), but fail safe
-                        // rather than spin.
-                        await Task.Delay(options.RestartDelay, timeProvider, cancellationToken).ConfigureAwait(false);
-                        continue;
-                    }
-
-                    var unresponsive = await WaitWhileHealthyAsync(handle, cancellationToken).ConfigureAwait(false);
-
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        break;
-                    }
-
-                    if (unresponsive is not null)
-                    {
-                        // bs-u68d: alive but not answering. Same path as a crash from here: mark it
-                        // Faulted (which closes the mounting gate), make sure the process is gone, and
-                        // let the code below wait RestartDelay and call AttemptStartAsync. Never
-                        // RestartAsync: it awaits this very task.
-                        var message =
-                            $"rclone rcd stopped answering ({options.LivenessFailuresBeforeRestart} checks in a row, " +
-                            $"{options.LivenessCheckInterval.TotalSeconds:0.##} s apart; last: {DescribeLivenessFailure(unresponsive)}); restarting";
-                        logger.LogWarning("{Message}", message);
-                        SetStatus(RcloneProcessStatus.Faulted, RcloneProcessFaultKind.StoppedAnswering, message);
-                        await KillAndConfirmExitAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        logger.LogWarning(
-                            "rclone rcd exited unexpectedly (exit code {ExitCode}); restarting", handle.ExitCode);
-                        SetStatus(
-                            RcloneProcessStatus.Faulted,
-                            RcloneProcessFaultKind.ProcessExitedUnexpectedly,
-                            $"rclone rcd exited unexpectedly (exit code {handle.ExitCode}).");
+                        return;
                     }
                 }
-
-                await Task.Delay(options.RestartDelay, timeProvider, cancellationToken).ConfigureAwait(false);
-                if (cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
-                    break;
-                }
-
-                var succeeded = await AttemptStartAsync(cancellationToken).ConfigureAwait(false);
-                if (!succeeded && FaultKind == RcloneProcessFaultKind.ExecutableNotFound)
-                {
-                    // Became terminal mid-loop (e.g. rclone was uninstalled between restarts).
                     return;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // Includes an OperationCanceledException that is NOT ours: that is a bug or a stray
+                    // timeout, and reading it as "shutting down" is how ADR-020's incident ended a loop.
+                    // The next pass is not Healthy, so it waits the restart delay and tries again.
+                    RecordUnexpectedFault(ex, "the supervise loop");
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Normal shutdown path.
         }
+    }
+
+    /// <summary>One pass of the supervise loop. Returns <see langword="false"/> when supervision must end
+    /// (the last attempt was terminal).</summary>
+    private async Task<bool> SuperviseOnceAsync(CancellationToken cancellationToken)
+    {
+        if (Status == RcloneProcessStatus.Healthy)
+        {
+            var handle = _handle;
+            if (handle is null)
+            {
+                // Should not happen (Healthy implies _handle is set), but fail safe
+                // rather than spin.
+                await Task.Delay(options.RestartDelay, timeProvider, cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+
+            var unresponsive = await WaitWhileHealthyAsync(handle, cancellationToken).ConfigureAwait(false);
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return true;
+            }
+
+            if (unresponsive is not null)
+            {
+                // bs-u68d: alive but not answering. Same path as a crash from here: mark it
+                // Faulted (which closes the mounting gate), make sure the process is gone, and
+                // let the code below wait RestartDelay and call AttemptStartAsync. Never
+                // RestartAsync: it awaits this very task.
+                var message =
+                    $"rclone rcd stopped answering ({options.LivenessFailuresBeforeRestart} checks in a row, " +
+                    $"{options.LivenessCheckInterval.TotalSeconds:0.##} s apart; last: {DescribeLivenessFailure(unresponsive)}); restarting";
+                logger.LogWarning("{Message}", message);
+                SetStatus(RcloneProcessStatus.Faulted, RcloneProcessFaultKind.StoppedAnswering, message);
+                await KillAndConfirmExitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                logger.LogWarning(
+                    "rclone rcd exited unexpectedly (exit code {ExitCode}); restarting", handle.ExitCode);
+                SetStatus(
+                    RcloneProcessStatus.Faulted,
+                    RcloneProcessFaultKind.ProcessExitedUnexpectedly,
+                    $"rclone rcd exited unexpectedly (exit code {handle.ExitCode}).");
+
+                // The process is gone; its handle (and the output pump behind it) is not, until it is disposed.
+                ReleaseHandle(handle);
+            }
+        }
+
+        await Task.Delay(options.RestartDelay, timeProvider, cancellationToken).ConfigureAwait(false);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return true;
+        }
+
+        var succeeded = await AttemptStartAsync(cancellationToken).ConfigureAwait(false);
+
+        // ExecutableNotFound became terminal mid-loop (e.g. rclone was uninstalled between restarts).
+        return succeeded || FaultKind != RcloneProcessFaultKind.ExecutableNotFound;
+    }
+
+    /// <summary>Waits for the supervise loop to end. It no longer faults (bs-qdry), but a stop or a restart
+    /// must complete even if some future change lets one through, so a fault here is logged, never rethrown.</summary>
+    private async Task AwaitSuperviseLoopAsync()
+    {
+        if (_superviseLoopTask is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _superviseLoopTask.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogError(ex, "The rclone supervise loop had ended with an error");
+        }
+    }
+
+    /// <summary>
+    /// One start attempt that cannot throw an unexpected error (bs-qdry): it is logged, rcd is left stopped, and
+    /// <see cref="RcloneProcessFaultKind.SupervisionFailed"/> is published, so the caller carries on to its
+    /// supervise loop. Cancellation still propagates.
+    /// </summary>
+    private async Task<bool> AttemptStartGuardedAsync(CancellationToken cancellationToken, bool announceStarting)
+    {
+        try
+        {
+            return await AttemptStartAsync(cancellationToken, announceStarting).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            RecordUnexpectedFault(ex, "a start attempt");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Logs an unexpected error, stops whatever process may be running, and publishes
+    /// <see cref="RcloneProcessFaultKind.SupervisionFailed"/>. Must not throw: it runs in the one place that
+    /// keeps the supervision alive.
+    /// </summary>
+    private void RecordUnexpectedFault(Exception ex, string where)
+    {
+        try
+        {
+            var cause = $"{ex.GetType().Name}: {ex.Message}";
+            var message =
+                $"rclone supervision hit an unexpected error in {where} ({cause}); " +
+                "Bosun stops rclone rcd if it is running and tries again";
+            logger.LogRepeatingFault(
+                _attemptFaults, SuperviseFaultSource, ex.GetType().FullName ?? ex.GetType().Name, LogLevel.Error, ex,
+                message, "rclone supervision", cause, "faults");
+
+            // Whatever was running is of unknown state: not trusted, so not left running (I2's spirit).
+            IRcloneProcessHandle? handle;
+            lock (_gate)
+            {
+                handle = _handle;
+                _handle = null;
+            }
+
+            if (handle is not null)
+            {
+                KillQuietly(handle);
+                DisposeQuietly(handle);
+            }
+
+            SetStatus(RcloneProcessStatus.Faulted, RcloneProcessFaultKind.SupervisionFailed, message);
+        }
+        catch (Exception inner) when (inner is not OutOfMemoryException)
+        {
+            logger.LogError(inner, "Could not record an unexpected rclone supervision error ({Error})", ex.Message);
+        }
+    }
+
+    private void KillQuietly(IRcloneProcessHandle handle)
+    {
+        try
+        {
+            handle.Kill();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Documented to throw for more than "already exited" (access denied, a descendant that cannot be
+            // killed). What matters is whether it exits, which the caller waits for where it matters.
+            logger.LogWarning(ex, "Killing rclone rcd failed; it may still be running");
+        }
+    }
+
+    private void DisposeQuietly(IRcloneProcessHandle handle)
+    {
+        try
+        {
+            handle.Dispose();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            logger.LogWarning(ex, "Releasing the rclone rcd process handle failed");
+        }
+    }
+
+    /// <summary>Forgets <paramref name="handle"/> (if it is still the current one) and disposes it. For a
+    /// process that has already exited or has just been told to.</summary>
+    private void ReleaseHandle(IRcloneProcessHandle handle)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_handle, handle))
+            {
+                _handle = null;
+            }
+        }
+
+        DisposeQuietly(handle);
     }
 
     /// <summary>
@@ -562,11 +722,12 @@ public sealed class RcloneProcessService(
     /// failure of rcd.</summary>
     private async Task<Exception?> CheckLivenessOnceAsync(CancellationToken epochToken)
     {
-        // Same TimeProvider-driven-timer-cancels-a-linked-token shape as KillAndConfirmExitAsync and
-        // RcloneClient.PostAsync, so the timeout runs on the injected clock.
-        using var timeoutSource = new CancellationTokenSource();
-        using var timer = timeProvider.CreateTimer(
-            static state => ((CancellationTokenSource)state!).Cancel(), timeoutSource, options.LivenessCheckTimeout, Timeout.InfiniteTimeSpan);
+        // Same TimeProvider-driven-timeout-source-linked-to-the-caller's-token shape as KillAndConfirmExitAsync
+        // and RcloneClient.PostAsync, so the timeout runs on the injected clock. The source-with-a-delay
+        // constructor, not a hand-made timer that calls Cancel(): a timer callback already in flight when the
+        // source is disposed would call Cancel() on a disposed source and throw on a thread-pool thread
+        // (bs-qdry).
+        using var timeoutSource = new CancellationTokenSource(options.LivenessCheckTimeout, timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(epochToken, timeoutSource.Token);
 
         try
@@ -632,14 +793,14 @@ public sealed class RcloneProcessService(
         previous.Cancel();
     }
 
-    /// <summary>Completes when <paramref name="handle"/> exits for any reason. The caller
-    /// distinguishes "we were cancelled" (shutdown) from "it just died" via
-    /// <paramref name="cancellationToken"/>.</summary>
-    private static async Task WaitForUnexpectedExitAsync(IRcloneProcessHandle handle, CancellationToken cancellationToken)
+    /// <summary>Completes when <paramref name="handle"/> exits for any reason. Returns
+    /// <see langword="true"/> when it did and <see langword="false"/> when <paramref name="cancellationToken"/>
+    /// ended the wait first (a timeout or a shutdown); the caller says which.</summary>
+    private static async Task<bool> WaitForExitAsync(IRcloneProcessHandle handle, CancellationToken cancellationToken)
     {
         if (handle.HasExited)
         {
-            return;
+            return true;
         }
 
         // Deliberately NOT RunContinuationsAsynchronously: this keeps the supervise loop's
@@ -656,15 +817,17 @@ public sealed class RcloneProcessService(
         {
             if (handle.HasExited)
             {
-                return;
+                return true;
             }
 
             await using var registration = cancellationToken.Register(() => exitedTcs.TrySetCanceled(cancellationToken));
             await exitedTcs.Task.ConfigureAwait(false);
+            return true;
         }
         catch (OperationCanceledException)
         {
-            // Cancellation means shutdown, not an unexpected exit -- caller checks the token.
+            // Cancellation means a timeout or shutdown, not an unexpected exit -- the caller checks the token.
+            return false;
         }
         finally
         {
@@ -724,11 +887,22 @@ public sealed class RcloneProcessService(
             return false;
         }
 
+        IRcloneProcessHandle? previous;
         lock (_gate)
         {
+            previous = _handle;
             _handle = handle;
         }
 
+        // Every path that drops a handle disposes it, so there should be none; if one is left, do not leak it.
+        if (previous is not null && !ReferenceEquals(previous, handle))
+        {
+            KillQuietly(previous);
+            DisposeQuietly(previous);
+        }
+
+        // If this throws (shutdown, a restart, or something unexpected) the process is in _handle, which is where
+        // KillAndConfirmExitAsync and RecordUnexpectedFault look for it.
         var health = await WaitUntilHealthyAsync(handle, cancellationToken).ConfigureAwait(false);
         if (!health.Healthy)
         {
@@ -736,17 +910,16 @@ public sealed class RcloneProcessService(
                 _attemptFaults, AttemptFaultSource, health.Message!, LogLevel.Error, null, health.Message!,
                 "rclone rcd start", health.Message!, "attempts");
 
-            handle.Kill();
-            lock (_gate)
-            {
-                _handle = null;
-            }
+            // Killed and released, not just killed: the Process object and its output pump are not freed otherwise.
+            KillQuietly(handle);
+            ReleaseHandle(handle);
 
             SetStatus(RcloneProcessStatus.Faulted, health.FaultKind, health.Message);
             return false;
         }
 
         logger.LogFaultRecovered(_attemptFaults, AttemptFaultSource, "rclone rcd start", "attempts");
+        logger.LogFaultRecovered(_attemptFaults, SuperviseFaultSource, "rclone supervision", "faults");
         logger.LogInformation("rclone rcd is healthy on loopback port {Port}", options.RcloneRcPort);
         SetStatus(RcloneProcessStatus.Healthy, RcloneProcessFaultKind.None, null);
         return true;
@@ -922,34 +1095,36 @@ public sealed class RcloneProcessService(
             return;
         }
 
-        handle.Kill();
-
-        // Same TimeProvider-driven-timer-cancels-a-linked-token shape as HostProbe's timeout
-        // wiring (src/Bosun/Probe/HostProbe.cs) -- proven deterministic under FakeTimeProvider in
-        // HostProbeShallowTests/HostProbeDeepTests. Chosen deliberately over the single-constructor
-        // form `new CancellationTokenSource(TimeSpan, TimeProvider)`, which was tried first: this
-        // path's continuation, once StopAsync's wait for the supervise loop resolves on a
-        // ThreadPool thread rather than inline (see the note on StopAsync above), is not
-        // guaranteed to have registered its timer before a test's next FakeTimeProvider.Advance()
-        // call, and the alternate constructor did not resolve that on its own in testing -- see
-        // RcloneProcessServiceTests.StopAsync_does_not_orphan_the_process_even_if_it_never_confirms_exit
-        // and its AdvanceUntilCompleteAsync helper, which handles the remaining race robustly.
-        using var timeoutSource = new CancellationTokenSource();
-        using var timer = timeProvider.CreateTimer(
-            static state => ((CancellationTokenSource)state!).Cancel(), timeoutSource, options.StopTimeout, Timeout.InfiniteTimeSpan);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
-
         try
         {
-            await WaitForUnexpectedExitAsync(handle, linked.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            logger.LogWarning("rclone rcd did not confirm exit within {Timeout}; abandoning the wait", options.StopTimeout);
+            KillQuietly(handle);
+
+            // A timeout source on the injected clock, linked to the caller's token: the wait is bounded by
+            // fake time in tests. The constructor that takes a delay and a TimeProvider, not a hand-made timer
+            // that calls Cancel(): a callback in flight when the source is disposed would otherwise call Cancel()
+            // on a disposed source (bs-qdry). Its timer is armed here, not later, which is also what
+            // RcloneProcessServiceTests.StopAsync_does_not_orphan_the_process_even_if_it_never_confirms_exit's
+            // AdvanceUntilCompleteAsync relies on.
+            using var timeoutSource = new CancellationTokenSource(options.StopTimeout, timeProvider);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
+
+            if (!await WaitForExitAsync(handle, linked.Token).ConfigureAwait(false))
+            {
+                // Reachable (it was not, while the wait swallowed its own cancellation): a handle that never
+                // confirms exit must say so, since the Job Object is then what ends the process (ADR-020 §1).
+                if (timeoutSource.IsCancellationRequested)
+                {
+                    logger.LogWarning("rclone rcd did not confirm exit within {Timeout}; abandoning the wait", options.StopTimeout);
+                }
+                else
+                {
+                    logger.LogWarning("The wait for rclone rcd to confirm exit was cancelled before it did; abandoning the wait");
+                }
+            }
         }
         finally
         {
-            handle.Dispose();
+            DisposeQuietly(handle);
         }
     }
 
@@ -1073,6 +1248,26 @@ public sealed class RcloneProcessService(
         Status = status;
         FaultKind = faultKind;
         LastFaultMessage = detail;
-        StatusChanged?.Invoke(this, new RcloneProcessStatusChangedEventArgs(status, faultKind, detail));
+
+        var subscribers = StatusChanged;
+        if (subscribers is null)
+        {
+            return;
+        }
+
+        var args = new RcloneProcessStatusChangedEventArgs(status, faultKind, detail);
+        foreach (var subscriber in subscribers.GetInvocationList().Cast<EventHandler<RcloneProcessStatusChangedEventArgs>>())
+        {
+            // One subscriber's failure must not take the supervision with it (bs-qdry), nor stop the others
+            // hearing the change: the Healthy event is what makes the supervisor reconcile every host.
+            try
+            {
+                subscriber(this, args);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                logger.LogError(ex, "A subscriber to rclone's status change ({Status}) threw; the others were still told", status);
+            }
+        }
     }
 }
