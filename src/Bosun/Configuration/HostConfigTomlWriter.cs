@@ -65,7 +65,6 @@ internal static class HostConfigTomlWriter
         AppendInt(sb, "mounted_probe_interval_seconds", global.MountedProbeIntervalSeconds);
         AppendInt(sb, "mounted_deep_probe_interval_seconds", global.MountedDeepProbeIntervalSeconds);
         AppendInt(sb, "suspend_unmount_timeout_seconds", global.SuspendUnmountTimeoutSeconds);
-        AppendBool(sb, "start_with_windows", global.StartWithWindows);
     }
 
     // Always emitted, with an explicit value, exactly as [global] is (every global key is written
@@ -137,7 +136,6 @@ internal static class HostConfigTomlWriter
 
         sb.Append("  [").Append("hosts.").Append(tomlKey).Append(".probe]\n");
         AppendInt(sb, "interval_seconds", host.Probe.IntervalSeconds, indent: "  ");
-        AppendBool(sb, "deep_probe", host.Probe.DeepProbe, indent: "  ");
     }
 
     // bs-aoq: every [session] field is optional, with a documented default (SessionConfig.Default*).

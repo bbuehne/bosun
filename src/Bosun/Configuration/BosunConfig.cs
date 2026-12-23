@@ -46,7 +46,6 @@ public sealed record GlobalConfig
     public const int DefaultMountedProbeIntervalSeconds = 60; // ADR-011
     public const int DefaultMountedDeepProbeIntervalSeconds = 300; // ADR-016 (bs-2eg)
     public const int DefaultSuspendUnmountTimeoutSeconds = 3; // bs-ajh: PBT_APMSUSPEND allows ~2 s; see docs/ARCHITECTURE.md §3
-    public const bool DefaultStartWithWindows = true;
 
     public static readonly IReadOnlyList<int> DefaultBackoffSeconds = [5, 15, 30, 60, 300];
 
@@ -94,7 +93,6 @@ public sealed record GlobalConfig
     public int MountedDeepProbeIntervalSeconds { get; init; } = DefaultMountedDeepProbeIntervalSeconds;
 
     public int SuspendUnmountTimeoutSeconds { get; init; } = DefaultSuspendUnmountTimeoutSeconds;
-    public bool StartWithWindows { get; init; } = DefaultStartWithWindows;
 }
 
 /// <summary>The <c>[claude_sessions]</c> block (ADR-021 Decision 11, docs/CONFIG-SCHEMA.md "Claude
@@ -290,6 +288,4 @@ public sealed record ProbeConfig
     /// probing while <c>Mounted</c> — see <see cref="GlobalConfig.MountedProbeIntervalSeconds"/>
     /// and ADR-011.</summary>
     public required int IntervalSeconds { get; init; }
-
-    public required bool DeepProbe { get; init; }
 }

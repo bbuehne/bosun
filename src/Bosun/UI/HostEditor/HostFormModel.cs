@@ -15,8 +15,8 @@ namespace Bosun.UI.HostEditor;
 /// </remarks>
 public sealed class HostFormModel
 {
-    /// <summary>The TOML key -- also the <c>~/.ssh/config</c> Host alias the generated Terminal
-    /// profile runs (<c>ssh &lt;key&gt;</c>, ADR-013). Editable only when <see cref="IsNewHost"/>:
+    /// <summary>The TOML key, which also names the rclone remote and derives the Terminal profile's
+    /// GUID (ADR-013). Editable only when <see cref="IsNewHost"/>:
     /// changing an existing host's key is a rename, which <see cref="Configuration.IHostConfigWriter.SaveHostAsync"/>
     /// does not do: saving under a different key would leave the old entry behind. A new host's key
     /// is checked against the existing ones again on save (<see cref="Configuration.HostSaveMode.Add"/>).
@@ -69,7 +69,6 @@ public sealed class HostFormModel
     public string ColorScheme { get; set; } = string.Empty;
 
     public string ProbeIntervalSeconds { get; set; } = "60";
-    public bool DeepProbe { get; set; } = true;
 
     /// <summary>Whether every field holds the same value as in <paramref name="other"/> (bs-gc9t). Compares
     /// exactly what the user typed, untrimmed: the editor asks before discarding only when something was
@@ -96,7 +95,6 @@ public sealed class HostFormModel
             && string.Equals(TmuxSession, other.TmuxSession, StringComparison.Ordinal)
             && string.Equals(TabColor, other.TabColor, StringComparison.Ordinal)
             && string.Equals(ColorScheme, other.ColorScheme, StringComparison.Ordinal)
-            && string.Equals(ProbeIntervalSeconds, other.ProbeIntervalSeconds, StringComparison.Ordinal)
-            && DeepProbe == other.DeepProbe;
+            && string.Equals(ProbeIntervalSeconds, other.ProbeIntervalSeconds, StringComparison.Ordinal);
     }
 }

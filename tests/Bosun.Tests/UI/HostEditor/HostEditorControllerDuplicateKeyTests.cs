@@ -21,7 +21,6 @@ public sealed class HostEditorControllerDuplicateKeyTests : IDisposable
         backoff_seconds                 = [3, 9, 27]
         mounted_probe_interval_seconds  = 45
         suspend_unmount_timeout_seconds = 6
-        start_with_windows              = false
 
         [hosts.nas]
         display_name  = "NAS"
@@ -47,7 +46,6 @@ public sealed class HostEditorControllerDuplicateKeyTests : IDisposable
 
           [hosts.nas.probe]
           interval_seconds = 60
-          deep_probe       = true
         """;
 
     private static readonly Func<string, bool> AlwaysExists = _ => true;

@@ -246,7 +246,6 @@ public sealed class BosunHostFactoryTests : IDisposable
 
               [hosts.fixture-host.probe]
               interval_seconds = 0
-              deep_probe       = false
             """);
 
         using var host = BosunHostFactory.CreateHost(new BosunHostOptions

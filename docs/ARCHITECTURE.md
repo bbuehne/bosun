@@ -32,10 +32,11 @@ in Windows Terminal tabs. Bosun learns about them from a hook helper
 reopens them through `wt.exe` after a reboot or a Terminal exit. Nothing in that
 path touches a mount, `rclone rcd`, or the supervisor.
 
-**Status: planned, not built (bs-vqh).** On `main` only the `wt.exe` argument
-builder (`src/Bosun/ClaudeSessions/`) exists. The hook helper, the plugin writer,
-the classifier and `ClaudeSessionService` described here and in §2, §3 and §6
-are the design, not code.
+**Status: mostly planned (bs-vqh).** Three pieces exist, and nothing calls the last
+two yet: the `[claude_sessions]` settings, the `wt.exe` argument builder
+(`WtRestoreArgumentBuilder`), and the process snapshot (`IProcessSnapshotSource`).
+The hook helper, the plugin writer, the classifier and `ClaudeSessionService`
+described here and in §2, §3 and §6 are the design, not code.
 
 ```
    Claude Code process ──hooks──► bosun-claude-hook.exe ──writes──► %LOCALAPPDATA%\Bosun\claude-sessions\*.json
@@ -43,10 +44,16 @@ are the design, not code.
    wt.exe new-tab ... claude --resume <id>  ◄──── Bosun (ClaudeSessionService) ◄──┘ reads, classifies, deletes
 ```
 
+ADR-024 adds a sixth: starting and resuming Claude Code sessions from a Claude
+conversation on another device. **It is partly built (bs-4xw)** and off unless
+`[remote_sessions] enabled = true`; §3 says what exists.
+
 ## 2. Process model
 
-**One process.** A WPF application with a main window, a tray icon, and a
-`BackgroundService` host running the supervisor loop.
+**One process.** A WPF application with a main window, a tray icon, and an
+in-process .NET Generic Host that starts and stops everything else. The supervisor
+is a plain object whose loop `StartupOrchestrator` starts, not a
+`BackgroundService`.
 
 The window is optional, not incidental (**ADR-018**): Bosun starts to tray with
 no window when launched at login, shows the window when launched by hand, and
@@ -90,23 +97,54 @@ Bosun.exe                      (single instance, named mutex — bs-2wa)
 ├── MainWindow  ── shown on manual launch and on first run, hidden at login; close hides
 ├── TrayIcon (H.NotifyIcon) ──► show/hide MainWindow, per-host actions, exit
 └── IHost
-    ├── RcloneProcessService   : IHostedService    (owns rclone rcd lifetime)
-    ├── SupervisorService      : BackgroundService (the loop, §4)
-    ├── SessionMonitorService  : BackgroundService (ssh.exe enumeration)
-    ├── SystemEventService     : IHostedService    (power/network/session hooks)
-    ├── FragmentWriterService  : IHostedService    (writes WT fragment on change)
-    └── ClaudeSessionService   (Claude Code session records, ADR-021; planned; started and
-                                stopped by StartupOrchestrator, not AddHostedService)
+    ├── StartupOrchestrator    : IHostedService    (starts what is listed below it, in order; ADR-012)
+    │   ├── IHostConfigStore                       (load hosts.toml, or write the first-run template)
+    │   ├── FragmentRewriteCoordinator             (Terminal fragment: now, and on every config change)
+    │   ├── session.autostart Terminal tabs        (only when Windows started Bosun at login)
+    │   ├── WinFsp detection
+    │   ├── RcloneProcessService                   (owns rclone rcd lifetime and its liveness check)
+    │   ├── RemoteProvisioningCoordinator          (requested, not awaited; §3)
+    │   ├── MountSupervisor                        (the loop, §4)
+    │   ├── ISystemEventSource                     (power/network/session hooks, through an adapter)
+    │   └── ClaudeSessionService                   (ADR-021; planned)
+    ├── RemoteMcpListener      : IHostedService    (ADR-024; listens only when [remote_sessions] is on)
+    ├── SupervisorWatchdog     : IHostedService    (restarts Bosun if the supervisor loop dies or stalls)
+    └── WatchdogRestartNotice  : IHostedService    (after such a restart, says so)
 ```
 
-`bosun-claude-hook.exe` is a separate, short-lived process started by Claude
+The four `IHostedService`s are registered in `Hosting/BosunHostFactory.cs`.
+`RcloneProcessService` implements `IHostedService` too but is not registered as one:
+the orchestrator starts it, so that it cannot run before the config is loaded.
+`ISessionMonitor` is not a service, and nothing in the running app calls it today (§3).
+
+`bosun-claude-hook.exe` (planned) is a separate, short-lived process started by Claude
 Code, never by Bosun. It does not need Bosun to be running: records written while
 Bosun is down are evaluated at its next start.
 
 ## 3. Component responsibilities
 
+Where the code is. The folders not described further below are supporting parts whose
+rules are in the ADR named.
+
+| Folder under `src/Bosun/` | Holds |
+|---|---|
+| `Hosting/` | Composition root, startup order, remote provisioning, fragment rewrites (ADR-012) |
+| `Configuration/` | Config model, parser, validator, `IHostConfigStore`, the single writer (ADR-019) |
+| `Supervisor/` | `MountSupervisor` and its state machine (§4) |
+| `Rclone/`, `Probe/` | rc client, `rclone rcd` process, remotes; the probes |
+| `Terminal/` | Fragment generator and writer |
+| `SessionMonitor/` | `ssh.exe` and process enumeration |
+| `SystemEventIntegration/` | Power, network and session-lock events |
+| `Health/`, `Status/` | The application-wide health model (ADR-020 Decision 4); the per-host rows |
+| `Watchdog/`, `Repair/`, `Diagnostics/` | Loop watchdog, repair commands, *Copy diagnostics* (ADR-020) |
+| `Import/` | Importers for other tools' saved connections (ADR-019 amendment) |
+| `RemoteAccess/` | The listener that serves `src/Bosun.Remote/` (ADR-024) |
+| `ClaudeSessions/` | The `wt.exe` argument builder (ADR-021) |
+| `UI/`, `Logging/` | Window, tray, host editor, autostart; logging helpers |
+
 ### `IHostConfigStore`
-Loads and watches `config/hosts.toml`. Emits a change event on write. Validates
+Loads and watches `%LOCALAPPDATA%\Bosun\hosts.toml` (ADR-012 Decision 4). Emits a
+change event on write. Validates
 drive-letter collisions and duplicate host names at load time; refuses to apply
 an invalid config rather than partially applying it.
 
@@ -135,7 +173,8 @@ Thin typed wrapper over the rclone rc HTTP API. The endpoints in use:
 
 | Endpoint | Purpose |
 |---|---|
-| `core/version` | Startup health check |
+| `core/version` | Startup health check; the gate before a re-derivation (ADR-017) |
+| `rc/noopauth` | Liveness check of a running rcd, every 30 s; 3 failures in a row restart it (ADR-020, `bs-u68d`) |
 | `config/create`, `config/get` | Ensure an sftp remote exists per host |
 | `mount/mount` | Mount a remote at a drive letter |
 | `mount/unmount` | Unmount |
@@ -214,7 +253,9 @@ fragment-failure behaviour — in ADR-006's amendment. Note the `Microsoft\`
 segment. The Store-vs-unpackaged distinction an earlier version of this section
 warned about does not apply to Bosun; ADR-006 explains why.
 
-Each host becomes a profile whose `commandline` is either:
+Each host becomes a profile whose `commandline` is one of these, wrapped in a
+reconnect loop (a `cmd.exe` command line, not a script file) if
+`session.reconnect = true`:
 
 ```
 ssh -i "<identity_file>" -p <port> -- <user>@<hostname>                              # tmux = false
@@ -234,8 +275,6 @@ Bosun emits an explicit profile `guid`, derived from the config key rather than
 letting Terminal derive one from `display_name` — otherwise renaming a host
 silently orphans the user's per-profile customisation. Also ADR-013.
 
-wrapped in the reconnect loop script if `session.reconnect = true`.
-
 `FragmentRewriteCoordinator` keeps the file current: one loop writes one config at a time, reading
 the store's current config at each write, so the file ends as the newest config whatever order
 changes arrived in. A write that fails is retried on `global.backoff_seconds` and reported
@@ -244,12 +283,23 @@ changes arrived in. A write that fails is retried on `global.backoff_seconds` an
 ### `ISessionMonitor`
 Enumerates `ssh.exe` processes, resolves their command lines via CIM, and
 correlates them to configured hosts. Cross-references `GetExtendedTcpTable` for
-socket state. This is the one component with meaningful P/Invoke; keep it behind
-the interface and fake it in tests.
+socket state. Keep the P/Invoke behind the interface and fake it in tests.
+
+**Nothing uses it today.** The window's session count was its only consumer and was removed
+(`bs-jifz`), because reading it could stall the window and tray. The component is kept, and
+registered, for whatever shows sessions next.
+
+Raw interop in `src/Bosun` is in six files, each behind an interface or a small class of
+its own: `SessionMonitor/Interop/NativeProcessInfo.cs` and `NativeTcpTable.cs`,
+`SystemEventIntegration/Interop/PowerSuspendResumeRegistration.cs` (ADR-026),
+`Rclone/Process/Interop/Win32ProcessJob.cs` (ADR-020), `UI/Autostart/RegistryAutostartStore.cs`
+and `UI/Win32MonitorEnumerator.cs`.
 
 ### Claude Code session restore (ADR-021)
 
-Planned, not built (bs-vqh); only the `wt.exe` argument builder is on `main`. Five parts, each behind its own seam:
+Mostly planned (bs-vqh). Of the five parts below only the `wt.exe` argument builder is
+built. The process snapshot that `ClaudeSessionService` will use is built too
+(`IProcessSnapshotSource`), with no caller yet. Each part is behind its own seam:
 
 | Part | Responsibility | Tested with |
 |---|---|---|
@@ -258,6 +308,18 @@ Planned, not built (bs-vqh); only the `wt.exe` argument builder is on `main`. Fi
 | `ClaudeSessionClassifier` | Pure function: records, a live-process snapshot (PID, creation time, image), the current logon session, whether the session is ending, and the clock in; one outcome per record out, per ADR-021 Decision 5. | Exhaustive table tests, written independently by `test-author` |
 | `wt.exe` argument builder | Pure function from dispatched records to one `wt.exe` argument list (ADR-021 Decision 6). | Quoting tests: paths with spaces, a `;` in a path (Terminal treats a bare `;` as a subcommand separator), each tab root's keep-open form, a tab root that is Claude Code itself, a missing profile ID |
 | `ClaudeSessionService` | Started and stopped by `StartupOrchestrator`. Timer; process snapshot through `ISessionMonitor`'s interop layer; the startup restore step; detection of a newly launched `WindowsTerminal.exe` for pending restores; dispatch, confirmation and timeout; record deletion; the restore toast; the window's session list and "not reporting" state (Decision 9). Every tick is wrapped so a fault reports into the health model (ADR-020 §4) instead of escaping. Restore goes through `IExternalLauncher`. | Fakes for the snapshot, the clock, the records store and the launcher |
+
+### Remote sessions (ADR-024)
+
+Partly built (bs-4xw). Off unless `[remote_sessions] enabled = true`.
+
+| Built | Not built |
+|---|---|
+| `src/Bosun.Remote/`: the tool framework (`ToolRegistry`, `RemoteToolCatalog`), `DevelopmentAreaGuard` (which paths a tool may act on), and the MCP server with its Cloudflare Access token check (`RemoteMcpServer`, `AccessTokenVerifier`) | Any tool: `RemoteToolCatalog` creates an empty list |
+| `RemoteAccess/RemoteMcpListener`: starts that server on loopback only, and reports a failure into the health model | The pseudo console that will run Claude Code, and everything in ADR-024 that depends on it |
+| The `[remote_sessions]` settings | Any setup of the Cloudflare Tunnel or the connector |
+
+Nothing in it touches a mount or the supervisor.
 
 ### `ISystemEventSource`
 Wraps three .NET event sources:
@@ -280,8 +342,7 @@ one `Resume` however the two reports interleave: the source remembers which repo
 and drops the other source's duplicate of it; a `Suspend` clears that memory. A resume with
 nothing remembered is always forwarded, including one with no `Suspend` before it, because a
 spare re-derivation is cheap and a dropped one leaves drives unchecked. If the registration
-fails, Bosun logs it and runs on `SystemEvents` alone. This is a third file of raw interop
-(`SystemEventIntegration/Interop/PowerSuspendResumeRegistration.cs`), recorded in ADR-026.
+fails, Bosun logs it and runs on `SystemEvents` alone.
 
 **Re-derive**, per ADR-017: after any power or network transition the supervisor
 does not trust its own mounted state. It reconciles against `mount/listmounts`
@@ -391,8 +452,10 @@ is shown) for two things:
   threshold, a forced deep-probe failure after a power or network transition, or
   reconciliation drift. Silent, but still logged and shown in the window: `UserUnmount`,
   `Suspend`, `IdleTimeout` (the on-demand idle timer), `Repair` (the user's "Unmount all and
-  re-probe"), `ConfigChanged` and `ConfigRemoved` (a host edit or removal), and
-  `MountFailure` (an attempt that never reached `Mounted`). Decided 2026-11-01 (bs-p97).
+  re-probe"), `ConfigChanged` and `ConfigRemoved` (a host edit or removal),
+  `MountFailure` (an attempt that never reached `Mounted`), and `RemoteNotReady` (an
+  attempt abandoned because the rclone remote was not confirmed, §4 rule 1a).
+  Decided 2026-11-01 (bs-p97).
   Also silent: drives dropped by the reconciliation after a user "Restart rclone" (bs-z9e).
   `RepairCommands` calls `IMountSupervisor.NoteUserRequestedRcloneRestart` just before the
   restart and `NoteRcloneRestartFinished` when it returns, however it ends. While the mark is
@@ -416,42 +479,56 @@ One instance per configured host. This is the core of the application; get it
 right before building any UI.
 
 ```
-                    ┌──────────┐
-         ┌─────────►│ Disabled │◄──────── user disables / mode = "none"
-         │          └────┬─────┘
-         │               │ enable
-         │               ▼
-         │          ┌──────────┐  probe fail   ┌─────────────┐
-         │     ┌───►│ Probing  ├──────────────►│ Unreachable │
-         │     │    └────┬─────┘               └──────┬──────┘
-         │     │         │ probe ok                   │ backoff elapsed
-         │     │         ▼                            │ / network change
-         │     │    ┌──────────┐                      │ / resume
-         │     │    │  Ready   │◄─────────────────────┘
-         │     │    └────┬─────┘
-         │     │         │ mount requested
-         │     │         │ (persistent: automatic
-         │     │         │  on-demand: user action)
-         │     │         ▼
-         │     │    ┌──────────┐  deep probe fail
-         │     │    │ Mounting ├───────────────┐
-         │     │    └────┬─────┘               │
-         │     │         │ mount ok            │
-         │     │         ▼                     │
-         │     │    ┌──────────┐               │
-         │     │    │ Mounted  │               │
-         │     │    └────┬─────┘               │
-         │     │         │ N probe failures    │
-         │     │         │ / idle timeout      │
-         │     │         │ / suspend           │
-         │     │         │ / user unmount      │
-         │     │         ▼                     │
-         │     │    ┌──────────┐               │
-         │     └────┤ Draining │◄──────────────┘
-         │          └────┬─────┘
-         │               │ unmount confirmed
-         └───────────────┘
+                     ┌──────────┐
+       ┌────────────►│ Disabled │◄───── mode set to "none", or host removed
+       │             └────┬─────┘       (from Ready or Unreachable)
+       │                  │ enable
+       │                  ▼
+       │             ┌──────────┐  probe fail   ┌─────────────┐
+       │             │ Probing  ├──────────────►│ Unreachable │
+       │             └────┬─────┘               └───┬─────▲───┘
+       │                  │ probe ok                │     │
+       │                  ▼            probe ok     │     │ probe fail
+       │             ┌──────────┐◄──────────────────┘     │
+       │             │  Ready   ├─────────────────────────┘
+       │             └────┬─────┘
+       │                  │ mount requested
+       │                  │ (persistent: automatic, on-demand: user action)
+       │                  ▼
+       │             ┌──────────┐  deep probe or mount fails
+       │             │ Mounting ├───────────────┐
+       │             └────┬─────┘               │
+       │                  │ mount ok            │
+       │                  ▼                     │
+       │             ┌──────────┐               │
+       │             │ Mounted  │               │
+       │             └────┬─────┘               │
+       │                  │ N probe failures    │
+       │                  │ / idle timeout      │
+       │                  │ / suspend           │
+       │                  │ / user unmount      │
+       │                  ▼                     │
+       │             ┌──────────┐               │
+       └─────────────┤ Draining │◄──────────────┘
+  unmount confirmed  └──────────┘
 ```
+
+This is the whole table (`MountSupervisor.AllowedTransitions`). Any other change throws.
+
+| From | To |
+|---|---|
+| `Disabled` | `Probing` |
+| `Probing` | `Ready`, `Unreachable` |
+| `Ready` | `Mounting`, `Unreachable`, `Disabled` |
+| `Unreachable` | `Ready`, `Disabled` |
+| `Mounting` | `Mounted`, `Draining` |
+| `Mounted` | `Draining` |
+| `Draining` | `Disabled` |
+
+A drain always ends in `Disabled`. A host that should keep being supervised is then enabled
+again, which takes it through `Probing`. There is one exception to the table: at startup, a
+mount that survived from an earlier run is adopted, `Disabled → Mounted`, because the drive is
+already up (Reconciliation, §6).
 
 ### Transition rules
 
@@ -816,9 +893,9 @@ right before building any UI.
    sent) are still waited for.
 
    **A command that works through several hosts stops between them** (ADR-023
-   amendment, `bs-5ga.1`). Resume, a network change, "Unmount all & re-probe" and the
-   deferred-remount sweep check for a pending suspend before they start the next unit
-   of work, and stop if one is pending: before `core/version`, before
+   amendment, `bs-5ga.1`). Resume, a network change, "Unmount all & re-probe", the
+   deferred-remount sweep and the sweep that follows a remote being confirmed (rule 1a)
+   check for a pending suspend before they start the next unit of work, and stop if one is pending: before `core/version`, before
    `mount/listmounts`, before each `Mounted` host's forced shallow probe and between
    that host's shallow and deep probes, before each host of the per-host loops, and
    before each drain of the repair. The suspend therefore waits behind one call in
@@ -919,7 +996,7 @@ right before building any UI.
    - *`idle_unmount_seconds` changed* (N to M, both above zero). The clock restarts at the
      reload and runs M seconds from then. It counts from the reload, not from the last
      activity or from the deadline the old value had set. The activity baseline is kept. The
-     same restart happens when the host's `probe.interval_seconds` or `probe.deep_probe`
+     same restart happens when the host's `probe.interval_seconds`
      changes, because that reload re-arms the mounted-probe timer and the idle clock
      together. Setting it to `0` disarms the clock for that mount.
    - *`idle_unmount_seconds` changed from `0` to N.* A drive mounted while the value was `0`
@@ -1014,16 +1091,18 @@ right before building any UI.
     - **Kept while something local is in the way** (ADR-022's amendment of
       2026-11-01). If the probe reaches `Ready` but mounting is unavailable
       (`MountingAvailability`: `rclone rcd` restarting, WinFsp missing), or `rclone
-      rcd` failed ADR-017's `core/version` gate at the resume re-derivation, or the
-      system is suspended again (rule 5), the remount is not attempted and the record
+      rcd` failed ADR-017's `core/version` gate at the resume re-derivation, or the host's
+      rclone remote is not confirmed (rule 1a), or the system is suspended again (rule 5), the remount
+      is not attempted and the record
       is **kept**. These are facts about this machine, not about the host, and say
       nothing about whether the user still wants the drive. The host rests in
       `Ready`. When the gate clears, the supervisor probes the host **once more**,
       in place (rule 10: a `Ready` or `Unreachable` host does not go through
       `Probing`): if that probe leaves it `Ready`, it enters `Mounting` as above, and
       if not the record is dropped. The gate clears when `SetMountingAvailabilityAsync`
-      reports available, when `OnRcloneRestartedAsync` finds `core/version` answering,
-      or when a reconciliation tick finds it answering; and a resume after a second
+      reports available, when `OnRcloneRestartedAsync`, a network change or a reconciliation
+      tick finds `core/version` answering, or when the remote is confirmed; and
+      a resume after a second
       sleep resolves it with its own re-probe. A closed gate never causes a probe, and
       nothing mounts while suspended (rule 5).
     - **A waiting record expires ten minutes after the resume** (ADR-022's second
@@ -1047,8 +1126,8 @@ right before building any UI.
     - **Cleared by** the remount attempt, a failed first probe, a user unmount
       (including a click while the suspend drain is still running, and a click while
       the record waits), the host's mode changing, the host being removed from the
-      config, its wait limit passing, or Bosun restarting. It is never persisted, and a network change
-      neither spends nor sets it.
+      config, its wait limit passing, or Bosun restarting. It is never persisted. A network change
+      never sets a record, but it re-probes the host and so can resolve one that is waiting.
 
     No new transition: the path is `Disabled → Probing → Ready → Mounting`, which
     rules 1, 2 and 10 already describe.
@@ -1056,7 +1135,8 @@ right before building any UI.
 10. **`Probing` is one-shot** (`bs-but`). A host enters `Probing` only from
     `Disabled`, for the initial check that follows an "enable": at startup, on
     resume for a host the suspend left `Disabled`, after a drain's automatic or
-    paced re-enable (including the repair and mount-retry paths above), and when a
+    paced re-enable (including the repair and mount-retry paths above), when an edit, a
+    network change or a repair cuts a mount-retry pause short (Backoff, below), and when a
     host is added to the config or changed from `mode = "none"`. The probe's
     outcome leaves `Probing` for `Ready` or `Unreachable`, and it is not entered
     again from either. (ADR-023: an enable that finds a suspend pending returns
@@ -1168,14 +1248,15 @@ job.
 
 ### Reconciliation
 
-Every supervisor tick, compare intended state against `mount/listmounts`. Drift
+Every 30 seconds, compare intended state against `mount/listmounts`. Drift
 is expected — rclone can lose a mount, or a mount can survive a Bosun crash.
 Reconcile toward intended state; log every correction. That includes a mount at a host's
 letter that serves another host's remote (`bs-nhvs`, ADR-017): a `Mounted` host whose
 letter is listed with a different `fs` than its own is drained like one whose mount is
 missing, and remounts its own remote behind a fresh probe. The comparison allows for rclone's
 canonical form (`RcloneRemoteNaming.IsSameMountFs`), so a healthy drive is never taken for a
-foreign one. While the system is
+foreign one. A mount at a letter no configured host claims is unmounted
+(`bs-7nc`). While the system is
 suspended the tick skips and makes no rc call, as the idle probe does (ADR-023
 D5 and its `bs-bx06` amendment); the first tick after resume runs as usual.
 
@@ -1201,7 +1282,8 @@ notification thread in production — before the suspend is queued, because a su
 that waited for the channel could miss its three-second budget. The prologue only
 increments a counter (`pendingSuspends`, which closes the mount gate of §4 rule 5) and
 calls `CancelAsync` on the cancellation source of the recurring tick that is
-running. It reads and writes no host state, arms and disposes no timer, and never
+running, and of a post-mount VFS baseline sample if one is in flight. It reads
+and writes no host state, arms and disposes no timer, and never
 throws or blocks. `CancelAsync`, not `Cancel`: the registered callbacks (which
 release a hung probe or rc call) run on the thread pool, not on that thread. Every
 state change a cancelled tick would have made is made by nobody; the tick sees its
@@ -1217,7 +1299,7 @@ on the channel, so it cannot delay a suspend.
 
 | Failure | Required behaviour |
 |---|---|
-| Host unreachable while mounted | Unmount within `interval × failures_before_unmount`. Explorer must not hang. |
+| Host unreachable while mounted | The drain begins within `failures_before_unmount × (interval + probe_timeout_seconds)`, where `interval` is the effective mounted interval of §4 rule 3: the next probe is scheduled only after the previous one returns. 195 s with the defaults 3, 60 and 5. Explorer must not hang. |
 | Host stays TCP-reachable but the mount's SSH channel dies (sleep/resume, a network blip too brief to trip the shallow threshold) | Detected by the recurring deep probe, not the shallow one — the drain begins within `2 × mounted_deep_probe_interval_seconds + 2 × probe_timeout_seconds` (two consecutive failures, the fixed deep-probe failure threshold, each failing probe taking up to the timeout); 610 s with the defaults 300 and 5. See ADR-016 and its 2026-11-02 amendment. |
 | `rclone rcd` dies | Detect via health check, restart it, reconcile mounts from scratch. An unexpected error in the supervision itself is logged, published as a fault (`SupervisionFailed`) and retried after the same delay; it never ends the supervision (ADR-020, `bs-qdry`). |
 | `rclone rcd` alive (answers `core/version`, `rc/noopauth`) but its mount calls hang, with no drain under way | Detected by 3 consecutive reconciliation `mount/listmounts` timeouts (not counted while any host is draining; that is the row below's case): the Degraded `rclone.mount-calls-stuck` health issue (banner leads with Restart rclone) and one automatic rclone restart, at most one per 10 minutes shared with the stuck-drain restart, never while suspended. Mounted drives keep working meanwhile (`vfs/*` takes no lock). See §4 rule 4 and ADR-020's `bs-92d` amendment. |
@@ -1229,15 +1311,15 @@ on the channel, so it cannot delay a suspend.
 | Machine sleeps with mounts up | Unmount on suspend. If we missed it, force-unmount and reconcile on resume. |
 | Config file invalid | Keep running on the last valid config; surface the parse error. Never apply a partial config. A hand edit that fails to *reload* is logged with every error and shown as the Degraded `config.reload-failed` health issue until a later reload succeeds; until then the host editor refuses to save or delete (nothing is written, no `.bak`) so it cannot overwrite the edit from the older model (bs-kj5). Any read error (a locked file, access denied after a permissions change) is retried briefly and then reported the same way, and nothing in a reload may escape its timer thread and end the process (bs-qgz4). On the *first* load there is no last valid config: Bosun still builds its tray icon and window (on an empty stand-in config), shows `hosts.toml is invalid` with the errors, and mounts nothing. |
 | The mount supervisor cannot be built or started (e.g. the container cannot construct a dependency) | Fail soft, visibly (bs-4js). Bosun keeps running. The failure is published as state (`StartupReadiness.SupervisorFaultMessage`), which the health model turns into a Faulted `startup.supervisor-failed` issue titled `The mount supervisor failed to start: <the exception's message>`; the tray icon goes red and the window banner and header show it. "Not started yet" is not a failure: only an attempted-and-failed start sets the message. No host is probed or mounted, and nothing retries — restart Bosun after fixing the cause. |
-| A service the UI is built from cannot be resolved (the supervisor, the config store, the session monitor) | The UI is still built (bs-4js). The tray icon and window exist, using inert stand-ins (`UnavailableMountSupervisor`, `EmptyHostConfigStore`, `NoSessionMonitor`) that show no host rows and make every command a no-op, so nothing mounts or throws. The cause is reported by the health model, not by the stand-in. The host editor is left out when the config it needs is missing. *Copy diagnostics* is not (bs-1kt): it reads the supervisor and the rc client only inside the sections that need them, so without them the bundle's hosts and rclone sections say `unavailable: <reason>` and everything else is still collected. The faults that most need reporting are the ones that make the container throw, so the channel that reports them must not depend on the container. |
+| A service the UI is built from cannot be resolved (the supervisor, the config store) | The UI is still built (bs-4js). The tray icon and window exist, using inert stand-ins (`UnavailableMountSupervisor`, `EmptyHostConfigStore`) that show no host rows and make every command a no-op, so nothing mounts or throws. The cause is reported by the health model, not by the stand-in. The host editor is left out when the config it needs is missing. *Copy diagnostics* is not (bs-1kt): it reads the supervisor and the rc client only inside the sections that need them, so without them the bundle's hosts and rclone sections say `unavailable: <reason>` and everything else is still collected. The faults that most need reporting are the ones that make the container throw, so the channel that reports them must not depend on the container. |
 | An unhandled exception reaches the WPF dispatcher | Before the logger exists, it is terminal and is reported through the catastrophic channel (ADR-012). After the logger exists, Bosun survives it (bs-twz): it is logged as Critical, `e.Handled` is set, and a Faulted `ui.unhandled-exception` issue titled `A UI error occurred; see the log` is reported with the exception's type and message, so the tray icon goes red and the banner shows it. Supervision keeps running. The issue stays until Bosun is restarted — a later recovery of rclone or the supervisor says nothing about whether the window or tray is sound, and the banner offers *Restart Bosun* first. Runaway guard: more than 5 such exceptions within 60 s (a timer throwing on every tick) are no longer handled and the process exits, with the reason logged. `DispatcherExceptionPolicy` holds this logic; `App` only calls it, and an exception inside the handler itself ends the process rather than recursing. |
 | Bosun crashes with mounts up | On next start, enumerate existing mounts via `mount/listmounts` and adopt or clear them before doing anything else. |
-| Claude session tracking is on but a live, Terminal-hosted Claude Code process has no record (plugin not installed or removed, hooks not firing) | Say so causally in the window (ADR-021 Decision 9). Never restore anything on a guess. |
-| The hook helper fails (bad payload, records directory unwritable) or hangs | Exit 0 anyway, inside its own deadline and the hook `timeout`; Claude Code is never disturbed. The session is simply not tracked, and the "not reporting" state covers it. |
-| A restore does not resume (`wt.exe` fails, the folder is gone, `claude` not found) | The dispatched record is never confirmed. Report it by title in the window and the toast, keep it in `dispatched\`, retry at the next trigger. After three unconfirmed attempts, stop retrying and list it as "Could not resume" with a Dismiss action. |
-| A record's transcript is gone | Delete the record; do not open a tab that can only print "No conversation found". |
-| Windows is logging off or shutting down | Stop classifying at `SessionEnding`, so records survive to be restored at the next logon. |
-| Bosun restarts (watchdog, crash, manual) while sessions are running | No duplicates: a live process's record and a live session ID are never restored, and a dispatched record waits out its confirmation timeout. |
+| *Planned (ADR-021).* Claude session tracking is on but a live, Terminal-hosted Claude Code process has no record (plugin not installed or removed, hooks not firing) | Say so causally in the window (ADR-021 Decision 9). Never restore anything on a guess. |
+| *Planned (ADR-021).* The hook helper fails (bad payload, records directory unwritable) or hangs | Exit 0 anyway, inside its own deadline and the hook `timeout`; Claude Code is never disturbed. The session is simply not tracked, and the "not reporting" state covers it. |
+| *Planned (ADR-021).* A restore does not resume (`wt.exe` fails, the folder is gone, `claude` not found) | The dispatched record is never confirmed. Report it by title in the window and the toast, keep it in `dispatched\`, retry at the next trigger. After three unconfirmed attempts, stop retrying and list it as "Could not resume" with a Dismiss action. |
+| *Planned (ADR-021).* A record's transcript is gone | Delete the record; do not open a tab that can only print "No conversation found". |
+| *Planned (ADR-021).* Windows is logging off or shutting down | Stop classifying at `SessionEnding`, so records survive to be restored at the next logon. |
+| *Planned (ADR-021).* Bosun restarts (watchdog, crash, manual) while sessions are running | No duplicates: a live process's record and a live session ID are never restored, and a dispatched record waits out its confirmation timeout. |
 
 ## 7. Explicitly out of scope for v1
 

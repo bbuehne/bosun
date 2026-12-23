@@ -52,7 +52,6 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
     private const string NasProbe = """
         [hosts.nas.probe]
         interval_seconds = 60
-        deep_probe       = true
         """;
 
     private const string NasSession = """
@@ -75,7 +74,6 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         mounted_probe_interval_seconds      = 60
         mounted_deep_probe_interval_seconds = 300
         suspend_unmount_timeout_seconds     = 3
-        start_with_windows                  = true
         """;
 
     private const string ClaudeSessions = """
@@ -236,7 +234,6 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
             mount.vfs_cache_mode = "writes"
             mount.network_mode   = true
             probe.interval_seconds = 60
-            probe.deep_probe       = true
             """),
 
         "known-tables-written-inline" => Toml(
@@ -244,7 +241,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
             """
             mount = { mode = "persistent", drive = "N:", remote_path = "/volume1/share", vfs_cache_mode = "writes", network_mode = true }
             session = { tmux = true, tmux_session = "main" }
-            probe = { interval_seconds = 60, deep_probe = true }
+            probe = { interval_seconds = 60 }
             """),
 
         // The segment under [hosts] is the user's host key, whatever it spells.
@@ -405,7 +402,6 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
             """
             [hosts.jump.probe]
             interval_seconds = 0
-            deep_probe       = false
             """);
 
         var keys = UnknownsOf(toml);
@@ -450,7 +446,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
     public void ACapitalisedKnownTableName_IsAnUnknownTable_ReportedOnce()
     {
         // Bug caught: case-insensitive table matching, or an unknown table reported per key.
-        var toml = Toml(NasTop, NasMount, NasProbe, "[Global]", "rclone_rc_port = 5572", "start_with_windows = true");
+        var toml = Toml(NasTop, NasMount, NasProbe, "[Global]", "rclone_rc_port = 5572", "probe_timeout_seconds = 5");
 
         AssertSingleUnknown(UnknownsOf(toml), "Global", LineOf(toml, "[Global]"));
     }
@@ -541,7 +537,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
     public void AnUnknownKeyInsideAKnownInlineTable_IsReported()
     {
         // Bug caught: the finder does not descend into inline-table values.
-        var toml = Toml(NasTop, "probe = { interval_seconds = 60, deep_probe = true, deep_prob = false }", NasMount);
+        var toml = Toml(NasTop, "probe = { interval_seconds = 60, deep_prob = false }", NasMount);
 
         AssertSingleUnknown(UnknownsOf(toml), "hosts.nas.probe.deep_prob", LineOf(toml, "deep_prob = false"));
     }
@@ -562,7 +558,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         var toml = Toml(
             "[hosts]",
             "nas = { display_name = \"NAS\", hostname = \"nas.example.internal\", port = 22, user = \"someuser\", " +
-            "identity_file = \"~/.ssh/id_ed25519\", mount = { mode = \"none\" }, probe = { interval_seconds = 0, deep_probe = false }, " +
+            "identity_file = \"~/.ssh/id_ed25519\", mount = { mode = \"none\" }, probe = { interval_seconds = 0 }, " +
             "colour = \"red\" }");
 
         AssertSingleUnknown(UnknownsOf(toml), "hosts.nas.colour", LineOf(toml, "colour"));
@@ -602,7 +598,6 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
             """
             [hosts."my host".probe]
             interval_seconds = 0
-            deep_probe       = false
             """);
 
         var key = Assert.Single(UnknownsOf(toml));
@@ -1151,7 +1146,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
             IdleUnmountSeconds = 0,
         },
         Session = new SessionConfig { Autostart = false, Reconnect = true, Tmux = false },
-        Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 0 },
     };
 
     private const string RefusalTail =

@@ -30,7 +30,7 @@ A single-process WPF tray application (.NET 10, C# 14) that:
 - **Supervises SFTP drive mounts** through `rclone`'s remote-control HTTP API,
   with per-host lifecycle tiers (persistent / on-demand / none).
 - **Monitors live SSH sessions** by enumerating `ssh.exe` processes and their
-  TCP state.
+  TCP state. The component exists; nothing in the app uses it today (bs-fib3).
 - **Reacts to system events** — sleep, resume, network change, session lock — by
   unmounting proactively rather than letting mounts wedge.
 - **Restores Claude Code sessions** that a reboot, a shutdown, a logoff, or a
@@ -38,15 +38,16 @@ A single-process WPF tray application (.NET 10, C# 14) that:
   `claude --resume <id>`. It learns about sessions from a hook helper it ships as
   a Claude Code plugin (ADR-021). Off unless `[claude_sessions] enabled = true`.
   **Planned, not built (bs-vqh).** On `main` only the `wt.exe` argument builder
-  exists; the setting is read and written but nothing acts on it.
+  and the process snapshot exist; the setting is read and written but nothing acts on it.
 - **Starts and resumes Claude Code sessions remotely**, from a Claude
   conversation on the maintainer's phone, through a connector behind a
   Cloudflare Tunnel (ADR-024). Bosun runs each session in a pseudo console it
   owns, with Remote Control on, and acts only inside the configured development
   area. Off unless `[remote_sessions] enabled = true`.
   **Being built (bs-4xw).** On `main` so far: the config section, the tool
-  framework and the development-area path guard; no tunnel, connector or
-  pseudo console yet.
+  framework, the development-area path guard, and a loopback MCP listener that
+  checks Cloudflare Access tokens; no tools, tunnel, connector or pseudo console
+  yet.
 
 It is a personal tool, shared publicly. It is **not** a product.
 
@@ -144,11 +145,12 @@ Then `/graphify .` in-session to build the graph.
 | Runtime | .NET 10 (LTS), C# 14 | TFM `net10.0-windows` |
 | UI | WPF | Not WinUI 3 — tray support and unpackaged deploy are rougher there |
 | Tray icon | `H.NotifyIcon` | |
-| Hosting | `Microsoft.Extensions.Hosting` `BackgroundService` | In-process, not a service |
+| Hosting | `Microsoft.Extensions.Hosting` | In-process, not a service. `StartupOrchestrator` (an `IHostedService`) starts the supervisor loop |
 | HTTP | `HttpClient` + `System.Text.Json` | For `rclone rc` |
 | Retry/backoff | Hand-written, no library | `BackoffState` and the supervisor's own timers. Sleep, resume and network changes reset the backoff (I8, ADR-017), so the supervisor owns it |
 | Config | TOML — `Tomlyn` | |
 | Logging | Serilog, rolling file | |
+| Remote MCP server | ASP.NET Core, `ModelContextProtocol.AspNetCore`, `Microsoft.IdentityModel.JsonWebTokens` | ADR-024 |
 | Tests | xUnit | |
 | Publish | single-file, self-contained, win-x64 | |
 | Claude Code hook helper | `src/Bosun.ClaudeHook/`, console, `PublishAot` | **Planned (bs-vqh); the project does not exist yet.** ADR-021 Decision 10: embedded in `Bosun.exe`, written into the generated plugin. Needs the MSVC build tools |
@@ -162,11 +164,12 @@ project. See ADR-021.
 
 The one genuinely awkward area is enumerating live `ssh.exe` sessions and their
 socket state. `Process.GetProcessesByName` gets you the processes; command lines
-need CIM/WMI; TCP state needs a `GetExtendedTcpTable` P/Invoke. Isolate all of
-this behind one interface (`ISessionMonitor`) so the ugliness is contained and
-testable. The Claude Code process snapshot (ADR-021, planned) will go behind the
-same interop layer. The one exception will be `Bosun.ClaudeHook`, a separate
-executable, which keeps its own P/Invoke in a single file of its own.
+need CIM/WMI; TCP state needs a `GetExtendedTcpTable` P/Invoke. Keep this behind
+`ISessionMonitor`, so the ugliness is contained and testable. The Claude Code
+process snapshot (ADR-021) uses the same interop layer. The other files with raw
+interop are listed in `docs/ARCHITECTURE.md` §3; add another only with an ADR.
+`Bosun.ClaudeHook` (planned), a separate executable, will keep its own P/Invoke in
+a single file of its own.
 
 ---
 
@@ -177,7 +180,7 @@ executable, which keeps its own P/Invoke in a single file of its own.
 - **Build must pass before you commit.** `dotnet build` and `dotnet test`.
 - **Do not generalise prematurely.** No plugin architecture. No provider
   abstraction for "other mount backends". No settings UI for options the
-  configuration file already covers. This tool has one user; features that serve
+  configuration file already covers; the host editor is the exception (ADR-019). This tool has one user; features that serve
   a hypothetical second user make it worse for the actual one.
 - **Do not add dependencies** without recording why in `docs/DECISIONS.md`.
 - **When a decision in `docs/DECISIONS.md` appears wrong**, say so explicitly and

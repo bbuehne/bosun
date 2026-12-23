@@ -61,7 +61,7 @@ public sealed class ConfigValidatorAdversarialTests
                 ["host-a"] = ValidHost("host-a") with
                 {
                     Mount = ValidMount() with { Drive = "N:" },
-                    Probe = new ProbeConfig { IntervalSeconds = -30, DeepProbe = true }, // negative-probe-interval
+                    Probe = new ProbeConfig { IntervalSeconds = -30 }, // negative-probe-interval
                 },
                 ["host-b"] = ValidHost("host-b") with
                 {
@@ -101,7 +101,7 @@ public sealed class ConfigValidatorAdversarialTests
             ValidHost("bravo") with
             {
                 Mount = ValidMount() with { Drive = "R:" },
-                Probe = new ProbeConfig { IntervalSeconds = -1, DeepProbe = false },
+                Probe = new ProbeConfig { IntervalSeconds = -1 },
             });
 
         var result = ConfigValidator.Validate(config, AlwaysExists);
@@ -505,7 +505,7 @@ public sealed class ConfigValidatorAdversarialTests
     {
         var idleZero = ConfigOf(ValidHost("host-a") with
         {
-            Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = true },
+            Probe = new ProbeConfig { IntervalSeconds = 0 },
         });
         var mountedZero = new BosunConfig
         {
@@ -571,7 +571,7 @@ public sealed class ConfigValidatorAdversarialTests
             TabColor = "#2D5F3F",
             ColorScheme = "Campbell",
         },
-        Probe = new ProbeConfig { IntervalSeconds = 60, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 60 },
     };
 
     private static MountConfig ValidMount() => new()

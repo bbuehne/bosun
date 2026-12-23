@@ -887,7 +887,6 @@ public sealed class RemoteListenerConfigIndependentTests
 
           [hosts.nas.probe]
           interval_seconds = 60
-          deep_probe       = true
 
         [hosts.jump]
         display_name  = "Jump"
@@ -901,7 +900,6 @@ public sealed class RemoteListenerConfigIndependentTests
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     [Theory]

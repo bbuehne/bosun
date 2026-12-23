@@ -329,6 +329,6 @@ public sealed class SshSessionMonitorTests
             TabColor = "#000000",
             ColorScheme = "Campbell",
         },
-        Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = false },
+        Probe = new ProbeConfig { IntervalSeconds = 0 },
     };
 }

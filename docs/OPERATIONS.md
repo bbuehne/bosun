@@ -1,9 +1,32 @@
 # Operations & Runbook
 
+This page has two parts.
+
+**If you use Bosun**, read the first part:
+
+- [Prerequisites](#prerequisites): what must be on the PC, and where Bosun looks for rclone
+- [Configuration](#configuration): where the settings are, and adding your first host
+- [Importing hosts](#importing-hosts) from PuTTY, WinSCP, FileZilla and others
+- [rclone remotes](#rclone-remotes): checking a host's connection by hand
+- [Failure triage](#failure-triage): **what to do when something goes wrong**
+- [Logs](#logs), and what *Copy diagnostics* collects
+- [Updating and uninstalling](#updating-and-uninstalling)
+
+**If you work on Bosun**, the second part starts at [Running the tests](#running-the-tests). It also has
+[Releasing](#releasing), the long [Manual test protocol](#manual-test-protocol), and the plan for
+[Claude Code session restore](#claude-code-session-restore-not-in-this-release), which is not in this release.
+
+Names such as `bs-947m` are issue numbers and `ADR-012` is an entry in [`DECISIONS.md`](DECISIONS.md). They
+say where something came from; you do not need them to follow a step.
+
 ## Prerequisites
 
-Run `scripts/dev-setup.ps1`. It installs WinFsp, rclone, and uv, and prints the
-Graphify and Beads setup commands.
+To use Bosun, follow [*Requirements*](../README.md#requirements) and [*Install*](../README.md#install) in the
+README. In short: Windows Terminal and the OpenSSH client, WinFsp and rclone for the drives, and an SSH key for
+each host. A drive needs a key with no passphrase.
+
+To work on Bosun, run `scripts/dev-setup.ps1`. It installs WinFsp, rclone, and uv, checks for Windows
+Terminal and the .NET SDK, and prints the Graphify and Beads setup commands.
 
 ### RCLONE_* environment variables
 
@@ -57,27 +80,36 @@ Decision 4):
 ```
 
 On first run, if `hosts.toml` does not exist yet, Bosun creates the directory and
-writes a template with a `[global]` block and every example host commented out —
+writes a template with a `[global]` block and one example host, commented out —
 it configures zero hosts deliberately (a template that tried to mount
-`nas.example.internal` on first launch would be worse than no config at all). Add
-a `[hosts.<key>]` section and restart Bosun to bring a host up. This is the
+`nas.example.internal` on first launch would be worse than no config at all). To
+bring a host up, press **Add Host...** or **Import...** in the window, or add a
+`[hosts.<key>]` section to the file and save it. Bosun applies the change while it
+runs; you do not need to restart it. An empty window is the
 expected first-run path, not an error. Because there is nothing else to see,
-Bosun shows its main window on first run however it was started (from
-`shell:startup`, after a restart by the watchdog, or by hand), once per run. The
+Bosun shows its main window on first run however it was started (at Windows
+login, after a restart by the watchdog, or by hand), once per run. The
 window reads **No hosts configured yet**, shows the full path of `hosts.toml`
 (select it to copy), and has an **Add Host...** button. The same panel appears
 whenever the loaded config holds no hosts. If `hosts.toml` exists but is invalid,
 the panel does not appear; the banner explains the problem instead.
 
-If `hosts.toml` exists but fails to parse or fails validation, Bosun keeps
-running with mounting and remote provisioning disabled — the same graceful
-degradation as a missing WinFsp — rather than refusing to start. Fix the file and
-restart.
+If `hosts.toml` is wrong when Bosun **starts** (it does not parse, or fails validation), Bosun keeps
+running but mounts nothing and does not write the Terminal profiles. The banner reads **hosts.toml is
+invalid** and lists the errors. Fix the file and restart Bosun.
 
-A `config/hosts.example.toml` fuller example, with real host archetypes,
-ships in the repository for reference — it is not what gets copied to
-`%LOCALAPPDATA%\Bosun\hosts.toml` automatically. Full schema:
-`docs/CONFIG-SCHEMA.md`.
+If you save a mistake while Bosun is **running**, it keeps the last good configuration. The banner
+reads **hosts.toml has errors and was not reloaded**. Fix the file and save it; no restart is needed.
+
+Saving a host in the window rewrites the whole file, so your comments are lost. The previous text is kept
+as `hosts.toml.bak` in the same folder.
+
+The repository has a fuller example, [`config/hosts.example.toml`](../config/hosts.example.toml), with
+three kinds of host. Bosun does not copy it for you. [`CONFIG-SCHEMA.md`](CONFIG-SCHEMA.md) describes every
+setting.
+
+**Starting Bosun when you sign in.** Tick **Start with Windows** in the tray icon's menu. No
+setting in `hosts.toml` does this.
 
 ## Importing hosts
 
@@ -113,12 +145,13 @@ Bosun asks for the host's short name and opens the ordinary new-host form with w
   rclone no way to unlock it). The key file field stays empty. To use that key anyway, make an unprotected OpenSSH copy yourself:
   in PuTTYgen load the key (it asks for the passphrase), empty both passphrase boxes, then *Conversions* >
   *Export OpenSSH key*, and choose that file in the form. That is a copy of your key without its protection; keep
-  it somewhere only you can read. (This route was not run on this machine.)
+  it somewhere only you can read. (These steps have not been tried end to end.)
 
 ## rclone remotes
 
 Bosun creates its own sftp remotes from `hosts.toml` via `config/create`, so you
-do not normally hand-edit `rclone.conf`. To verify one manually:
+do not normally hand-edit `rclone.conf`. The remote for the host `[hosts.example-nas]` is called
+`bosun-example-nas`. To check that rclone can reach it, list its top folder:
 
 ```powershell
 rclone lsd bosun-example-nas:
@@ -127,45 +160,131 @@ rclone lsd bosun-example-nas:
 If that fails, Bosun's mounts for that host will fail too. Fix it at the rclone
 layer first.
 
-## Claude Code session restore
+## Failure triage
 
-Off by default (ADR-021). To turn it on:
+When something goes wrong:
 
-1. Set `enabled = true` under `[claude_sessions]` in `hosts.toml` and save. Bosun
-   writes its Claude Code plugin to `%LOCALAPPDATA%\Bosun\claude-plugin\`. If the
-   window does not show tracking as on, restart Bosun.
-2. Install the plugin once, from any shell:
+1. Open Bosun's window (left-click the tray icon). Read the banner at the top, if there is one, and the text in
+   the host's row.
+2. Use the button the banner offers, or **Repair** in the tray menu.
+3. If that does not help, find the symptom below.
+4. To report a problem, use **Copy diagnostics** first, before you restart anything. See
+   [`CONTRIBUTING.md`](../CONTRIBUTING.md) for what to send, and read the files before you share them: they
+   hold your host names and user names.
 
-   ```powershell
-   claude plugin marketplace add "$env:LOCALAPPDATA\Bosun\claude-plugin"
-   claude plugin install bosun-claude-sessions@bosun
-   ```
+A few rows mention an invariant (I2, I7) or an ADR. Those are for people working on Bosun.
 
-3. In Claude Code, run `/config` and set **Enable Remote Control for all
-   sessions** to `true` (`remoteControlAtStartup`), so restored sessions reconnect
-   to your phone and the Desktop app on their own.
-4. In Windows Terminal, set **Startup > When Terminal starts** to anything other
-   than "Open windows from a previous session". Otherwise Terminal reopens the
-   same tabs as plain shells beside the ones Bosun restores.
+| Symptom | First check |
+|---|---|
+| Explorer hangs on a drive | Choose **Repair** > **Restart rclone** in the tray menu. If Bosun does not respond either, end `rclone.exe` in Task Manager; the drive should then disappear (neither has been tried on a real hang yet). This is a bug: Bosun should have unmounted the drive when the host went away (ADR-005). Please report it with **Copy diagnostics**. |
+| Banner says **hosts.toml is invalid** | The file was wrong when Bosun started, so nothing is mounted. The banner lists each error. Fix `%LOCALAPPDATA%\Bosun\hosts.toml`, then restart Bosun. |
+| Banner says **hosts.toml has errors and was not reloaded** | Your last edit has a mistake, so Bosun still uses the settings from before it. The banner lists each error. Fix the file and save it; the banner clears by itself. |
+| Banner says **WinFsp is not installed** | Drives are off; Terminal profiles still work. Install it (`winget install WinFsp.WinFsp`), then restart Bosun. |
+| Banner says **Another program is using rclone's control port**, or **Another rclone is answering on Bosun's control port** | Something else holds port 5572 (`rclone_rc_port`), often an rclone you started yourself. Close that program and press **Restart rclone**, or set another `rclone_rc_port` in `hosts.toml` and restart Bosun. |
+| Banner says "rclone was not found" | The message lists every place Bosun looked (PATH first, then the install locations in *Where Bosun looks for rclone*). If rclone is installed somewhere not on that list, add it to `PATH` and sign out and back in. If it was only just installed to a listed place, press **Restart rclone** in the banner (or restart Bosun). Mounting is off until rclone is found; terminal profiles and SSH sessions keep working. The log shows `Using rclone from <source>: <path>` once it is found. |
+| Drive never appears | Read the host's row: it says why. An on-demand host mounts only when you choose **Mount**. A drive you unmounted yourself stays unmounted until you choose **Mount** or restart Bosun. If the row shows an SFTP or key error, try `rclone lsd bosun-<key>:` in PowerShell (see *rclone remotes*): it fails the same way with more detail. A key that has a passphrase cannot mount a drive. |
+| Host row says **P: is not mounted -- P: is already in use by something else on this PC. Free the letter or choose another drive for this host.** (the sentence stands alone, with no "mount failed N times; last error:" before it, as for a host-key refusal) | rclone refused to mount at that letter because Windows already has something there: a USB disk, a `subst` drive, a `net use` mapping. `mountpoint path already exists: P:` is the line rclone logged, and it is in Bosun's log too (`mount/mount failed for ...`). Free the letter (disconnect the other drive, `net use P: /delete`, `subst P: /d`) or give the host another `drive` in `hosts.toml`. Bosun keeps retrying on the mount-retry ladder and mounts once the letter is free. The wording is read from rclone's source and not yet observed; if a taken letter shows rclone's own text instead, the wording differs (report it). |
+| Host row says **Host key not verified: connect once through this host's Terminal profile, then Bosun will mount it.** | Bosun checks each host's SSH key against `%USERPROFILE%\.ssh\known_hosts`, the file `ssh.exe` uses (ADR-025), and this host's key is not in it. The host answered; Bosun declined to trust it, so nothing is mounted. Open the host's Terminal profile and connect once. With `StrictHostKeyChecking accept-new` in `~\.ssh\config`, `ssh.exe` records the key; otherwise answer its prompt. Bosun never writes to `known_hosts`. The next scheduled attempt then mounts the host (attempts are paced on the mount-retry ladder, so allow up to the slowest `backoff_seconds` step). |
+| Host row says **Host key does not match known_hosts. Check the server; …** | `known_hosts` has a different key for this host than the one the server presented. Either the server's key really changed (a reinstall, a new server at the same name), or something else is answering at its address. Do not just delete the line. Confirm with whoever runs the server, then remove the old line from `known_hosts` and connect once through the Terminal profile. |
+| Host row says **No known_hosts file at %USERPROFILE%\.ssh\known_hosts, so no host can be verified.** | The file does not exist, so no host can mount. Connect to each host once through its Terminal profile; `ssh.exe` creates the file when it records the first key. |
+| Drive appears then vanishes | Expected on probe failure — check whether the host is genuinely reachable. If the host row says `mount failed ...; last error: P: is presented as a Fixed drive instead of a network drive`, the drive appeared and Bosun unmounted it on purpose: rclone mounted it but did not honour `--network-mode` (Invariant I7), which would make Explorer misbehave. Check the rclone version and its `mount/mount` handling of `network_mode`; Bosun retries on the mount-retry ladder, so the drive may flash up again until the cause is fixed. Other reasons seen here: `does not exist (drive type NoRootDirectory)` (rclone reported success but no drive letter is there) and `could not verify that P: is a network drive` (the drive type could not be read; the message carries the exception). |
+| Terminal profiles missing | Terminal reports **nothing** when a fragment fails to parse — no toast, no UI surface, no default log entry; it skips that fragment and loads the rest. Profiles appearing in the dropdown is the only confirmation available. Check `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\Bosun\bosun.json` exists and is valid JSON, then restart Terminal. Bosun's own log records each write. (The Store-vs-unpackaged path distinction is a red herring — see ADR-006's amendment.) |
+| Profile opens but the connection fails | Bosun connects with the host's own `hostname`, `port`, `user` and `identity_file` (ADR-013 Amendment 1), so check those first. Reproduce exactly what the profile runs: `ssh -i "<identity_file>" -p <port> -- <user>@<hostname>`. `Could not resolve hostname` means the `hostname` field is wrong, not that an `ssh_config` alias is missing — none is needed. If a Terminal profile still runs the old `ssh <host-key>` form, its fragment predates the amendment; restart Bosun to rewrite it. |
+| `ssh: no key found` / `failed to parse private key file` | `identity_file` points at a **public** key (`.pub`) or a PuTTY `.ppk`. rclone and ssh both need the OpenSSH-format private half. For a `.ppk` without a passphrase, use **Import...** > PuTTY (or any source that names that key): Bosun offers to write an OpenSSH copy (see *Importing hosts*). For a passphrase-protected `.ppk`, Bosun does not convert it; follow the PuTTYgen steps under *Importing hosts*. Export a Bitvise key via *Client key manager* → *Export* → OpenSSH format. |
+| Profile lost its colours or font after a rename | Terminal derives profile identity from the GUID, and Bosun derives that GUID from the host's **config key**, not `display_name` (ADR-013). Renaming `display_name` should be safe; renaming the TOML key is what creates a new profile. |
+| Terminal profiles duplicated | Something wrote to `settings.json`. Invariant I5 violation. |
+| Files fail to save from an editor | `vfs_cache_mode` below `writes`. Validation should have caught this. |
+| Banner says **hosts.toml has settings Bosun does not recognise** (`config.unknown-keys`), or the host editor says `Nothing was saved. '…' has settings Bosun does not recognise: …` | `hosts.toml` loaded and Bosun is running on it, but it holds tables or keys Bosun does not know, listed with their line numbers (for example `hosts.nas.mount.drve (line 14)`). The usual cause is a misspelt key, so the setting is doing nothing. It can also be a table written for a newer Bosun. The host editor refuses to save or delete while any are present, because a save rewrites the whole file and would delete them. Open the file, correct the spelling or remove the lines, and save it: Bosun reloads, the banner clears, and the host editor works again. The same list is in the log as one `does not recognise` warning per load. There are no repair buttons, because nothing but editing the file fixes it. See `docs/CONFIG-SCHEMA.md`, "Unknown tables and keys". |
+| The health banner is showing, or a drive is stuck | Use the repair buttons in the banner, or **Repair** in the tray menu (ADR-020). *Restart rclone* replaces `rclone rcd` and reconciles every host. *Unmount all & re-probe* drops every mounted drive and brings persistent hosts back after a fresh check (it does not park hosts or un-park ones you unmounted). *Restart Bosun* starts a fresh Bosun and shows its window; it does not count against the watchdog's restart limit. Each asks first if a drive would disconnect. Use **Copy diagnostics** before restarting if you want to keep the evidence. |
+| Banner reads **A drive could not be unmounted** (or **Some drives could not be unmounted**), issue `mount.drain-stuck` | rclone has not confirmed a drive unmounted, even after the forced unmount, for 2 minutes (ADR-020, `bs-7nc`). The drive letter may still show in Explorer, and Explorer may hang on it. The log has `Unmount for <key> at <drive> did not confirm within 10s; escalating to forced unmount`, then `Drain of <key> at <drive> has been unconfirmed for ... requesting ONE automatic rclone restart`. Bosun asks rclone to restart itself once for this (the banner says how that ended); the restart drops every mount, and persistent hosts remount after a fresh probe. The banner clears when the drive is confirmed gone, normally within seconds of rclone coming back. If the text says Bosun will not restart rclone again by itself, or the drive is still there after a restart, press **Restart rclone** in the banner; if that fails too, **Copy diagnostics**, then **Restart Bosun**. Bosun requests at most one automatic restart per drain and one per 10 minutes. |
+| Banner reads **rclone is not answering mount requests**, issue `rclone.mount-calls-stuck` | rclone has not answered Bosun's last 3 checks of its mounts (each runs every 30 seconds and waits 10) and no drive is being unmounted at the time (ADR-020, `bs-92d`). Drives that are already mounted may keep working; Bosun cannot mount, unmount or check them until rclone answers. The log has repeating `Reconciliation: mount/listmounts failed ... rc timeout` warnings, then `rclone has not answered mount/listmounts for 3 reconciliation ticks in a row; requesting ONE automatic rclone restart`. Bosun asks rclone to restart itself once for this (the banner says how that ended); the restart drops every mount, and persistent hosts remount after a fresh probe. The banner clears at the first check rclone answers. If the text says Bosun will not restart rclone again by itself, or it stays after a restart, press **Restart rclone** in the banner; if that fails too, **Copy diagnostics**, then **Restart Bosun**. Bosun requests at most one automatic restart per episode and one per 10 minutes, counting restarts for a stuck drive. If the text says it restarted rclone less than ten minutes ago, it will try again once that has passed, or you can press **Restart rclone** now. |
+| Red tray icon and a banner reading **The mount supervisor failed to start: …** | Nothing is being probed or mounted this session, and nothing will retry. The text after the colon is the real exception message (the tooltip may cut it short; the banner shows it whole). Typical cause: a startup dependency the program could not build, which is a Bosun bug rather than something wrong with your hosts. Find the full exception in the log (search for `Failed to start the mount supervisor`), then **Restart Bosun**. Terminal profiles still work. The window will list no hosts. **Copy diagnostics** still works: `hosts.json` reads `unavailable: <reason>`, and `startup.json` and `summary.txt` carry the supervisor's failure message. |
+| "Bosun restarted itself" notice | The watchdog found the mount supervisor stalled and restarted Bosun (the window stays hidden for that). The notice gives the time and reason; **Dismiss** removes it, or it goes after 24 hours. The log has the details. |
 
-New sessions are tracked from then on. Sessions already running when you
-installed the plugin are not, until they are restarted. The window lists tracked
-sessions, and says so if a Claude Code session in Terminal is not reporting, or if
-the plugin is out of date after a Bosun update.
+## Logs
 
-What is restored: a session killed by a reboot, shutdown, or logoff reopens when
-Bosun starts; a session killed because Terminal exited reopens the next time you
-launch Terminal. Closing your last tab, or Terminal's only window, counts as
-Terminal exiting, the same way Terminal's own session restore treats it.
+`%LOCALAPPDATA%\Bosun\logs\` — rolling daily. Every state transition is logged
+with the host, from-state, to-state, and trigger. When filing a bug, this is the
+part that matters.
 
-What is not: a session you ended (`/exit`, Ctrl+D), a tab you closed while
-Terminal kept running, a session you opened and never typed into, `claude -p`
-runs, and sessions in an elevated Terminal window.
+**Level.** The log is at Information. For a more detailed trace, set the
+`BOSUN_LOG_LEVEL` environment variable to `Debug` (or `Verbose`) and restart
+Bosun:
 
-To turn it off, set `enabled = false`; Bosun stops restoring and leaves its
-records alone. To remove it entirely, also run
-`claude plugin uninstall bosun-claude-sessions@bosun` and delete
-`%LOCALAPPDATA%\Bosun\claude-sessions\` and `%LOCALAPPDATA%\Bosun\claude-plugin\`.
+```
+setx BOSUN_LOG_LEVEL Debug       -- then quit and start Bosun again
+setx BOSUN_LOG_LEVEL ""          -- back to Information
+```
+
+It is read once at startup, from the environment Bosun is launched in, so a Bosun
+started at login needs you to sign out and in again after `setx`. A value that is
+not a level name is ignored, and the log says so in its first lines. Debug is meant
+for a session spent chasing a problem, not for leaving on. The level is an
+environment variable and not a `hosts.toml` key because the logger starts before
+the configuration is read, and a failure to read it is exactly when you want Debug.
+`Microsoft.*` and `System.*` log only warnings and errors at every level.
+
+**Size.** Each day gets its own file, `bosun-yyyyMMdd.log`. A file that reaches
+20 MB rolls to `bosun-yyyyMMdd_001.log`, then `_002`, and so on, and Bosun keeps
+the newest 10 files. The log directory therefore never holds more than 200 MB. On
+an ordinary day that means about ten days of history.
+
+**A fault that keeps happening is logged once.** When something fails on a timer
+(rclone not answering, `mount/listmounts` failing, an unmount that cannot get
+through), the log shows the first failure in full, then nothing, then a short line
+about every ten minutes:
+
+```
+rclone rcd start: still failing: rclone rcd started but did not become healthy ... HTTP 401 ... (41 attempts since 09:14)
+```
+
+A change in the kind of failure (HTTP 401 becoming connection refused) is logged at
+once, and so is recovery (`... working again after 150 failed attempts since 09:14`).
+So a long outage reads as a few lines, not thousands. Stack traces appear only for
+exceptions Bosun did not expect; a 401, a refused connection or an rc timeout is
+described in words.
+
+**What a bundle holds.** *Copy diagnostics* includes every `*.log` file modified in
+the last three days, rolled `_001` files included. It also holds `summary.txt` (open
+this first), the health issues, `startup.json` (config state and errors, WinFsp, rclone
+and the supervisor's own start failure), `hosts.json`, the rclone processes and the rc
+port's owner, `drives.json`, `rclone-mounts.json` (rclone's own list of mounts from
+`mount/listmounts`, to compare with `drives.json`; only asked when rclone answers),
+`events.json`, `version.txt`, the config with secrets masked, and
+`bootstrap-failures.log` (the last 64 KiB of `%TEMP%\Bosun\bootstrap-failures.log`, only if
+it exists). A section that cannot be collected says why and the rest are still written.
+If any could not be, the dialog after the bundle opens says "Diagnostics bundle written with N
+collection problems" and lists the first few; `summary.txt` lists them all. A section that is
+`unavailable` because the supervisor or rclone is down is the state being diagnosed, not a
+collection problem.
+
+**Before you share a bundle.** It is not anonymous. `summary.txt` has a **PRIVACY** section that lists, in
+plain words, which personal details are still in the zip (host names and addresses, user names, key file
+paths, mounted folders, drive letters, remote-session identifiers, your Windows user name in paths, log and
+event text) and what Bosun removed (passwords, tokens, private keys, Bearer and Cloudflare Access values,
+URL user names and passwords). Read it, and open the files it names if you are unsure. Bosun keeps the 5
+newest bundles in `%LOCALAPPDATA%\Bosun\diagnostics\` and deletes older ones each time it writes a new
+one; it deletes only files named like `bosun-diagnostics-<yyyyMMdd-HHmmss>.zip`. Copy a bundle somewhere
+else to keep it.
+
+## Updating and uninstalling
+
+To update, and to remove Bosun, follow [*Update*](../README.md#update) and
+[*Uninstall*](../README.md#uninstall) in the README. Three things those steps leave behind:
+
+- `%TEMP%\Bosun`, which holds a small log if Bosun ever failed before its normal log was open. You can
+  delete it.
+- WinFsp and rclone. Bosun does not remove them. If nothing else on your PC uses them, uninstall them in
+  *Settings > Apps*, or with `winget uninstall`.
+- Lines in `%USERPROFILE%\.ssh\known_hosts`. `ssh.exe` added those when you accepted a host key, and
+  ssh still uses them. Leave them.
+
+Removing a host in Bosun does not remove its `bosun-<key>` section from rclone's configuration file.
+Delete the section by hand if you want it gone.
+
+---
+
+**The user's guide ends here.** The rest of this page is for people who build, test and release Bosun.
 
 ## Running the tests
 
@@ -189,6 +308,16 @@ Mark such a test with `[Trait(TestCategories.Category, TestCategories.Integratio
 > `--filter "Category=Integration"` yields `(Category!=Integration)&(Category=Integration)` and
 > silently matches nothing — it looks like a clean run. Use `--settings` as shown above.
 
+## Updating your own copy from a checkout
+
+`scripts/update-local.ps1` (PowerShell 7.6 or later, not as administrator) builds the checkout and
+replaces `publish\Bosun.exe`. It builds and checks your `hosts.toml` with the new build's own rules
+while the current Bosun keeps running, then waits for you to choose Exit from the tray, installs,
+starts Bosun, and checks that each persistent drive comes back. It never stops Bosun itself and never
+changes `hosts.toml`. The old build is kept as `publish\Bosun.exe.previous`, and a copy of your settings as
+`hosts.toml.previous` beside `hosts.toml`, because an older build can refuse a file a newer one saved. `-CheckOnly` stops after
+the checks.
+
 ## Releasing
 
 A release is a `v*` tag on a commit that is already on `main`. Pushing the tag runs
@@ -200,6 +329,9 @@ A release is a `v*` tag on a commit that is already on `main`. Pushing the tag r
 3. publishes `Bosun.exe` (the publish shape lives in `src/Bosun/Bosun.csproj`);
 4. attaches `Bosun.exe` and `Bosun.exe.sha256` to the GitHub release. Check a download with
    `sha256sum --check Bosun.exe.sha256`, or compare `(Get-FileHash Bosun.exe).Hash` with the file.
+
+The exe's version is the tag without its `v`; the workflow refuses a tag that is not `v1.2.3` or
+`v1.2.3-suffix`. Any other build says `0.0.0-local` plus the commit.
 
 To re-run a release for an existing tag, use *Run workflow* and pick the **tag**, not a branch.
 
@@ -455,7 +587,7 @@ carry millisecond timestamps with your local offset; compare against your own no
 ### Suggested order
 
 Quick tests first, the overnight one last, so a mistake in the setup does not cost a
-night: T11, T16, T17, T14, T4, T5, T9, T8, T15, T10, T3, T2, T7, T6, then T1. T12, T13 and T9 part E
+night: T11, T16, T17, TA, T14, T4, T5, T9, T8, T15, T10, T3, T2, T7, T6, then T1. T12, T13 and T9 part E
 need the Debug build with an injected fault (*Shared steps > Debug build with an injected
 fault*), so do them together in one sitting, after the tests above that use your normal
 Bosun. The whole set takes a few hours of attended time plus the overnight sleep.
@@ -895,7 +1027,7 @@ A daytime check of the same suspend path T1 uses, with a one-minute sleep.
    **Expected:** only the drain (`Mounted -> Draining`, `Draining -> Disabled`). **No
    `-> Mounting` transition** between those two timestamps. If something
    tried, the good evidence is `Not mounting <key> (<trigger>): the system is
-   suspended (Invariant I8); staying ...`.
+   suspended or a suspend is pending (Invariant I8); staying ...`.
    Limit of this test: it can only show that nothing mounted. It cannot make a mount
    attempt land in the seconds between the suspend notice and the machine actually
    sleeping, which is the case `bs-bv0` closes; that is covered by unit tests only.
@@ -1154,15 +1286,21 @@ Do **F4** at the end.
    (a mount marked `-- NOT among the logical drives` is a disagreement worth
    reporting); a `supervisor: running` line under `STARTUP`; either `COLLECTION
    PROBLEMS: none` or a list you can account for.
+   Near the end, a **PRIVACY** section lists what is still in the zip about you and what was
+   removed; it names the files each detail is in and says Bosun keeps the 5 newest bundles.
 4. Secrets: `Select-String -Path (Get-ChildItem $env:TEMP\bosun-diag -Recurse -File).FullName -Pattern 'RCLONE_RC_PASS|rc-pass|BEGIN OPENSSH PRIVATE KEY'`.
    **Expected:** no private key block; any `RCLONE_RC_*` or `rc-pass` occurrence is
    followed by `***`, never a value.
 5. `hosts.json` > `recentTransitions` is newest first and includes the transitions
    from your recent tests, with `from`, `to`, `trigger` and `drainCause`.
 6. Delete `$env:TEMP\bosun-diag` (it holds your logs).
+7. Old bundles: press **Copy diagnostics** until `%LOCALAPPDATA%\Bosun\diagnostics\` has held more
+   than 5 bundles (open the folder and count the `bosun-diagnostics-*.zip` files after each).
+   **Expected:** after the sixth, the oldest is gone and 5 remain, the newest being the one just
+   written; any other file you put in that folder is still there.
 
 The failure path (a write failure shown through the window-owned prompt, `bs-6bc`) is
-not provoked here. **PASS** when steps 1 to 5 match. **FAIL** otherwise.
+not provoked here. **PASS** when steps 1 to 5 and 7 match. **FAIL** otherwise.
 
 ### T15 — A wake with nobody at the machine is still a resume  *(ADR-026; bs-4gv; Invariant I8)*
 
@@ -1561,6 +1699,71 @@ Then remove the `Match exec` line and the `Host t17-ssh` block from `%USERPROFIL
 
 **VOID** when the Import window cannot be opened because `hosts.toml` did not load (use Part E only).
 
+### TA — Screen reader and high-contrast theme  *(bs-4shq)*
+
+The unit tests check that every control and every table row has an accessible name, and that the colour
+pairs measure at least 4.5:1 in the normal theme. They cannot start Narrator, switch Windows to a
+high-contrast theme, or hear what is spoken. This test does. It changes nothing in Bosun, mounts nothing and
+takes about 20 minutes. It uses Windows' own screen reader, Narrator, and one high-contrast theme.
+
+Before you start: run the Bosun you use day to day, with at least one host configured, and open its window
+from the tray. Have the **Import...** window ready (you need not import anything). Write down which theme
+Windows is using now, so you can put it back.
+
+**Part A: Narrator.**
+
+1. Press **Win+Ctrl+Enter** to start Narrator, then click the Bosun window. **Expected:** Narrator says the
+   window's title ("Bosun").
+2. Press **Tab** until the focus has passed the three buttons at the top right. **Expected:** Narrator
+   says "Import..." , "Add Host..." and "Copy diagnostics", each as a button.
+3. Press **Tab** to the host table, then **Down arrow** once for each host. **Expected:** the table is
+   announced as "Hosts". Each row is read as the host's name, the State word and the sentence from the
+   Details column, for example "Mercury, Mounted. P: is mounted ...". It is never read as a type name such
+   as "HostRowPresentation".
+4. Press **Add Host...**. **Expected:** Narrator reads "Short name for this host" as the name of the text
+   box. Type the short name of a host that already exists. **Expected:** Narrator says the sentence that
+   the name is already used, without you moving the focus to it. Press **Cancel**.
+5. Press **Add Host...** again, type a new short name, press **Continue**, and **Tab** through every field
+   of the form. **Expected:** each text box and list is read with the sentence printed above it
+   ("Hostname or IP address", "Port", "When to mount", "Drive letter (D: to Z:)", and so on); none is read as
+   only "edit" or "combo box". The button beside the key field is read as "Browse for the private key
+   file". The colour squares are read by name ("Forest", "Teal", "Indigo" ...), not as an unnamed button.
+6. Clear **Hostname**, type `abc` in **Port**, and press **Save**. **Expected:** Narrator speaks the
+   messages that appear under the two fields and the "Save failed" line. Press **Tab** to **Hostname**.
+   **Expected:** Narrator reads its name, then the error message as its description. Press **Cancel**, and
+   answer **Yes** if asked whether to discard.
+7. Press **Import...**. **Expected:** the source list is read as "Import from:". Choose a source that has
+   entries. **Expected:** Narrator speaks the status line ("Found ..." or why nothing was found). The list is
+   read as "Connections found"; a row is read as its name, host, user and port, for example "nas,
+   nas.example.test, user alice, port 22"; a row that cannot be imported ends with "cannot be imported" and
+   the reason. Press **Cancel**.
+8. Press **Win+Ctrl+Enter** again to stop Narrator.
+
+**Part B: a high-contrast theme.**
+
+9. With the Bosun window open and showing at least one host, open **Settings > Accessibility > Contrast
+   themes** and choose **Night sky** (or another dark theme), then **Apply**. Do not restart Bosun.
+   **Expected:** the Bosun window recolours by itself within a few seconds. Every piece of text is readable
+   against its background. The window has no cream, pink or pale-yellow patches left: a row that needs a
+   look is told apart by its mark and the words in the State column ("▲ Unreachable"), not by a colour.
+10. Select a row, then select a different one. **Expected:** the selected row's text stays readable, in
+    the colours of the theme's selection.
+11. If a health banner or a row in Warning or Error is on screen (the Unreachable and Mount failing rows
+    in T3 and T16 are examples), look at it. **Expected:** the banner has the theme's window colour with a
+    border in the theme's text colour, and its text is readable.
+12. Press **Add Host...** and **Continue**. **Expected:** the hint lines under the first field and the
+    note about network drives are readable, not dark grey on black. Save with the Hostname empty.
+    **Expected:** the error messages are readable. Cancel out of the form.
+13. Open **Import...** and **Cancel**, to look at the window once in this theme. **Expected:** the
+    explanatory sentences under "Import from:" are readable.
+14. Choose **None** in **Settings > Accessibility > Contrast themes** and **Apply**. **Expected:** the
+    window returns to its normal colours by itself: amber and pink rows and the cream banner come back, with
+    dark text on each. Put back the theme you wrote down.
+
+**PASS** when every Expected line holds. **FAIL** if any control is read with no name or with a type name,
+if a message that appears is not spoken, or if any text is hard to read in Part B. **VOID** if Narrator did
+not start, or Windows did not switch theme.
+
 ### Results
 
 Leave a cell empty until the run has happened. "Performed on" is the date you ran it;
@@ -1597,6 +1800,8 @@ the notes beside it.
 | T17 Part B, .ppk conversion (bs-coy8.3) | | | | | |
 | T17 Part C, cancel at each step (bs-coy8.3) | | | | | |
 | T17 Parts D and E, missing source; hosts.toml not loaded (bs-coy8.3) | | | | | |
+| TA Part A, Narrator reads every control and row (bs-4shq) | | | | | |
+| TA Part B, high-contrast theme (bs-4shq) | | | | | |
 
 `CLAUDE.md` §7 items 4 and 5 are T1 and T2. The ADR-020 recovery paths in `bs-e90`
 that are not repeated here (an orphaned rcd, the health banner and Repair buttons,
@@ -1652,7 +1857,7 @@ means something changed. Recipe for explaining any result:
 | `Forced deep probe failed for mounted host <key> immediately after <resume or network change> ...` | The same probe forced by a transition; one failure is enough (ADR-017). |
 | `Not mounting <key> (...): the system is suspended or a suspend is pending (Invariant I8) ...` | A mount was held back because the machine is suspending, or a suspend has been called and is waiting its turn. |
 | `The <tick> tick for <key> was preempted by a pending suspend (Invariant I8, ADR-023) ...` | A routine check (idle probe, mounted shallow or deep probe, VFS sample, idle-unmount, reconciliation) was cut short by a suspend. Its result was thrown away; it did not count as a failed probe. |
-| `Abandoning the mount of <key> (...): its deep probe passed but a suspend is pending ...` | A mount that was about to be sent was dropped because the machine is about to sleep. Not a mount failure. |
+| `Abandoning the mount of <key> (...): a suspend is pending and its deep probe passed (Invariant I8) ...` (or `... was preempted ...`) | A mount that was about to be sent was dropped because the machine is about to sleep. Not a mount failure. |
 | `Not enabling <key> (...): a suspend is pending ...` | A host's re-enable was held back; it stays `Disabled` and resume enables it. |
 | `Idle probe tick for <key> skipped: the system is suspended ...` | The recurring idle probe does nothing while suspended; resume probes the host. |
 
@@ -1665,7 +1870,7 @@ code's typed `drainCause` in `hosts.json` is the reliable field for scripts):
 | | `resume: previously enabled` | Waking after the suspend drain. |
 | | `auto re-enable after drain` | A drain finished; probing again. |
 | | `mount-retry backoff elapsed` | Retrying a failed mount, paced. |
-| | `repair: re-probe after unmount all`, `repair: re-probe` | A Repair action. |
+| | `repair: re-probe after drain`, `repair: re-probe` | A Repair action. |
 | | `config change: <x>` | `hosts.toml` changed. |
 | `Probing -> Ready` / `Unreachable` | `initial probe succeeded (<why>)` / `initial probe failed: <outcome> (<why>)` | The one-shot probe after enabling. |
 | `Unreachable -> Ready`, `Ready -> Unreachable` | `probe succeeded (<why>)` / `probe failed: <outcome> (<why>)` | A recurring probe changed the result. `<why>` is `periodic idle probe`, `network change: bypass backoff`, `resume: bypass backoff`, `user retry now`, or `user mount request: immediate probe (ADR-014 rule 8)`. |
@@ -1697,90 +1902,9 @@ bypass backoff))`, `Ready -> Mounting`, `Mounting -> Mounted`. Read it as: netwo
 event, drive taken down on purpose, host unreachable while the link was out, host
 back, drive back.
 
-### Claude Code session restore (ADR-021)
-
-Setup for all of these: `[claude_sessions] enabled = true`, the plugin installed,
-`remoteControlAtStartup` on, Terminal's own session restore off. "Three sessions"
-means three tabs, in different folders, each running `claude` with at least one
-prompt sent. "Wait" means at least one minute, so Bosun has classified at least
-once.
-
-#### C1: Restart with sessions open  *(the acceptance test for ADR-021)*
-1. Three sessions open. Restart Windows.
-2. **Pass:** after login, one Terminal window opens with three tabs, each in its
-   original folder, each showing its resumed conversation. Each appears in the
-   Claude app as connected through Remote Control. One toast says three sessions
-   were restored.
-
-#### C2: Restored sessions survive a second restart
-1. Straight after C1, without typing into any restored tab, restart again.
-2. **Pass:** the same three sessions are restored again.
-
-#### C3: Shut down and power on
-1. Three sessions open. Use **Shut down** (Fast Startup on, the Windows default).
-   Power on.
-2. **Pass:** as C1.
-
-#### C4: Log off and back on
-1. Three sessions open. Sign out. Sign back in.
-2. **Pass:** as C1.
-
-#### C5: Terminal exits underneath sessions
-1. Three sessions open. End `WindowsTerminal.exe` from Task Manager.
-2. **Pass:** nothing opens on its own. Launch Terminal: the three sessions are
-   restored into that window.
-
-#### C6: Deliberate ends are not restored
-1. Four sessions open. In one, type `/exit`. Close a second with its tab's X while
-   Terminal stays open. Open a fifth tab, run `claude`, and send nothing. Wait.
-2. Restart Windows.
-3. **Pass:** only the two untouched, prompted sessions are restored.
-
-#### C7: Closing the only window
-1. One Terminal window with two sessions. Close the window with its X.
-2. **Pass:** nothing opens on its own. Launch Terminal: both sessions are restored
-   (the accepted limitation in ADR-021 Decision 5).
-
-#### C8: Non-interactive runs are not restored
-1. In a tab, run a loop of `claude -p "say hi"` calls. Restart mid-loop.
-2. **Pass:** no tab opens for any of them.
-
-#### C9: Bosun restarts while sessions run
-1. Three sessions open. Use **Restart Bosun** from the tray.
-2. **Pass:** no new tabs open; the window still lists the three sessions.
-
-#### C10: Tracking not installed
-1. Uninstall the plugin and empty `%LOCALAPPDATA%\Bosun\claude-sessions\`. With
-   `enabled = true`, start a session in Terminal. Wait.
-2. **Pass:** the window says tracking is not reporting and names the plugin as
-   the likely cause.
-
-## Failure triage
-
-| Symptom | First check |
-|---|---|
-| Explorer hangs on a drive | Was a mount left up while the host went away? Check the supervisor log for a missed unmount. This is an ADR-005 violation and a bug. |
-| Banner says "rclone was not found" | The message lists every place Bosun looked (PATH first, then the install locations in *Where Bosun looks for rclone*). If rclone is installed somewhere not on that list, add it to `PATH` and sign out and back in. If it was only just installed to a listed place, press **Restart rclone** in the banner (or restart Bosun). Mounting is off until rclone is found; terminal profiles and SSH sessions keep working. The log shows `Using rclone from <source>: <path>` once it is found. |
-| Drive never appears | Deep probe failing. Try `rclone lsd <remote>:` manually. |
-| Host row says **P: is not mounted -- P: is already in use by something else on this PC. Free the letter or choose another drive for this host.** (the sentence stands alone, with no "mount failed N times; last error:" before it, as for a host-key refusal) | rclone refused to mount at that letter because Windows already has something there: a USB disk, a `subst` drive, a `net use` mapping. `mountpoint path already exists: P:` is the line rclone logged, and it is in Bosun's log too (`mount/mount failed for ...`). Free the letter (disconnect the other drive, `net use P: /delete`, `subst P: /d`) or give the host another `drive` in `hosts.toml`. Bosun keeps retrying on the mount-retry ladder and mounts once the letter is free. The wording is read from rclone's source and not yet observed; if a taken letter shows rclone's own text instead, the wording differs (report it). |
-| Host row says **Host key not verified: connect once through this host's Terminal profile, then Bosun will mount it.** | Bosun checks each host's SSH key against `%USERPROFILE%\.ssh\known_hosts`, the file `ssh.exe` uses (ADR-025), and this host's key is not in it. The host answered; Bosun declined to trust it, so nothing is mounted. Open the host's Terminal profile and connect once. With `StrictHostKeyChecking accept-new` in `~\.ssh\config`, `ssh.exe` records the key; otherwise answer its prompt. Bosun never writes to `known_hosts`. The next scheduled attempt then mounts the host (attempts are paced on the mount-retry ladder, so allow up to the slowest `backoff_seconds` step). |
-| Host row says **Host key does not match known_hosts. Check the server; …** | `known_hosts` has a different key for this host than the one the server presented. Either the server's key really changed (a reinstall, a new server at the same name), or something else is answering at its address. Do not just delete the line. Confirm with whoever runs the server, then remove the old line from `known_hosts` and connect once through the Terminal profile. |
-| Host row says **No known_hosts file at %USERPROFILE%\.ssh\known_hosts, so no host can be verified.** | The file does not exist, so no host can mount. Connect to each host once through its Terminal profile; `ssh.exe` creates the file when it records the first key. |
-| Drive appears then vanishes | Expected on probe failure — check whether the host is genuinely reachable. If the host row says `mount failed ...; last error: P: is presented as a Fixed drive instead of a network drive`, the drive appeared and Bosun unmounted it on purpose: rclone mounted it but did not honour `--network-mode` (Invariant I7), which would make Explorer misbehave. Check the rclone version and its `mount/mount` handling of `network_mode`; Bosun retries on the mount-retry ladder, so the drive may flash up again until the cause is fixed. Other reasons seen here: `does not exist (drive type NoRootDirectory)` (rclone reported success but no drive letter is there) and `could not verify that P: is a network drive` (the drive type could not be read; the message carries the exception). |
-| Terminal profiles missing | Terminal reports **nothing** when a fragment fails to parse — no toast, no UI surface, no default log entry; it skips that fragment and loads the rest. Profiles appearing in the dropdown is the only confirmation available. Check `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\Bosun\bosun.json` exists and is valid JSON, then restart Terminal. Bosun's own log records each write. (The Store-vs-unpackaged path distinction is a red herring — see ADR-006's amendment.) |
-| Profile opens but the connection fails | Bosun connects with the host's own `hostname`, `port`, `user` and `identity_file` (ADR-013 Amendment 1), so check those first. Reproduce exactly what the profile runs: `ssh -i "<identity_file>" -p <port> -- <user>@<hostname>`. `Could not resolve hostname` means the `hostname` field is wrong, not that an `ssh_config` alias is missing — none is needed. If a Terminal profile still runs the old `ssh <host-key>` form, its fragment predates the amendment; restart Bosun to rewrite it. |
-| `ssh: no key found` / `failed to parse private key file` | `identity_file` points at a **public** key (`.pub`) or a PuTTY `.ppk`. rclone and ssh both need the OpenSSH-format private half. For a `.ppk` without a passphrase, use **Import...** > PuTTY (or any source that names that key): Bosun offers to write an OpenSSH copy (see *Importing hosts*). For a passphrase-protected `.ppk`, Bosun does not convert it; follow the PuTTYgen steps under *Importing hosts*. Export a Bitvise key via *Client key manager* → *Export* → OpenSSH format. |
-| Profile lost its colours or font after a rename | Terminal derives profile identity from the GUID, and Bosun derives that GUID from the host's **config key**, not `display_name` (ADR-013). Renaming `display_name` should be safe; renaming the TOML key is what creates a new profile. |
-| Terminal profiles duplicated | Something wrote to `settings.json`. Invariant I5 violation. |
-| Files fail to save from an editor | `vfs_cache_mode` below `writes`. Validation should have caught this. |
-| Banner says **hosts.toml has settings Bosun does not recognise** (`config.unknown-keys`), or the host editor says `Nothing was saved. '…' has settings Bosun does not recognise: …` | `hosts.toml` loaded and Bosun is running on it, but it holds tables or keys Bosun does not know, listed with their line numbers (for example `hosts.nas.mount.drve (line 14)`). The usual cause is a misspelt key, so the setting is doing nothing. It can also be a table written for a newer Bosun. The host editor refuses to save or delete while any are present, because a save rewrites the whole file and would delete them. Open the file, correct the spelling or remove the lines, and save it: Bosun reloads, the banner clears, and the host editor works again. The same list is in the log as one `does not recognise` warning per load. There are no repair buttons, because nothing but editing the file fixes it. See `docs/CONFIG-SCHEMA.md`, "Unknown tables and keys". |
-| The health banner is showing, or a drive is stuck | Use the repair buttons in the banner, or **Repair** in the tray menu (ADR-020). *Restart rclone* replaces `rclone rcd` and reconciles every host. *Unmount all & re-probe* drops every mounted drive and brings persistent hosts back after a fresh check (it does not park hosts or un-park ones you unmounted). *Restart Bosun* starts a fresh Bosun and shows its window; it does not count against the watchdog's restart limit. Each asks first if a drive would disconnect. Use **Copy diagnostics** before restarting if you want to keep the evidence. |
-| Banner reads **A drive could not be unmounted** (or **Some drives could not be unmounted**), issue `mount.drain-stuck` | rclone has not confirmed a drive unmounted, even after the forced unmount, for 2 minutes (ADR-020, `bs-7nc`). The drive letter may still show in Explorer, and Explorer may hang on it. The log has `Unmount for <key> at <drive> did not confirm within 10s; escalating to forced unmount`, then `Drain of <key> at <drive> has been unconfirmed for ... requesting ONE automatic rclone restart`. Bosun asks rclone to restart itself once for this (the banner says how that ended); the restart drops every mount, and persistent hosts remount after a fresh probe. The banner clears when the drive is confirmed gone, normally within seconds of rclone coming back. If the text says Bosun will not restart rclone again by itself, or the drive is still there after a restart, press **Restart rclone** in the banner; if that fails too, **Copy diagnostics**, then **Restart Bosun**. Bosun requests at most one automatic restart per drain and one per 10 minutes. |
-| Banner reads **rclone is not answering mount requests**, issue `rclone.mount-calls-stuck` | rclone has not answered Bosun's last 3 checks of its mounts (each runs every 30 seconds and waits 10) and no drive is being unmounted at the time (ADR-020, `bs-92d`). Drives that are already mounted may keep working; Bosun cannot mount, unmount or check them until rclone answers. The log has repeating `Reconciliation: mount/listmounts failed ... rc timeout` warnings, then `rclone has not answered mount/listmounts for 3 reconciliation ticks in a row; requesting ONE automatic rclone restart`. Bosun asks rclone to restart itself once for this (the banner says how that ended); the restart drops every mount, and persistent hosts remount after a fresh probe. The banner clears at the first check rclone answers. If the text says Bosun will not restart rclone again by itself, or it stays after a restart, press **Restart rclone** in the banner; if that fails too, **Copy diagnostics**, then **Restart Bosun**. Bosun requests at most one automatic restart per episode and one per 10 minutes, counting restarts for a stuck drive. If the text says it restarted rclone less than ten minutes ago, it will try again once that has passed, or you can press **Restart rclone** now. |
-| Red tray icon and a banner reading **The mount supervisor failed to start: …** | Nothing is being probed or mounted this session, and nothing will retry. The text after the colon is the real exception message (the tooltip may cut it short; the banner shows it whole). Typical cause: a startup dependency the program could not build, which is a Bosun bug rather than something wrong with your hosts. Find the full exception in the log (search for `Failed to start the mount supervisor`), then **Restart Bosun**. Terminal profiles still work. The window will list no hosts. **Copy diagnostics** still works: `hosts.json` reads `unavailable: <reason>`, and `startup.json` and `summary.txt` carry the supervisor's failure message. |
-| "Bosun restarted itself" notice | The watchdog found the mount supervisor stalled and restarted Bosun (the window stays hidden for that). The notice gives the time and reason; **Dismiss** removes it, or it goes after 24 hours. The log has the details. |
-
 ### Repair actions: expected result
+
+A manual test, like T1 to T17.
 
 Do this from the tray (**Repair** submenu), then once more from the banner button if the banner is showing.
 Do it with at least one persistent host mounted, and note its drive letter first. Every confirmation below
@@ -1829,59 +1953,107 @@ No. Esc also means No. Closing it any other way (Alt+F4) is "no answer".
 without any button being used. That is the old fault, or something closed the dialog. Nothing ran. Report it
 with the log lines around it.
 
-## Logs
+### Claude Code session restore (ADR-021): not in this release
 
-`%LOCALAPPDATA%\Bosun\logs\` — rolling daily. Every state transition is logged
-with the host, from-state, to-state, and trigger. When filing a bug, this is the
-part that matters.
+> **Do not run C1 to C10 yet.** The feature they test is not built (see *Claude Code session restore* at the
+> end of this page). Mark them `NOT RUN`.
 
-**Level.** The log is at Information. For a more detailed trace, set the
-`BOSUN_LOG_LEVEL` environment variable to `Debug` (or `Verbose`) and restart
-Bosun:
+Setup for all of these: `[claude_sessions] enabled = true`, the plugin installed,
+`remoteControlAtStartup` on, Terminal's own session restore off. "Three sessions"
+means three tabs, in different folders, each running `claude` with at least one
+prompt sent. "Wait" means at least one minute, so Bosun has classified at least
+once.
 
-```
-setx BOSUN_LOG_LEVEL Debug       -- then quit and start Bosun again
-setx BOSUN_LOG_LEVEL ""          -- back to Information
-```
+#### C1: Restart with sessions open  *(the acceptance test for ADR-021)*
+1. Three sessions open. Restart Windows.
+2. **Pass:** after login, one Terminal window opens with three tabs, each in its
+   original folder, each showing its resumed conversation. Each appears in the
+   Claude app as connected through Remote Control. One toast says three sessions
+   were restored.
 
-It is read once at startup, from the environment Bosun is launched in, so a Bosun
-started at login needs you to sign out and in again after `setx`. A value that is
-not a level name is ignored, and the log says so in its first lines. Debug is meant
-for a session spent chasing a problem, not for leaving on. The level is an
-environment variable and not a `hosts.toml` key because the logger starts before
-the configuration is read, and a failure to read it is exactly when you want Debug.
-`Microsoft.*` and `System.*` log only warnings and errors at every level.
+#### C2: Restored sessions survive a second restart
+1. Straight after C1, without typing into any restored tab, restart again.
+2. **Pass:** the same three sessions are restored again.
 
-**Size.** Each day gets its own file, `bosun-yyyyMMdd.log`. A file that reaches
-20 MB rolls to `bosun-yyyyMMdd_001.log`, then `_002`, and so on, and Bosun keeps
-the newest 10 files. The log directory therefore never holds more than 200 MB. On
-an ordinary day that means about ten days of history.
+#### C3: Shut down and power on
+1. Three sessions open. Use **Shut down** (Fast Startup on, the Windows default).
+   Power on.
+2. **Pass:** as C1.
 
-**A fault that keeps happening is logged once.** When something fails on a timer
-(rclone not answering, `mount/listmounts` failing, an unmount that cannot get
-through), the log shows the first failure in full, then nothing, then a short line
-about every ten minutes:
+#### C4: Log off and back on
+1. Three sessions open. Sign out. Sign back in.
+2. **Pass:** as C1.
 
-```
-rclone rcd start: still failing: rclone rcd started but did not become healthy ... HTTP 401 ... (41 attempts since 09:14)
-```
+#### C5: Terminal exits underneath sessions
+1. Three sessions open. End `WindowsTerminal.exe` from Task Manager.
+2. **Pass:** nothing opens on its own. Launch Terminal: the three sessions are
+   restored into that window.
 
-A change in the kind of failure (HTTP 401 becoming connection refused) is logged at
-once, and so is recovery (`... working again after 150 failed attempts since 09:14`).
-So a long outage reads as a few lines, not thousands. Stack traces appear only for
-exceptions Bosun did not expect; a 401, a refused connection or an rc timeout is
-described in words.
+#### C6: Deliberate ends are not restored
+1. Four sessions open. In one, type `/exit`. Close a second with its tab's X while
+   Terminal stays open. Open a fifth tab, run `claude`, and send nothing. Wait.
+2. Restart Windows.
+3. **Pass:** only the two untouched, prompted sessions are restored.
 
-**What a bundle holds.** *Copy diagnostics* includes every `*.log` file modified in
-the last three days, rolled `_001` files included. It also holds `summary.txt` (open
-this first), the health issues, `startup.json` (config state and errors, WinFsp, rclone
-and the supervisor's own start failure), `hosts.json`, the rclone processes and the rc
-port's owner, `drives.json`, `rclone-mounts.json` (rclone's own list of mounts from
-`mount/listmounts`, to compare with `drives.json`; only asked when rclone answers),
-`events.json`, `version.txt`, the config with secrets masked, and
-`bootstrap-failures.log` (the last 64 KiB of `%TEMP%\Bosun\bootstrap-failures.log`, only if
-it exists). A section that cannot be collected says why and the rest are still written.
-If any could not be, the dialog after the bundle opens says "Diagnostics bundle written with N
-collection problems" and lists the first few; `summary.txt` lists them all. A section that is
-`unavailable` because the supervisor or rclone is down is the state being diagnosed, not a
-collection problem.
+#### C7: Closing the only window
+1. One Terminal window with two sessions. Close the window with its X.
+2. **Pass:** nothing opens on its own. Launch Terminal: both sessions are restored
+   (the accepted limitation in ADR-021 Decision 5).
+
+#### C8: Non-interactive runs are not restored
+1. In a tab, run a loop of `claude -p "say hi"` calls. Restart mid-loop.
+2. **Pass:** no tab opens for any of them.
+
+#### C9: Bosun restarts while sessions run
+1. Three sessions open. Use **Repair** > **Restart Bosun** in the tray menu.
+2. **Pass:** no new tabs open; the window still lists the three sessions.
+
+#### C10: Tracking not installed
+1. Uninstall the plugin and empty `%LOCALAPPDATA%\Bosun\claude-sessions\`. With
+   `enabled = true`, start a session in Terminal. Wait.
+2. **Pass:** the window says tracking is not reporting and names the plugin as
+   the likely cause.
+
+## Claude Code session restore (not in this release)
+
+> **None of this works yet.** Bosun reads `[claude_sessions] enabled` but nothing acts on it: no plugin is
+> written, no session is tracked and nothing is restored. This is the plan for the feature (ADR-021), kept
+> here for the people who will build it. Do not follow these steps now.
+
+Off by default (ADR-021). To turn it on:
+
+1. Set `enabled = true` under `[claude_sessions]` in `hosts.toml` and save. Bosun
+   writes its Claude Code plugin to `%LOCALAPPDATA%\Bosun\claude-plugin\`. If the
+   window does not show tracking as on, restart Bosun.
+2. Install the plugin once, from any shell:
+
+   ```powershell
+   claude plugin marketplace add "$env:LOCALAPPDATA\Bosun\claude-plugin"
+   claude plugin install bosun-claude-sessions@bosun
+   ```
+
+3. In Claude Code, run `/config` and set **Enable Remote Control for all
+   sessions** to `true` (`remoteControlAtStartup`), so restored sessions reconnect
+   to your phone and the Desktop app on their own.
+4. In Windows Terminal, set **Startup > When Terminal starts** to anything other
+   than "Open windows from a previous session". Otherwise Terminal reopens the
+   same tabs as plain shells beside the ones Bosun restores.
+
+New sessions are tracked from then on. Sessions already running when you
+installed the plugin are not, until they are restarted. The window lists tracked
+sessions, and says so if a Claude Code session in Terminal is not reporting, or if
+the plugin is out of date after a Bosun update.
+
+What is restored: a session killed by a reboot, shutdown, or logoff reopens when
+Bosun starts; a session killed because Terminal exited reopens the next time you
+launch Terminal. Closing your last tab, or Terminal's only window, counts as
+Terminal exiting, the same way Terminal's own session restore treats it.
+
+What is not: a session you ended (`/exit`, Ctrl+D), a tab you closed while
+Terminal kept running, a session you opened and never typed into, `claude -p`
+runs, and sessions in an elevated Terminal window.
+
+To turn it off, set `enabled = false`; Bosun stops restoring and leaves its
+records alone. To remove it entirely, also run
+`claude plugin uninstall bosun-claude-sessions@bosun` and delete
+`%LOCALAPPDATA%\Bosun\claude-sessions\` and `%LOCALAPPDATA%\Bosun\claude-plugin\`.

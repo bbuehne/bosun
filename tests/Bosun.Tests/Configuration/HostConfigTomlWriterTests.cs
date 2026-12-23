@@ -80,7 +80,6 @@ public sealed class HostConfigTomlWriterTests
             Probe = new ProbeConfig
             {
                 IntervalSeconds = 45,
-                DeepProbe = false,
             },
         });
 
@@ -128,7 +127,6 @@ public sealed class HostConfigTomlWriterTests
             Probe = new ProbeConfig
             {
                 IntervalSeconds = 0,
-                DeepProbe = false,
             },
         });
 
@@ -174,7 +172,7 @@ public sealed class HostConfigTomlWriterTests
                 TabColor = "#000000",
                 ColorScheme = "Campbell",
             },
-            Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = false },
+            Probe = new ProbeConfig { IntervalSeconds = 0 },
         });
 
         var roundTripped = ConfigParser.Parse(HostConfigTomlWriter.Write(config), "fixture");
@@ -210,7 +208,7 @@ public sealed class HostConfigTomlWriterTests
                 TabColor = "#000000",
                 ColorScheme = "Campbell",
             },
-            Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = false },
+            Probe = new ProbeConfig { IntervalSeconds = 0 },
         });
 
         var text = HostConfigTomlWriter.Write(config);
@@ -236,7 +234,7 @@ public sealed class HostConfigTomlWriterTests
             IdentityFile = "~/.ssh/id_ed25519",
             Mount = new MountConfig { Mode = MountMode.None },
             Session = new SessionConfig { Autostart = false, Reconnect = true, Tmux = false, TabColor = "#000000", ColorScheme = "Campbell" },
-            Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = false },
+            Probe = new ProbeConfig { IntervalSeconds = 0 },
         }).Hosts["zzz-last"];
 
         var hostB = SingleHostConfig(new HostConfig
@@ -249,7 +247,7 @@ public sealed class HostConfigTomlWriterTests
             IdentityFile = "~/.ssh/id_ed25519",
             Mount = new MountConfig { Mode = MountMode.None },
             Session = new SessionConfig { Autostart = false, Reconnect = true, Tmux = false, TabColor = "#000000", ColorScheme = "Campbell" },
-            Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = false },
+            Probe = new ProbeConfig { IntervalSeconds = 0 },
         }).Hosts["aaa-first"];
 
         var config = new BosunConfig
@@ -281,7 +279,6 @@ public sealed class HostConfigTomlWriterTests
         MountedProbeIntervalSeconds = 45,
         MountedDeepProbeIntervalSeconds = 120,
         SuspendUnmountTimeoutSeconds = 6,
-        StartWithWindows = false,
     };
 
     internal static void AssertConfigsEquivalent(BosunConfig expected, BosunConfig actual)
@@ -309,7 +306,6 @@ public sealed class HostConfigTomlWriterTests
         Assert.Equal(expected.MountedProbeIntervalSeconds, actual.MountedProbeIntervalSeconds);
         Assert.Equal(expected.MountedDeepProbeIntervalSeconds, actual.MountedDeepProbeIntervalSeconds);
         Assert.Equal(expected.SuspendUnmountTimeoutSeconds, actual.SuspendUnmountTimeoutSeconds);
-        Assert.Equal(expected.StartWithWindows, actual.StartWithWindows);
     }
 
     private static void AssertHostEquivalent(HostConfig expected, HostConfig actual)
@@ -336,7 +332,6 @@ public sealed class HostConfigTomlWriterTests
         Assert.Equal(expected.Session.ColorScheme, actual.Session.ColorScheme);
 
         Assert.Equal(expected.Probe.IntervalSeconds, actual.Probe.IntervalSeconds);
-        Assert.Equal(expected.Probe.DeepProbe, actual.Probe.DeepProbe);
     }
 
     private static string ReadExampleConfig()

@@ -386,7 +386,6 @@ public sealed class StartupWindowTests
 
           [hosts.{key}.probe]
           interval_seconds = 60
-          deep_probe       = true
         """;
 
     private static string ValidConfig(params string[] hostBlocks) =>

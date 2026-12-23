@@ -51,7 +51,7 @@ public sealed class HostEditorControllerTests
             TabColor = "#2D5F3F",
             ColorScheme = "Campbell",
         },
-        Probe = new ProbeConfig { IntervalSeconds = 60, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 60 },
     };
 
     private static HostFormModel ValidModel(string key = "new-host") => new()
@@ -75,7 +75,6 @@ public sealed class HostEditorControllerTests
         TabColor = "#2D5F3F",
         ColorScheme = "Campbell",
         ProbeIntervalSeconds = "60",
-        DeepProbe = true,
     };
 
     private static (Bosun.UI.HostEditor.HostEditorController Controller, FakeHostConfigWriter Writer, FakeHostConfigStore Store) CreateSut(BosunConfig? config = null)
@@ -108,7 +107,6 @@ public sealed class HostEditorControllerTests
         Assert.True(form.Reconnect);
         Assert.False(form.Tmux);
         Assert.Equal("60", form.ProbeIntervalSeconds);
-        Assert.True(form.DeepProbe);
     }
 
     [Fact]

@@ -15,8 +15,8 @@ acceptance criteria, relevant spec sections) and deliver working code with tests
   unmount immediately — never retry through failure. A mounted drive letter
   pointing at an unreachable host hangs File Explorer, `dir`, and file dialogs
   process-wide across the OS. This is the project's central correctness property.
-- **I3 — in-process supervisor.** The supervisor is a `BackgroundService` in the
-  tray app, never a Windows Service. Drive letters are per-logon-session; a
+- **I3 — in-process supervisor.** The supervisor runs inside the tray app,
+  never a Windows Service. Drive letters are per-logon-session; a
   `SYSTEM` mount is invisible to the user's Explorer.
 - **I4 — rclone rc only.** All mount operations go through the rc HTTP API. Never
   spawn or track `rclone mount` processes.
@@ -60,8 +60,8 @@ fragment file — all of which look like OS faults, not test failures. Rules:
   never reference WPF or the `Bosun` project (ADR-021).
 - **Tests ship with code.** Test behaviour, not implementation; deterministic
   always — no sleeps, no real network, no real clock. Time is injected.
-- Win32 interop stays behind `ISessionMonitor`. If P/Invoke is leaking into a
-  second file, stop and report. The one exception is `src/Bosun.ClaudeHook/`,
+- Win32 interop stays in the six files listed in `docs/ARCHITECTURE.md` §3. If
+  P/Invoke is needed in another file, stop and report. The one exception is `src/Bosun.ClaudeHook/`,
   a separate executable that keeps its own P/Invoke in a single file (ADR-021).
 - No default-suite test may launch `wt.exe`, read or write
   `%LOCALAPPDATA%\Bosun\claude-sessions\`, or write

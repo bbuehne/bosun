@@ -11,6 +11,19 @@ namespace Bosun.Configuration;
 //   - the public model can stay `required`/non-nullable where the schema says a field always
 //     exists, without fighting the deserializer over exactly how it constructs objects.
 
+/// <summary>
+/// A key that an earlier Bosun read and wrote and this one does not (bs-t1u3, bs-06jr). It is not a property, so
+/// nothing binds it, whatever value it has. It is named on the class of the table it belonged to only so
+/// that <see cref="UnknownConfigKeyFinder"/> does not report it there: a file an earlier Bosun wrote then
+/// loads without a warning and can be saved from the host editor, which leaves the line out. In any other
+/// table the same name is an unknown key like any other.
+/// </summary>
+[AttributeUsage(AttributeTargets.Class, AllowMultiple = true)]
+internal sealed class RetiredTomlKeyAttribute(string name) : Attribute
+{
+    public string Name { get; } = name;
+}
+
 internal sealed class BosunConfigRaw
 {
     [TomlPropertyName("global")]
@@ -59,6 +72,8 @@ internal sealed class RemoteSessionsConfigRaw
     public string? ServiceTokenClientId { get; set; }
 }
 
+// start_with_windows never did anything: the tray menu's "Start with Windows" is the control (bs-t1u3).
+[RetiredTomlKey("start_with_windows")]
 internal sealed class GlobalConfigRaw
 {
     [TomlPropertyName("rclone_rc_port")]
@@ -84,9 +99,6 @@ internal sealed class GlobalConfigRaw
 
     [TomlPropertyName("suspend_unmount_timeout_seconds")]
     public int? SuspendUnmountTimeoutSeconds { get; set; }
-
-    [TomlPropertyName("start_with_windows")]
-    public bool? StartWithWindows { get; set; }
 }
 
 internal sealed class HostConfigRaw
@@ -158,11 +170,10 @@ internal sealed class SessionConfigRaw
     public string? ColorScheme { get; set; }
 }
 
+// deep_probe never did anything: the deep probe always runs (ADR-016), and still does (bs-06jr).
+[RetiredTomlKey("deep_probe")]
 internal sealed class ProbeConfigRaw
 {
     [TomlPropertyName("interval_seconds")]
     public int? IntervalSeconds { get; set; }
-
-    [TomlPropertyName("deep_probe")]
-    public bool? DeepProbe { get; set; }
 }

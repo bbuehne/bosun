@@ -125,6 +125,6 @@ public sealed class RcloneRemoteNamingTests
         IdentityFile = "~/.ssh/id_ed25519",
         Mount = new Bosun.Configuration.MountConfig { Mode = Bosun.Configuration.MountMode.Persistent, Drive = "N:", RemotePath = remotePath },
         Session = new Bosun.Configuration.SessionConfig { Autostart = false, Reconnect = true, Tmux = false, TabColor = "#2D5F3F", ColorScheme = "Campbell" },
-        Probe = new Bosun.Configuration.ProbeConfig { IntervalSeconds = 0, DeepProbe = true },
+        Probe = new Bosun.Configuration.ProbeConfig { IntervalSeconds = 0 },
     };
 }

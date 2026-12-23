@@ -118,7 +118,6 @@ internal static class FirstRunConfigTemplate
     {
         var backoffSeconds = string.Join(", ", GlobalConfig.DefaultBackoffSeconds);
         var rcloneConfigPath = GlobalConfig.DefaultRcloneConfigPath.Replace("\\", "\\\\", StringComparison.Ordinal);
-        var startWithWindows = GlobalConfig.DefaultStartWithWindows ? "true" : "false";
 
         return $$"""
             # Bosun host configuration
@@ -145,13 +144,14 @@ internal static class FirstRunConfigTemplate
             mounted_probe_interval_seconds  = {{GlobalConfig.DefaultMountedProbeIntervalSeconds}}
             mounted_deep_probe_interval_seconds = {{GlobalConfig.DefaultMountedDeepProbeIntervalSeconds}}
             suspend_unmount_timeout_seconds = {{GlobalConfig.DefaultSuspendUnmountTimeoutSeconds}}
-            start_with_windows              = {{startWithWindows}}
 
+            # NOT BUILT YET: this setting has no effect in this version.
             # Restore Claude Code sessions after a reboot or a Terminal exit (ADR-021). Off unless
             # you set it: turning it on leads to a plugin you install into your own Claude Code.
             # [claude_sessions]
             # enabled = false
 
+            # NOT BUILT YET: leave this off. There are no remote tools in this version.
             # Start and resume Claude Code sessions remotely, from a Claude chat (ADR-024). Off unless
             # you set it. When enabled, development_area is required. If the folder goes missing the
             # remote tools stop working, but Bosun itself keeps running. The tunnel and Access settings
@@ -193,7 +193,6 @@ internal static class FirstRunConfigTemplate
             #
             #   [hosts.example-nas.probe]
             #   interval_seconds = 60
-            #   deep_probe       = true
             """;
     }
 }

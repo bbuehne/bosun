@@ -5498,7 +5498,6 @@ public sealed class MountSupervisor : IMountSupervisor, ISupervisorLiveness, IAs
     /// re-arms timers for the new cadence, never drains, never touches a failure counter.</summary>
     private static bool IsSchedulingAffectingChange(HostConfig oldConfig, HostConfig newConfig) =>
         oldConfig.Probe.IntervalSeconds != newConfig.Probe.IntervalSeconds ||
-        oldConfig.Probe.DeepProbe != newConfig.Probe.DeepProbe ||
         oldConfig.Mount.IdleUnmountSeconds != newConfig.Mount.IdleUnmountSeconds;
 
     // ------------------------------------------------------------------------------------------

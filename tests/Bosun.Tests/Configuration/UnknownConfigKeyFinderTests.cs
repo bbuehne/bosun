@@ -30,7 +30,6 @@ public sealed class UnknownConfigKeyFinderTests
 
           [hosts.nas.probe]
           interval_seconds = 60
-          deep_probe       = true
         """;
 
     private static IReadOnlyList<UnknownConfigKey> Find(string toml) => UnknownConfigKeyFinder.Find(toml);
@@ -89,7 +88,7 @@ public sealed class UnknownConfigKeyFinderTests
     {
         var toml = Host + "\n\n[extras]\nfirst = 1\nsecond = 2\nthird = 3\n";
 
-        Assert.Equal(["extras (line 17)"], Rendered(toml));
+        Assert.Equal(["extras (line 16)"], Rendered(toml));
     }
 
     [Fact]
@@ -97,7 +96,7 @@ public sealed class UnknownConfigKeyFinderTests
     {
         var toml = Host + "\n\n  [hosts.nas.extra]\n  a = 1\n\n    [hosts.nas.extra.deeper]\n    b = 2\n";
 
-        Assert.Equal(["hosts.nas.extra (line 17)"], Rendered(toml));
+        Assert.Equal(["hosts.nas.extra (line 16)"], Rendered(toml));
     }
 
     [Fact]
@@ -105,7 +104,7 @@ public sealed class UnknownConfigKeyFinderTests
     {
         var toml = Host + "\n\n[[rules]]\nname = \"a\"\n\n[[rules]]\nname = \"b\"\n";
 
-        Assert.Equal(["rules (line 17)"], Rendered(toml));
+        Assert.Equal(["rules (line 16)"], Rendered(toml));
     }
 
     [Fact]
@@ -122,7 +121,7 @@ public sealed class UnknownConfigKeyFinderTests
         var toml = Host + "\ncolour.fg = \"red\"\n";
 
         // Appended to [hosts.nas.probe]: hosts.nas.probe.colour is the first segment the schema lacks.
-        Assert.Equal(["hosts.nas.probe.colour (line 16)"], Rendered(toml));
+        Assert.Equal(["hosts.nas.probe.colour (line 15)"], Rendered(toml));
     }
 
     [Fact]
@@ -136,7 +135,6 @@ public sealed class UnknownConfigKeyFinderTests
             hosts.nas.identity_file = "~/.ssh/id_ed25519"
             hosts.nas.mount.mode = "none"
             hosts.nas.probe.interval_seconds = 0
-            hosts.nas.probe.deep_probe = false
             global.rclone_rc_port = 5572
             """;
 
@@ -168,7 +166,7 @@ public sealed class UnknownConfigKeyFinderTests
     {
         var toml = Host.Replace("hosts.nas", "hosts.\"my host\"", StringComparison.Ordinal) + "\n\n[hosts.\"my host\".extra]\nx = 1\n";
 
-        Assert.Equal(["hosts.\"my host\".extra (line 17)"], Rendered(toml));
+        Assert.Equal(["hosts.\"my host\".extra (line 16)"], Rendered(toml));
     }
 
     [Fact]
@@ -205,7 +203,6 @@ public sealed class UnknownConfigKeyFinderTests
 
               [hosts.nas.probe]
               interval_seconds = 0
-              deep_probe = false
               deep_prob = false
             """;
 
@@ -217,7 +214,7 @@ public sealed class UnknownConfigKeyFinderTests
                 "hosts.nas.usr (line 19)",
                 "hosts.nas.mount.moode (line 23)",
                 "hosts.nas.session.tmuxx (line 27)",
-                "hosts.nas.probe.deep_prob (line 32)",
+                "hosts.nas.probe.deep_prob (line 31)",
             ],
             Rendered(toml));
     }
@@ -239,7 +236,7 @@ public sealed class UnknownConfigKeyFinderTests
     {
         var toml = Host + "\n\n[extras]\na = 1\n\n[extras.more]\nb = 1\n";
 
-        Assert.Equal(["extras (line 17)"], Rendered(toml));
+        Assert.Equal(["extras (line 16)"], Rendered(toml));
     }
 
     [Fact]

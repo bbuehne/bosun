@@ -12,8 +12,8 @@ refactor opportunistically.
 
 ## Context you need (you do NOT inherit CLAUDE.md)
 
-Architecture: a single WPF tray process in the user's interactive session, hosting a
-`BackgroundService` supervisor. It drives `rclone rcd` over loopback HTTP, which
+Architecture: a single WPF tray process in the user's interactive session, hosting
+the mount supervisor. It drives `rclone rcd` over loopback HTTP, which
 drives WinFsp, which presents drive letters. It writes Windows Terminal profile
 fragments and enumerates `ssh.exe` via CIM plus a `GetExtendedTcpTable` P/Invoke.
 Per-host lifecycle is the state machine in `docs/ARCHITECTURE.md` §4 — **that state
@@ -32,9 +32,10 @@ Frequent failure surfaces, in rough likelihood order:
 - Backoff not resetting on resume or network change, making recovery feel dead.
 - rclone rc parameter drift, or `rclone rcd` dying and the health check not noticing.
 - Deep probe passing while the mount still fails — an auth or subsystem difference
-  between `operations/list` and the mount path.
-- Terminal fragment written to the wrong path for this Terminal install (Store vs
-  unpackaged), so profiles silently never appear.
+  between the probe (`operations/list` before a mount, `vfs/refresh` while
+  mounted) and the mount path.
+- Terminal fragment written to the wrong path (it must include the `Microsoft\`
+  segment, ADR-006), so profiles silently never appear.
 - Interop faults in the session monitor — CIM unavailable, or `GetExtendedTcpTable`
   buffer sizing.
 

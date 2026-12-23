@@ -1,0 +1,70 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!--
+        bs-4shq: the text colours the windows share, each with a rule for a high-contrast theme.
+
+        The rule. In the normal theme a colour is only ever set together with the background it was
+        chosen for, or on the window's own white. When Windows is in a high-contrast theme
+        (SystemParameters.HighContrast), none of these colours is used: text takes the theme's
+        WindowText and a tint takes the theme's Window colour, which are guaranteed to be readable
+        together. The binding is to the static SystemParameters.HighContrast, so a theme change
+        while a window is open restyles it; the system colours are DynamicResource for the same reason.
+
+        Ratios against WCAG 2.x AA (4.5:1 for normal text), computed from the sRGB values:
+            #C0392B on white    5.44    error text
+            #555555 on white    7.46    hint text (the old "Gray", #808080, was 3.95: it failed)
+            #8A6D00 on white    4.92    notice text
+            #8A6D00 on #FFF6DC  4.56    notice text on its cream box
+    -->
+
+    <Style x:Key="ErrorTextStyle" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="#C0392B" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="HintTextStyle" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="#555555" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="NoticeTextStyle" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="#8A6D00" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- The same notice in its cream box: the colour pair is set together, and dropped together. -->
+    <Style x:Key="NoticeBoxStyle" TargetType="TextBlock" BasedOn="{StaticResource NoticeTextStyle}">
+        <Setter Property="Background" Value="#FFF6DC" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+                <Setter Property="Background" Value="{x:Null}" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+
+    <!-- A read-only box that is shown tinted: the tint and its text colour travel together. -->
+    <Style x:Key="ReadOnlyDisplayBoxStyle" TargetType="TextBox">
+        <Setter Property="Background" Value="#F5F5F5" />
+        <Setter Property="Foreground" Value="#1F1F1F" />
+        <Setter Property="BorderBrush" Value="#D0D0D0" />
+        <Style.Triggers>
+            <DataTrigger Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="True">
+                <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}" />
+                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}" />
+            </DataTrigger>
+        </Style.Triggers>
+    </Style>
+</ResourceDictionary>

@@ -4,7 +4,7 @@ using Bosun.Tests.Supervisor.Support;
 namespace Bosun.Tests.Supervisor.Independent;
 
 /// <summary>
-/// bs-7ck's scheduling-affecting row: <c>probe.interval_seconds</c>, <c>probe.deep_probe</c>,
+/// bs-7ck's scheduling-affecting row: <c>probe.interval_seconds</c>,
 /// <c>mount.idle_unmount_seconds</c> -- "re-arm timers, never drain".
 /// </summary>
 /// <remarks>
@@ -146,36 +146,5 @@ public sealed class ConfigReloadSchedulingTests
 
         await harness.AdvanceSecondsAsync(1);
         Assert.Null(harness.Rclone.FsAt("Q:"));
-    }
-
-    /// <summary>
-    /// <b>Protects:</b> the "never drain" half of the scheduling row for <c>probe.deep_probe</c>.
-    /// <b>Catches:</b> a classifier that files <c>probe.deep_probe</c> with the mount-affecting
-    /// fields on the reasoning that the deep probe is what authorises a mount (§4 rule 2). It is
-    /// not: turning the setting off changes what happens on the next tick, not whether the mount
-    /// that already exists is valid. Symptom: toggling a checkbox unmounts a drive.
-    /// </summary>
-    /// <remarks>
-    /// Only the "never drain" half is asserted. <c>ProbeConfig.DeepProbe</c> is not read anywhere
-    /// in <c>MountSupervisor</c> today -- the periodic deep probe runs off
-    /// <c>global.mounted_deep_probe_interval_seconds</c> regardless -- so there is no observable
-    /// re-arm to assert against. That gap is reported rather than papered over with a test that
-    /// asserts today's behaviour and would have to be deleted when the setting is honoured.
-    /// </remarks>
-    [Fact]
-    public async Task Turning_the_deep_probe_off_never_drains_a_mounted_host()
-    {
-        var host = HostFixtures.Persistent("prod", probeIntervalSeconds: 0, drive: "P:");
-        var harness = new IndependentHarness(HostFixtures.Build(HostFixtures.Global(), host));
-
-        await harness.StartAsync();
-        Assert.Equal(MountState.Mounted, harness.State("prod"));
-
-        await harness.ReloadAsync(HostFixtures.Build(
-            HostFixtures.Global(),
-            host with { Probe = host.Probe with { DeepProbe = false } }));
-
-        Assert.Equal(0, harness.Rclone.UnmountCount("P:"));
-        Assert.Equal(MountState.Mounted, harness.State("prod"));
     }
 }

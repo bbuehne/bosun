@@ -1211,7 +1211,6 @@ public sealed class StartupOrchestratorTests
 
               [hosts.{key}.probe]
               interval_seconds = 0
-              deep_probe       = false
             """,
         MountMode.Persistent => $"""
             [hosts.{key}]
@@ -1238,7 +1237,6 @@ public sealed class StartupOrchestratorTests
 
               [hosts.{key}.probe]
               interval_seconds = 60
-              deep_probe       = true
             """,
         MountMode.OnDemand => $"""
             [hosts.{key}]
@@ -1263,7 +1261,6 @@ public sealed class StartupOrchestratorTests
 
               [hosts.{key}.probe]
               interval_seconds = 0
-              deep_probe       = false
             """,
         _ => throw new ArgumentOutOfRangeException(nameof(mode)),
     };

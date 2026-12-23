@@ -22,7 +22,6 @@ public sealed class ConfigParserTests
         Assert.Equal(60, config.Global.MountedProbeIntervalSeconds);
         Assert.Equal(300, config.Global.MountedDeepProbeIntervalSeconds);
         Assert.Equal(3, config.Global.SuspendUnmountTimeoutSeconds);
-        Assert.True(config.Global.StartWithWindows);
     }
 
     [Fact]
@@ -53,7 +52,6 @@ public sealed class ConfigParserTests
         Assert.Equal("Campbell", host.Session.ColorScheme);
 
         Assert.Equal(60, host.Probe.IntervalSeconds);
-        Assert.True(host.Probe.DeepProbe);
     }
 
     [Fact]
@@ -86,7 +84,6 @@ public sealed class ConfigParserTests
         // ADR-008 default for on-demand: not polled while idle. Still parses and binds cleanly
         // — rejecting it is explicitly out of scope (ADR-011); it must NOT be treated as absent.
         Assert.Equal(0, host.Probe.IntervalSeconds);
-        Assert.True(host.Probe.DeepProbe);
     }
 
     [Fact]
@@ -122,7 +119,6 @@ public sealed class ConfigParserTests
         Assert.Equal("Campbell", host.Session.ColorScheme);
 
         Assert.Equal(0, host.Probe.IntervalSeconds);
-        Assert.False(host.Probe.DeepProbe);
     }
 
     [Fact]
@@ -156,7 +152,6 @@ public sealed class ConfigParserTests
 
               [hosts.prod-web.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var config = ConfigParser.Parse(toml);
@@ -190,7 +185,6 @@ public sealed class ConfigParserTests
 
               [hosts.jump.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var config = ConfigParser.Parse(toml);
@@ -203,7 +197,6 @@ public sealed class ConfigParserTests
         Assert.Equal(GlobalConfig.DefaultMountedProbeIntervalSeconds, config.Global.MountedProbeIntervalSeconds);
         Assert.Equal(GlobalConfig.DefaultMountedDeepProbeIntervalSeconds, config.Global.MountedDeepProbeIntervalSeconds);
         Assert.Equal(GlobalConfig.DefaultSuspendUnmountTimeoutSeconds, config.Global.SuspendUnmountTimeoutSeconds);
-        Assert.Equal(GlobalConfig.DefaultStartWithWindows, config.Global.StartWithWindows);
     }
 
     [Fact]
@@ -246,7 +239,6 @@ public sealed class ConfigParserTests
 
               [hosts.jump.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var config = ConfigParser.Parse(toml);
@@ -283,7 +275,6 @@ public sealed class ConfigParserTests
 
               [hosts.jump.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var config = ConfigParser.Parse(toml);
@@ -320,7 +311,6 @@ public sealed class ConfigParserTests
 
               [hosts.jump.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var config = ConfigParser.Parse(toml);
@@ -365,7 +355,6 @@ public sealed class ConfigParserTests
 
               [hosts.jump.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var ex = Assert.Throws<ConfigParseException>(() => ConfigParser.Parse(toml));
@@ -396,7 +385,6 @@ public sealed class ConfigParserTests
 
               [hosts.jump.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var ex = Assert.Throws<ConfigParseException>(() => ConfigParser.Parse(toml));

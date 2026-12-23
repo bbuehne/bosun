@@ -11,6 +11,11 @@ on:
   # confirm the run's headSha is the commit you care about.
   pull_request:
   workflow_dispatch:
+  # Weekly, so that a security advisory published against a package Bosun already uses fails a
+  # run even when nobody is pushing (bs-skli): restore audits every package, and
+  # TreatWarningsAsErrors turns a finding (NU1901-NU1904) into an error.
+  schedule:
+    - cron: '17 6 * * 1'
 
 # Least privilege (bs-qga). Nothing here writes to the repository or to GitHub.
 permissions:
@@ -19,6 +24,12 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Release is what ships. Debug holds the fault-injection tests, which are compiled only
+        # there; it also measures coverage, because optimised code reports some lines wrongly.
+        configuration: [Release, Debug]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -31,7 +42,19 @@ jobs:
         run: dotnet restore
 
       - name: Build
-        run: dotnet build --no-restore -c Release
+        run: dotnet build --no-restore -c ${{ matrix.configuration }}
 
       - name: Test
+        if: matrix.configuration == 'Release'
         run: dotnet test --no-build -c Release --verbosity normal
+
+      - name: Test, with coverage
+        if: matrix.configuration == 'Debug'
+        run: dotnet test --no-build -c Debug --verbosity normal --collect "XPlat Code Coverage" --results-directory coverage
+
+      # coverlet can fail on an assembly and say so only in a diagnostic log, which once left
+      # Bosun.dll out of the report without anyone noticing. So its absence is an error here.
+      - name: Coverage summary
+        if: matrix.configuration == 'Debug'
+        shell: pwsh
+        run: ./scripts/coverage-summary.ps1 -ResultsDirectory coverage -Require Bosun, Bosun.Remote

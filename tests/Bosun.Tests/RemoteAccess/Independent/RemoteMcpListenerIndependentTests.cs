@@ -83,7 +83,7 @@ public sealed class RemoteMcpListenerIndependentTests : IDisposable
             IdentityFile = "~/.ssh/id_ed25519",
             Mount = new MountConfig { Mode = MountMode.None },
             Session = new SessionConfig(),
-            Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = false },
+            Probe = new ProbeConfig { IntervalSeconds = 0 },
         };
         return new BosunConfig
         {
@@ -541,7 +541,6 @@ public sealed class RemoteMcpListenerIndependentTests : IDisposable
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private string RemoteTable(bool enabled = true, string tunnel = "bosun.example.com", int? port = null) =>

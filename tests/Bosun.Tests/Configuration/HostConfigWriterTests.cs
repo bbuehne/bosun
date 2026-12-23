@@ -37,7 +37,6 @@ public sealed class HostConfigWriterTests : IDisposable
         backoff_seconds                 = [3, 9, 27]
         mounted_probe_interval_seconds  = 45
         suspend_unmount_timeout_seconds = 6
-        start_with_windows              = false
 
         [hosts.nas]
         display_name  = "NAS"
@@ -64,7 +63,6 @@ public sealed class HostConfigWriterTests : IDisposable
 
           [hosts.nas.probe]
           interval_seconds = 60
-          deep_probe       = true
 
         [hosts.jump]
         display_name  = "Jump"
@@ -85,7 +83,6 @@ public sealed class HostConfigWriterTests : IDisposable
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private readonly string _tempDirectory =
@@ -124,7 +121,7 @@ public sealed class HostConfigWriterTests : IDisposable
             TabColor = "#445566",
             ColorScheme = "Campbell",
         },
-        Probe = new ProbeConfig { IntervalSeconds = 30, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 30 },
     };
 
     /// <summary>
@@ -358,7 +355,6 @@ public sealed class HostConfigWriterTests : IDisposable
         Assert.Equal(globalBefore.BackoffSeconds, globalAfter.BackoffSeconds);
         Assert.Equal(globalBefore.MountedProbeIntervalSeconds, globalAfter.MountedProbeIntervalSeconds);
         Assert.Equal(globalBefore.SuspendUnmountTimeoutSeconds, globalAfter.SuspendUnmountTimeoutSeconds);
-        Assert.Equal(globalBefore.StartWithWindows, globalAfter.StartWithWindows);
     }
 
     // -- self-write coordination with HostConfigStore -------------------------------------------

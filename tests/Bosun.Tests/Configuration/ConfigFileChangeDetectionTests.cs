@@ -46,7 +46,6 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
 
           [hosts.nas.probe]
           interval_seconds = 60
-          deep_probe       = true
         """;
 
     private readonly string _directory =
@@ -78,7 +77,7 @@ public sealed class ConfigFileChangeDetectionTests : IDisposable
             IdleUnmountSeconds = 0,
         },
         Session = new SessionConfig { Autostart = false, Reconnect = true, Tmux = false, TabColor = "#445566", ColorScheme = "Campbell" },
-        Probe = new ProbeConfig { IntervalSeconds = 30, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 30 },
     };
 
     private static void AssertSucceeded(HostConfigWriteResult result) =>

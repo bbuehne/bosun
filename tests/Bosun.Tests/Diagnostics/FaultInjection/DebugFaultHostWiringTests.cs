@@ -54,7 +54,6 @@ public sealed class DebugFaultHostWiringTests : IDisposable
 
               [hosts.fixture-host.probe]
               interval_seconds = 0
-              deep_probe       = false
             """);
 
         return BosunHostFactory.CreateHost(

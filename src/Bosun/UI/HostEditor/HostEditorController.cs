@@ -160,7 +160,6 @@ public sealed class HostEditorController
         TabColor = host.Session.TabColor ?? string.Empty,
         ColorScheme = host.Session.ColorScheme ?? string.Empty,
         ProbeIntervalSeconds = host.Probe.IntervalSeconds.ToString(CultureInfo.InvariantCulture),
-        DeepProbe = host.Probe.DeepProbe,
     };
 
     /// <summary>
@@ -290,9 +289,7 @@ public sealed class HostEditorController
         {
             errors.Add(new HostFormValidationError(
                 HostFormFieldId.Key,
-                "A short name is required -- an identifier for this host, not a security key. "
-                + "Bosun's Terminal profile runs \"ssh <this name>\", so it should match a Host alias in "
-                + "~/.ssh/config; the drive mount works either way."));
+                "A short name is required -- an identifier for this host, not a security key."));
         }
 
         var displayName = model.DisplayName.Trim();
@@ -429,7 +426,6 @@ public sealed class HostEditorController
             Probe = new ProbeConfig
             {
                 IntervalSeconds = probeInterval,
-                DeepProbe = model.DeepProbe,
             },
         };
 

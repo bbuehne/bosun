@@ -37,7 +37,7 @@ public sealed class SshInvocationHostValueIndependentTests
             IdentityFile = identityFile,
             Mount = new MountConfig { Mode = MountMode.None },
             Session = new SessionConfig { Tmux = tmux, TmuxSession = tmuxSession },
-            Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = false },
+            Probe = new ProbeConfig { IntervalSeconds = 0 },
         };
 
     private static void AssertLoads(HostConfig host)
