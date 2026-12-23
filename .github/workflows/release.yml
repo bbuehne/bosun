@@ -59,11 +59,24 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      # v0.1.0 -> 0.1.0. Build and publish both get it, so the tested binaries are the shipped ones.
+      - name: Take the version from the tag
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version="${REF_NAME#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$REF_NAME' is not v<major>.<minor>.<patch>, optionally with a -suffix."
+            exit 1
+          fi
+          echo "BOSUN_VERSION=$version" >> "$GITHUB_ENV"
+
       - name: Restore
         run: dotnet restore
 
       - name: Build
-        run: dotnet build --no-restore -c Release
+        run: dotnet build --no-restore -c Release "-p:Version=$env:BOSUN_VERSION"
 
       # The full suite, as build.yml runs it. A failure here fails the job, `publish` never
       # starts, and nothing is uploaded.
@@ -78,7 +91,17 @@ jobs:
       # PublishTrimmed is deliberately absent there and must stay absent: trimming is unsupported
       # for WPF and fails at runtime in non-obvious ways.
       - name: Publish
-        run: dotnet publish src/Bosun/Bosun.csproj -c Release --no-restore -o publish
+        run: dotnet publish src/Bosun/Bosun.csproj -c Release --no-restore -o publish "-p:Version=$env:BOSUN_VERSION"
+
+      - name: Check the exe carries the tag's version
+        shell: pwsh
+        run: |
+          $found = (Get-Item publish/Bosun.exe).VersionInfo.ProductVersion
+          "Bosun.exe product version: $found"
+          # The SDK appends "+<commit>".
+          if (($found -split '\+')[0] -ne $env:BOSUN_VERSION) {
+            throw "Bosun.exe says '$found', but the tag says '$env:BOSUN_VERSION'."
+          }
 
       - name: Report artifact size
         shell: pwsh

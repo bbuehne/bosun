@@ -12,6 +12,12 @@
     <AnalysisLevel>latest</AnalysisLevel>
 
     <!--
+      A build nobody gave a version is not a release, and must not look like one (bs-iqm7).
+      release.yml passes -p:Version from the tag, which overrides this.
+    -->
+    <Version>0.0.0-local</Version>
+
+    <!--
       NEVER set PublishTrimmed here or in any project. Trimming is
       unsupported for WPF and fails at runtime in non-obvious ways.
       See CLAUDE.md §4 and .github/workflows/release.yml.
