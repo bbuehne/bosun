@@ -455,7 +455,7 @@ carry millisecond timestamps with your local offset; compare against your own no
 ### Suggested order
 
 Quick tests first, the overnight one last, so a mistake in the setup does not cost a
-night: T11, T16, T17, T14, T4, T5, T9, T8, T15, T10, T3, T2, T7, T6, then T1. T12, T13 and T9 part E
+night: T11, T16, T17, TA, T14, T4, T5, T9, T8, T15, T10, T3, T2, T7, T6, then T1. T12, T13 and T9 part E
 need the Debug build with an injected fault (*Shared steps > Debug build with an injected
 fault*), so do them together in one sitting, after the tests above that use your normal
 Bosun. The whole set takes a few hours of attended time plus the overnight sleep.
@@ -1561,6 +1561,71 @@ Then remove the `Match exec` line and the `Host t17-ssh` block from `%USERPROFIL
 
 **VOID** when the Import window cannot be opened because `hosts.toml` did not load (use Part E only).
 
+### TA — Screen reader and high-contrast theme  *(bs-4shq)*
+
+The unit tests check that every control and every table row has an accessible name, and that the colour
+pairs measure at least 4.5:1 in the normal theme. They cannot start Narrator, switch Windows to a
+high-contrast theme, or hear what is spoken. This test does. It changes nothing in Bosun, mounts nothing and
+takes about 20 minutes. It uses Windows' own screen reader, Narrator, and one high-contrast theme.
+
+Before you start: run the Bosun you use day to day, with at least one host configured, and open its window
+from the tray. Have the **Import...** window ready (you need not import anything). Write down which theme
+Windows is using now, so you can put it back.
+
+**Part A: Narrator.**
+
+1. Press **Win+Ctrl+Enter** to start Narrator, then click the Bosun window. **Expected:** Narrator says the
+   window's title ("Bosun").
+2. Press **Tab** until the focus has passed the three buttons at the top right. **Expected:** Narrator
+   says "Import..." , "Add Host..." and "Copy diagnostics", each as a button.
+3. Press **Tab** to the host table, then **Down arrow** once for each host. **Expected:** the table is
+   announced as "Hosts". Each row is read as the host's name, the State word and the sentence from the
+   Details column, for example "Mercury, Mounted. P: is mounted ...". It is never read as a type name such
+   as "HostRowPresentation".
+4. Press **Add Host...**. **Expected:** Narrator reads "Short name for this host" as the name of the text
+   box. Type the short name of a host that already exists. **Expected:** Narrator says the sentence that
+   the name is already used, without you moving the focus to it. Press **Cancel**.
+5. Press **Add Host...** again, type a new short name, press **Continue**, and **Tab** through every field
+   of the form. **Expected:** each text box and list is read with the sentence printed above it
+   ("Hostname or IP address", "Port", "When to mount", "Drive letter (D: to Z:)", and so on); none is read as
+   only "edit" or "combo box". The button beside the key field is read as "Browse for the private key
+   file". The colour squares are read by name ("Forest", "Teal", "Indigo" ...), not as an unnamed button.
+6. Clear **Hostname**, type `abc` in **Port**, and press **Save**. **Expected:** Narrator speaks the
+   messages that appear under the two fields and the "Save failed" line. Press **Tab** to **Hostname**.
+   **Expected:** Narrator reads its name, then the error message as its description. Press **Cancel**, and
+   answer **Yes** if asked whether to discard.
+7. Press **Import...**. **Expected:** the source list is read as "Import from:". Choose a source that has
+   entries. **Expected:** Narrator speaks the status line ("Found ..." or why nothing was found). The list is
+   read as "Connections found"; a row is read as its name, host, user and port, for example "nas,
+   nas.example.test, user alice, port 22"; a row that cannot be imported ends with "cannot be imported" and
+   the reason. Press **Cancel**.
+8. Press **Win+Ctrl+Enter** again to stop Narrator.
+
+**Part B: a high-contrast theme.**
+
+9. With the Bosun window open and showing at least one host, open **Settings > Accessibility > Contrast
+   themes** and choose **Night sky** (or another dark theme), then **Apply**. Do not restart Bosun.
+   **Expected:** the Bosun window recolours by itself within a few seconds. Every piece of text is readable
+   against its background. The window has no cream, pink or pale-yellow patches left: a row that needs a
+   look is told apart by its mark and the words in the State column ("▲ Unreachable"), not by a colour.
+10. Select a row, then select a different one. **Expected:** the selected row's text stays readable, in
+    the colours of the theme's selection.
+11. If a health banner or a row in Warning or Error is on screen (the Unreachable and Mount failing rows
+    in T3 and T16 are examples), look at it. **Expected:** the banner has the theme's window colour with a
+    border in the theme's text colour, and its text is readable.
+12. Press **Add Host...** and **Continue**. **Expected:** the hint lines under the first field and the
+    note about network drives are readable, not dark grey on black. Save with the Hostname empty.
+    **Expected:** the error messages are readable. Cancel out of the form.
+13. Open **Import...** and **Cancel**, to look at the window once in this theme. **Expected:** the
+    explanatory sentences under "Import from:" are readable.
+14. Choose **None** in **Settings > Accessibility > Contrast themes** and **Apply**. **Expected:** the
+    window returns to its normal colours by itself: amber and pink rows and the cream banner come back, with
+    dark text on each. Put back the theme you wrote down.
+
+**PASS** when every Expected line holds. **FAIL** if any control is read with no name or with a type name,
+if a message that appears is not spoken, or if any text is hard to read in Part B. **VOID** if Narrator did
+not start, or Windows did not switch theme.
+
 ### Results
 
 Leave a cell empty until the run has happened. "Performed on" is the date you ran it;
@@ -1597,6 +1662,8 @@ the notes beside it.
 | T17 Part B, .ppk conversion (bs-coy8.3) | | | | | |
 | T17 Part C, cancel at each step (bs-coy8.3) | | | | | |
 | T17 Parts D and E, missing source; hosts.toml not loaded (bs-coy8.3) | | | | | |
+| TA Part A, Narrator reads every control and row (bs-4shq) | | | | | |
+| TA Part B, high-contrast theme (bs-4shq) | | | | | |
 
 `CLAUDE.md` §7 items 4 and 5 are T1 and T2. The ADR-020 recovery paths in `bs-e90`
 that are not repeated here (an orphaned rcd, the health banner and Repair buttons,
