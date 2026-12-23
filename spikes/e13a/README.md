@@ -29,6 +29,7 @@ send back.
 | `plugin-slowend/` | A second plugin with one deliberately slow `SessionEnd` hook (assumption 11). |
 | `SessionEndingProbe/` | Console app for assumption 8. `--report` summarises its log. |
 | `wt-race.ps1` | Assumption 7. |
+| `wt-args.ps1` | Quoting checks for the `wt.exe` command line (step 4.2). |
 | `build.ps1`, `set-plugin-tag.ps1` | Helpers. |
 
 ## Part 0. Setup
