@@ -20,8 +20,8 @@ drive letters pointing at unreachable hosts.
   reference — over blog posts. **Note versions**; this project sits on .NET 10 and
   current rclone, and stale answers are the common failure mode here.
 - Two areas where secondhand information is routinely wrong and primary sources are
-  mandatory: the **Windows Terminal fragment directory** (differs between Store and
-  unpackaged installs) and **rclone rc endpoint parameter names**.
+  mandatory: the **Windows Terminal fragment directory** (recorded in
+  ADR-006's amendment) and **rclone rc endpoint parameter names**.
 - Report: the answer, the evidence (links/paths), confidence, and anything
   surprising the orchestrator should know. Flag when the question is actually a
   design decision that needs the human.

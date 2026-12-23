@@ -31,8 +31,8 @@ Critical invariants that deserve dedicated, adversarial suites:
   and `vfs_cache_mode` below `writes`.
 - **Fragment output** is valid JSON, contains one profile per host, and the writer
   never opens `settings.json` — assert on the path actually written.
-- **On-demand hosts are not polled** (ADR-008). A test should catch a regression
-  that starts probing them.
+- **On-demand hosts are not polled while idle** (ADR-008); a mounted host always is
+  (ADR-011). Tests should catch a regression in either.
 
 **Determinism is not optional here.** Time is injected and advanced explicitly —
 no sleeps, no wall clock. `IRcloneClient` and `IProbe` are fakes. No test in the

@@ -36,7 +36,7 @@ Explorer hanging for thirty seconds with no explanation, days later.
    `%LOCALAPPDATA%\Bosun\claude-plugin\` (ADR-021), and to starting Claude Code,
    opening a pseudo console, or touching the Cloudflare Tunnel (ADR-024).
 6. **Seam check.** Regenerate Graphify; confirm Win32 interop has not spread beyond
-   `ISessionMonitor`'s implementation, and that no new component talks to rclone
+   the six files listed in `docs/ARCHITECTURE.md` §3, and that no new component talks to rclone
    directly. `src/Bosun.ClaudeHook/` may hold its own P/Invoke, in one file
    (ADR-021).
 7. **Config and flags.** `--vfs-cache-mode` never below `writes`; `--network-mode`
