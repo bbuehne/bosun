@@ -314,7 +314,8 @@ Mark such a test with `[Trait(TestCategories.Category, TestCategories.Integratio
 replaces `publish\Bosun.exe`. It builds and checks your `hosts.toml` with the new build's own rules
 while the current Bosun keeps running, then waits for you to choose Exit from the tray, installs,
 starts Bosun, and checks that each persistent drive comes back. It never stops Bosun itself and never
-writes `hosts.toml`. The old build is kept as `publish\Bosun.exe.previous`. `-CheckOnly` stops after
+changes `hosts.toml`. The old build is kept as `publish\Bosun.exe.previous`, and a copy of your settings as
+`hosts.toml.previous` beside `hosts.toml`, because an older build can refuse a file a newer one saved. `-CheckOnly` stops after
 the checks.
 
 ## Releasing

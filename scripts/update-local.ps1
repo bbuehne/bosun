@@ -7,7 +7,9 @@
   failed build or a rejected hosts.toml changes nothing. Then it asks you to exit Bosun from the tray.
   It never stops Bosun itself: only a normal Exit unmounts the drives in order.
 
-  It reads hosts.toml but never writes it. The old Bosun.exe is kept as Bosun.exe.previous.
+  It never changes hosts.toml. It keeps the old Bosun.exe as Bosun.exe.previous, and a copy of
+  hosts.toml as hosts.toml.previous beside it, because an older build can refuse a file that a newer
+  one has saved.
 .PARAMETER CheckOnly
   Build and check hosts.toml, then stop. Nothing is installed.
 .PARAMETER ConfigPath
@@ -109,6 +111,8 @@ if (Get-BosunProcess) {
 # --- 4. Replace --------------------------------------------------------------------------------------
 Write-Step 'Installing'
 [void](New-Item -ItemType Directory $PublishDir -Force)
+$ConfigCopy = "$ConfigPath.previous"
+Copy-Item $ConfigPath $ConfigCopy -Force
 if (Test-Path $InstalledExe) { Copy-Item $InstalledExe "$InstalledExe.previous" -Force }
 Copy-Item "$staging\*" $PublishDir -Recurse -Force
 Remove-Staging
@@ -145,3 +149,4 @@ Write-Step 'Result'
 if ($problems.Count -eq 0) { Write-Ok 'Everything this script can check is as expected.' }
 else { $problems | ForEach-Object { Write-Host "  CHECK $_" -ForegroundColor Yellow } }
 Write-Host "  To go back: exit Bosun, delete $InstalledExe, and rename Bosun.exe.previous to Bosun.exe."
+Write-Host "  If the old build then refuses hosts.toml, copy $ConfigCopy over it (changes made since are lost)."
