@@ -230,14 +230,18 @@ public sealed class DiagnosticsRedactorWidenedTests
     // ---- fail closed ------------------------------------------------------------------------------------
 
     // The private-key pattern is the one that needs a lazy match, so it is the one a timeout can reach.
-    // A short limit and a line made of thousands of "BEGIN" markers with no "END" makes it run out of time.
+    // A line made of thousands of "BEGIN" markers with no "END" makes it run out of time: it needs over 8 s on
+    // a fast PC. The limit must also be long enough that an ordinary line never reaches it on a busy build
+    // machine; 5 ms was not.
+    private static readonly TimeSpan ShortLimit = TimeSpan.FromMilliseconds(500);
+
     private static readonly string EndlessKeyLine =
         string.Concat(Enumerable.Repeat("-----BEGIN PRIVATE KEY----- ", 20_000));
 
     [Fact]
     public void A_line_the_patterns_cannot_finish_in_time_is_removed_not_passed_through()
     {
-        var redactor = new DiagnosticsRedactor(null, TimeSpan.FromMilliseconds(5));
+        var redactor = new DiagnosticsRedactor(null, ShortLimit);
         var text = string.Join('\n', "before", EndlessKeyLine + " password=hunter2") + "\n";
 
         var result = redactor.Redact(text);
@@ -249,7 +253,7 @@ public sealed class DiagnosticsRedactorWidenedTests
     [Fact]
     public void A_line_that_timed_out_while_opening_a_private_key_block_takes_the_key_body_with_it()
     {
-        var redactor = new DiagnosticsRedactor(null, TimeSpan.FromMilliseconds(5));
+        var redactor = new DiagnosticsRedactor(null, ShortLimit);
         var text = string.Join('\n', "before", EndlessKeyLine, "KEYBODY-SECRET", "-----END PRIVATE KEY-----", "after") + "\n";
 
         var result = redactor.Redact(text);
@@ -261,7 +265,7 @@ public sealed class DiagnosticsRedactorWidenedTests
     [Fact]
     public void A_streamed_log_loses_only_the_line_that_timed_out_and_the_key_block_it_opened()
     {
-        var redactor = new DiagnosticsRedactor(null, TimeSpan.FromMilliseconds(5));
+        var redactor = new DiagnosticsRedactor(null, ShortLimit);
         using var reader = new StringReader(string.Join('\n', "first", EndlessKeyLine, "-----END PRIVATE KEY-----", "last"));
         using var writer = new StringWriter { NewLine = "\n" };
 
