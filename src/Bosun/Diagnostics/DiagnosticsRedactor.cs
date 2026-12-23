@@ -28,6 +28,23 @@ namespace Bosun.Diagnostics;
 /// orphaned rcd was started with.</item>
 /// </list>
 /// <para>
+/// <b>More shapes (bs-idzn).</b> <c>Bearer</c> tokens, the values of every <c>CF-Access-*</c> header
+/// (client id and secret, the JWT assertion, the email) and the <c>CF_Authorization</c> cookie, any
+/// bare JWT, the whole user-info part of a URL (<c>user@</c> as well as <c>user:password@</c>), and
+/// <c>name = value</c> / <c>"name": "value"</c> pairs whose name carries <c>password</c>,
+/// <c>passwd</c>, <c>passphrase</c>, <c>pwd</c>, <c>pass</c>, <c>secret</c>, <c>token</c>,
+/// <c>credential</c> or an API, access, private or secret <c>key</c>. The last one also covers TOML
+/// inline tables, because it is not anchored to the start of a line. A name is a whole word or the
+/// end of a longer one (<c>client_secret</c>, <c>accessToken</c>); <c>passed</c>, <c>bypass</c> and
+/// <c>identity_file</c> are not names of secrets and are left alone.
+/// </para>
+/// <para>
+/// <b>Time limit.</b> Every pattern has a match timeout, and the ones that can be run without
+/// backtracking are. A line a pattern cannot finish in time is removed, not passed through
+/// (<see cref="TimedOutLine"/>): a diagnostics bundle that leaks a secret is worse than one with a
+/// missing line.
+/// </para>
+/// <para>
 /// <b>The user name.</b> <see cref="RcloneRcCredential.DefaultUserName"/> is "bosun": non-secret and
 /// the product's own name. Replacing it everywhere would turn "bosun.json", "bosun-diagnostics" and
 /// every log source into <c>***</c>. So it is removed where it is a credential (the flag, the
@@ -43,46 +60,52 @@ public sealed class DiagnosticsRedactor
 {
     public const string Mask = "***";
 
+    /// <summary>What stands in for a line the patterns could not finish checking in time
+    /// (<see cref="Redact(string)"/>). The line itself is never written.</summary>
+    public const string TimedOutLine = "[line removed: it could not be checked for secrets in time]";
+
+    /// <summary>What stands in for a whole <c>hosts.toml</c> the patterns could not finish checking.</summary>
+    public const string TimedOutToml = "# config removed: it could not be checked for secrets in time\n";
+
     private const string PrivateKeyMask = "***PRIVATE KEY REDACTED***";
 
-    private static readonly RegexOptions Options =
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled;
+    /// <summary>A normal line takes microseconds; a second is generous enough that a loaded machine
+    /// never drops an ordinary line, and short enough that a pathological one costs little.</summary>
+    internal static readonly TimeSpan DefaultMatchTimeout = TimeSpan.FromSeconds(1);
 
-    // --rc-pass=x, --rc-pass x, --rc-pass "x y", --sftp-key-file-pass=x. A value that itself starts
-    // with "--" is the next flag, not a value.
-    private static readonly Regex FlagValue = new(
-        @"(?<flag>--(?:rc-(?:user|pass|htpasswd)|[a-z0-9-]*?(?:pass|password|secret|token|key-pem)))(?<sep>\s*=\s*|\s+)(?!--)(?<val>""[^""]*""|'[^']*'|[^\s""']+)",
-        Options);
+    private static readonly Patterns Shared = new(DefaultMatchTimeout, compiled: true);
 
-    // RCLONE_RC_USER=x, set RCLONE_RC_PASS=x, "RCLONE_RC_PASS": "x".
-    private static readonly Regex EnvAssignment = new(
-        @"(?<key>RCLONE_RC_(?:USER|PASS)\w*)(?<sep>[""']?\s*[=:]\s*)(?<val>""[^""]*""|'[^']*'|[^\s,;""']+)",
-        Options);
+    // Words that make a name a secret's name, as a whole word or the end of one (client_secret,
+    // accessToken). "pass" alone is a word only when it stands alone or after a separator, so
+    // "passed", "bypass" and "compass" are not secrets. Used by the generic name/value pattern below.
+    private const string SecretName =
+        @"(?:[A-Za-z0-9_.\-]*(?:password|passwd|passphrase|secret[_\-]?key|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|credential|pwd)(?:[_.\-][A-Za-z0-9_.\-]*|[0-9]*)" +
+        @"|(?:[A-Za-z0-9]+[_.\-])*pass(?:[_.\-][A-Za-z0-9_.\-]*|[0-9]*))";
 
-    private static readonly Regex BasicAuthHeader = new(
-        @"(?<key>Authorization[""']?\s*[:=]\s*[""']?Basic\s+)[A-Za-z0-9+/=_\-]+",
-        Options);
+    // A value after a name: a quoted string (also as JSON-escaped inside another string), a bracketed
+    // list, or one run of characters up to the next space, comma, semicolon, quote or closing bracket.
+    private const string Value =
+        @"\\""[^""\\]*\\""|""(?:[^""\\]|\\.)*""|'[^']*'|\[[^\]]*\]|[^\s,;""'}\])]+";
 
-    private static readonly Regex UrlUserInfo = new(
-        @"(?<scheme>[a-z][a-z0-9+.\-]*://)[^/\s@:]+:[^/\s@]+@",
-        Options);
-
-    private static readonly Regex InlinePrivateKey = new(
-        @"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-        Options | RegexOptions.Singleline);
-
-    // A TOML assignment whose key names a secret. The leading "#" lets a commented-out secret go
-    // too: a comment is still text a person would paste into an issue.
-    private static readonly Regex SecretTomlAssignment = new(
-        @"^(?<lead>\s*#?\s*)(?<key>[A-Za-z0-9_.\-""']*(?:pass|password|secret|token|key_material)[A-Za-z0-9_.\-""']*)\s*=\s*(?<val>.*)$",
-        Options);
-
+    private readonly Patterns _patterns;
     private readonly string[] _literals;
 
     /// <param name="credential">The live rc credential, or <see langword="null"/> when there is none
     /// (only the pattern layer then applies).</param>
     public DiagnosticsRedactor(RcloneRcCredential? credential)
+        : this(credential, Shared)
     {
+    }
+
+    /// <summary>For tests that need a different match timeout.</summary>
+    internal DiagnosticsRedactor(RcloneRcCredential? credential, TimeSpan matchTimeout)
+        : this(credential, new Patterns(matchTimeout, compiled: false))
+    {
+    }
+
+    private DiagnosticsRedactor(RcloneRcCredential? credential, Patterns patterns)
+    {
+        _patterns = patterns;
         var literals = new List<string>();
         if (credential is not null)
         {
@@ -166,12 +189,26 @@ public sealed class DiagnosticsRedactor
     /// Redacts <c>hosts.toml</c> content. Host names, user names and identity-file paths stay: this
     /// is a personal tool and they are needed to diagnose it. Any assignment whose key looks secret
     /// (pass, password, secret, token, key_material) has its whole value, including a multi-line
-    /// one, replaced with <c>***</c>. The general pass then runs over the result.
+    /// one, replaced with <c>***</c>. The general pass then runs over the result, which also masks
+    /// secret-looking pairs inside an inline table (<c>auth = { user = "a", password = "b" }</c>).
+    /// If a pattern cannot finish in time the whole text is replaced by <see cref="TimedOutToml"/>.
     /// </summary>
     public string RedactToml(string toml)
     {
         ArgumentNullException.ThrowIfNull(toml);
 
+        try
+        {
+            return RedactTomlCore(toml);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return TimedOutToml;
+        }
+    }
+
+    private string RedactTomlCore(string toml)
+    {
         var output = new StringBuilder(toml.Length);
         using var reader = new StringReader(toml);
         string? skipUntilDelimiter = null;
@@ -196,7 +233,7 @@ public sealed class DiagnosticsRedactor
                 continue;
             }
 
-            var match = SecretTomlAssignment.Match(line);
+            var match = _patterns.SecretTomlAssignment.Match(line);
             if (!match.Success)
             {
                 output.AppendLine(line);
@@ -212,7 +249,7 @@ public sealed class DiagnosticsRedactor
             {
                 skipUntilDelimiter = delimiter;
             }
-            else if (value.StartsWith('[') && BracketDelta(value) > 0)
+            else if ((value.StartsWith('[') || value.StartsWith('{')) && BracketDelta(value) > 0)
             {
                 skipBracketDepth = BracketDelta(value);
             }
@@ -232,11 +269,11 @@ public sealed class DiagnosticsRedactor
         var delta = 0;
         foreach (var c in text)
         {
-            if (c == '[')
+            if (c is '[' or '{')
             {
                 delta++;
             }
-            else if (c == ']')
+            else if (c is ']' or '}')
             {
                 delta--;
             }
@@ -245,8 +282,8 @@ public sealed class DiagnosticsRedactor
         return delta;
     }
 
-    /// <summary>Returns the redacted line, or <see langword="null"/> for a line to drop (the inside
-    /// of a PEM private key block).</summary>
+    /// <summary>Returns the redacted line, <see cref="TimedOutLine"/> when a pattern ran out of time,
+    /// or <see langword="null"/> for a line to drop (the inside of a PEM private key block).</summary>
     private string? RedactLine(string line, ref bool inPem)
     {
         if (inPem)
@@ -259,12 +296,31 @@ public sealed class DiagnosticsRedactor
             return null;
         }
 
-        if (line.Contains("-----BEGIN ", StringComparison.Ordinal)
-            && line.Contains("PRIVATE KEY-----", StringComparison.Ordinal))
+        var startsPrivateKey = line.Contains("-----BEGIN ", StringComparison.Ordinal)
+            && line.Contains("PRIVATE KEY-----", StringComparison.Ordinal);
+        try
         {
-            if (InlinePrivateKey.IsMatch(line))
+            return RedactLineCore(line, startsPrivateKey, ref inPem);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // Fail closed. If the line opened a key block, the lines after it are the key: drop them too.
+            if (startsPrivateKey && !line.Contains("-----END ", StringComparison.Ordinal))
             {
-                line = InlinePrivateKey.Replace(line, PrivateKeyMask);
+                inPem = true;
+            }
+
+            return TimedOutLine;
+        }
+    }
+
+    private string? RedactLineCore(string line, bool startsPrivateKey, ref bool inPem)
+    {
+        if (startsPrivateKey)
+        {
+            if (_patterns.InlinePrivateKey.IsMatch(line))
+            {
+                line = _patterns.InlinePrivateKey.Replace(line, PrivateKeyMask);
             }
             else
             {
@@ -280,10 +336,121 @@ public sealed class DiagnosticsRedactor
             line = line.Replace(literal, Mask, StringComparison.Ordinal);
         }
 
-        line = FlagValue.Replace(line, m => $"{m.Groups["flag"].Value}{m.Groups["sep"].Value}{Mask}");
-        line = EnvAssignment.Replace(line, m => $"{m.Groups["key"].Value}{m.Groups["sep"].Value}{Mask}");
-        line = BasicAuthHeader.Replace(line, m => $"{m.Groups["key"].Value}{Mask}");
-        line = UrlUserInfo.Replace(line, m => $"{m.Groups["scheme"].Value}{Mask}@");
+        line = _patterns.FlagValue.Replace(line, m => $"{m.Groups["flag"].Value}{m.Groups["sep"].Value}{Mask}");
+        line = _patterns.EnvAssignment.Replace(line, m => $"{m.Groups["key"].Value}{m.Groups["sep"].Value}{Mask}");
+        line = _patterns.BasicAuthHeader.Replace(line, m => $"{m.Groups["key"].Value}{Mask}");
+        line = _patterns.Bearer.Replace(line, BearerReplacement);
+        line = _patterns.CloudflareAccess.Replace(line, m => $"{m.Groups["key"].Value}{m.Groups["sep"].Value}{Mask}");
+        line = _patterns.Jwt.Replace(line, Mask);
+        line = _patterns.UrlUserInfo.Replace(line, m => $"{m.Groups["scheme"].Value}{Mask}@");
+        line = _patterns.NamedSecret.Replace(line, NamedSecretReplacement);
         return line;
+    }
+
+    // "Bearer" followed by a short, purely alphabetic word is English ("Bearer authentication"),
+    // not a token. Anything with a digit or punctuation in it, or any long run of letters, is one.
+    private static string BearerReplacement(Match match)
+    {
+        var token = match.Groups["token"].Value.TrimEnd('=');
+        var plainWord = token.Length < 16 && token.All(char.IsAsciiLetter);
+        return plainWord ? match.Value : $"{match.Groups["lead"].Value}{Mask}";
+    }
+
+    // Keeps the name, the separator and the kind of quote, so JSON stays JSON and TOML stays TOML.
+    private static string NamedSecretReplacement(Match match)
+    {
+        var value = match.Groups["val"].Value;
+        var masked = value.StartsWith("\\\"", StringComparison.Ordinal) ? "\\\"" + Mask + "\\\""
+            : value.StartsWith('"') ? "\"" + Mask + "\""
+            : value.StartsWith('\'') ? "'" + Mask + "'"
+            : value.StartsWith('[') ? "\"" + Mask + "\""
+            : Mask;
+        return $"{match.Groups["key"].Value}{match.Groups["sep"].Value}{masked}";
+    }
+
+    /// <summary>The compiled patterns, built once with the production timeout and again, interpreted,
+    /// for a test that wants a different one. All but one run with
+    /// <see cref="RegexOptions.NonBacktracking"/>, which cannot backtrack catastrophically at all; the
+    /// private-key one needs a lazy match and relies on the timeout.</summary>
+    private sealed class Patterns
+    {
+        public Patterns(TimeSpan timeout, bool compiled)
+        {
+            var backtracking = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+                | (compiled ? RegexOptions.Compiled : RegexOptions.None);
+            var linear = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
+
+            // --rc-pass=x, --rc-pass x, --rc-pass "x y", --sftp-key-file-pass=x. A value that itself
+            // starts with "--" is the next flag, not a value, so it is not matched (the last
+            // alternative is a "-" followed by something other than "-").
+            FlagValue = new Regex(
+                @"(?<flag>--(?:rc-(?:user|pass|htpasswd)|[a-z0-9-]*(?:pass|password|secret|token|key-pem)))(?<sep>\s*=\s*|\s+)(?<val>""[^""]*""|'[^']*'|[^\s""'-][^\s""']*|-[^\s""'-][^\s""']*)",
+                linear, timeout);
+
+            // RCLONE_RC_USER=x, set RCLONE_RC_PASS=x, "RCLONE_RC_PASS": "x".
+            EnvAssignment = new Regex(
+                @"(?<key>RCLONE_RC_(?:USER|PASS)\w*)(?<sep>[""']?\s*[=:]\s*)(?<val>""[^""]*""|'[^']*'|[^\s,;""']+)",
+                linear, timeout);
+
+            BasicAuthHeader = new Regex(
+                @"(?<key>Authorization[""']?\s*[:=]\s*[""']?Basic\s+)[A-Za-z0-9+/=_\-]+",
+                linear, timeout);
+
+            Bearer = new Regex(
+                @"\b(?<lead>Bearer\s+)(?<token>[A-Za-z0-9._~+/\-]+=*)",
+                linear, timeout);
+
+            // Every CF-Access-* header (Client-Id, Client-Secret, Jwt-Assertion, Authenticated-User-Email,
+            // ...), spelled with hyphens or underscores, and the cookie that carries the same JWT.
+            CloudflareAccess = new Regex(
+                @"(?<key>\bCF[-_]Access[-_][A-Za-z0-9_\-]*|\bCF_Authorization)(?<sep>[""']?\s*[:=]\s*)(?<val>""[^""]*""|'[^']*'|[^\s,;""']+)",
+                linear, timeout);
+
+            // Header.payload.signature, each base64url; the first two parts of a JWT start with "eyJ" ("{" and a quote).
+            Jwt = new Regex(
+                @"\beyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]*",
+                linear, timeout);
+
+            // The user-info of a URL ends at the last "@" before the path, query or fragment, so a
+            // password containing "@" is covered, and "user@" with no password is too (it may be a token).
+            UrlUserInfo = new Regex(
+                @"(?<scheme>[a-z][a-z0-9+.\-]*://)[^/?#\s]*@",
+                linear, timeout);
+
+            InlinePrivateKey = new Regex(
+                @"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+                backtracking | RegexOptions.Singleline, timeout);
+
+            // password=x, "client_secret": "x", token: x, and the pairs inside a TOML inline table.
+            NamedSecret = new Regex(
+                $@"(?<key>\b{SecretName})(?<sep>(?:\\?[""'])?\s*[:=]\s*)(?<val>{Value})",
+                linear, timeout);
+
+            // A TOML assignment whose key names a secret. The leading "#" lets a commented-out secret go
+            // too: a comment is still text a person would paste into an issue.
+            SecretTomlAssignment = new Regex(
+                @"^(?<lead>\s*#?\s*)(?<key>[A-Za-z0-9_.\-""']*(?:pass|password|secret|token|credential|key_material)[A-Za-z0-9_.\-""']*)\s*=\s*(?<val>.*)$",
+                linear, timeout);
+        }
+
+        public Regex FlagValue { get; }
+
+        public Regex EnvAssignment { get; }
+
+        public Regex BasicAuthHeader { get; }
+
+        public Regex Bearer { get; }
+
+        public Regex CloudflareAccess { get; }
+
+        public Regex Jwt { get; }
+
+        public Regex UrlUserInfo { get; }
+
+        public Regex InlinePrivateKey { get; }
+
+        public Regex NamedSecret { get; }
+
+        public Regex SecretTomlAssignment { get; }
     }
 }
