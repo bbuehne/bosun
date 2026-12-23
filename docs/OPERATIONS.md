@@ -108,8 +108,8 @@ The repository has a fuller example, [`config/hosts.example.toml`](../config/hos
 three kinds of host. Bosun does not copy it for you. [`CONFIG-SCHEMA.md`](CONFIG-SCHEMA.md) describes every
 setting.
 
-**Starting Bosun when you sign in.** Tick **Start with Windows** in the tray icon's menu. The
-`start_with_windows` setting in `hosts.toml` has no effect in this release.
+**Starting Bosun when you sign in.** Tick **Start with Windows** in the tray icon's menu. No
+setting in `hosts.toml` does this.
 
 ## Importing hosts
 

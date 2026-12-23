@@ -77,7 +77,6 @@ public static class NewHostDefaults
             Probe = new ProbeConfig
             {
                 IntervalSeconds = 60,
-                DeepProbe = true,
             },
         };
     }

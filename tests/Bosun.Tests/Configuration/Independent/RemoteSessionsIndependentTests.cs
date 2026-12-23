@@ -52,7 +52,6 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         mounted_probe_interval_seconds      = 45
         mounted_deep_probe_interval_seconds = 240
         suspend_unmount_timeout_seconds     = 2
-        start_with_windows                  = false
 
         [claude_sessions]
         enabled = true
@@ -82,7 +81,6 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
 
           [hosts.nas.probe]
           interval_seconds = 60
-          deep_probe       = true
 
         [hosts.jump]
         display_name  = "Jump"
@@ -96,7 +94,6 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     // ===================================================================================
@@ -203,7 +200,6 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
         Assert.Equal(45, reparsed.Global.MountedProbeIntervalSeconds);
         Assert.Equal(240, reparsed.Global.MountedDeepProbeIntervalSeconds);
         Assert.Equal(2, reparsed.Global.SuspendUnmountTimeoutSeconds);
-        Assert.False(reparsed.Global.StartWithWindows);
 
         Assert.Equal(["jump", "nas"], reparsed.Hosts.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(original.Hosts["nas"].Mount, reparsed.Hosts["nas"].Mount);

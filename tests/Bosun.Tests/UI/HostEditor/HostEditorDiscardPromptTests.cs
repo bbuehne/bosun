@@ -27,7 +27,6 @@ public sealed class HostEditorDiscardPromptTests
         TabColor = string.Empty,
         ColorScheme = string.Empty,
         ProbeIntervalSeconds = "60",
-        DeepProbe = true,
     };
 
     [Fact]
@@ -57,7 +56,6 @@ public sealed class HostEditorDiscardPromptTests
         { "tab colour", f => f.TabColor = "#112233" },
         { "colour scheme", f => f.ColorScheme = "One Half Dark" },
         { "probe interval", f => f.ProbeIntervalSeconds = "30" },
-        { "deep probe", f => f.DeepProbe = false },
         { "a stray space", f => f.Hostname += " " },
     };
 

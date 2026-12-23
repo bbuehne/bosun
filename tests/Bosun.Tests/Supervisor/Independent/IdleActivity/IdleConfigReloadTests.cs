@@ -277,18 +277,15 @@ public sealed class IdleConfigReloadTests
             $"expected the idle drain one period after the first post-reload sample (+530 or +550).{Environment.NewLine}{harness.Dump("archive")}");
     }
 
-    public static TheoryData<string> ProbeEdits => new() { "probe.interval_seconds", "probe.deep_probe" };
-
     /// <summary>
-    /// Same bullet: "The same restart happens when the host's <c>probe.interval_seconds</c> or
-    /// <c>probe.deep_probe</c> changes, because that reload re-arms the mounted-probe timer and the
+    /// Same bullet: "The same restart happens when the host's <c>probe.interval_seconds</c>
+    /// changes, because that reload re-arms the mounted-probe timer and the
     /// idle clock together." Idle 290, mount at +0, probe edit at +200: the drain is at +490, not at
     /// the +290 the clock was armed for. Bug: a probe-only edit re-arms the probe timer but not the
     /// idle clock -- the opposite of the recorded behaviour.
     /// </summary>
-    [Theory]
-    [MemberData(nameof(ProbeEdits))]
-    public async Task A_probe_edit_on_the_mounted_host_restarts_the_idle_clock_at_the_reload(string edit)
+    [Fact]
+    public async Task A_probe_edit_on_the_mounted_host_restarts_the_idle_clock_at_the_reload()
     {
         var harness = IdleActivityHarness.OnDemand(idleUnmountSeconds: 290, mountedProbeIntervalSeconds: Interval);
         await harness.StartAsync();
@@ -297,19 +294,17 @@ public sealed class IdleConfigReloadTests
 
         var current = harness.Store.Current;
         var host = current.Hosts["archive"];
-        var edited = edit == "probe.interval_seconds"
-            ? host with { Probe = host.Probe with { IntervalSeconds = 45 } }
-            : host with { Probe = host.Probe with { DeepProbe = !host.Probe.DeepProbe } };
+        var edited = host with { Probe = host.Probe with { IntervalSeconds = 45 } };
         await harness.ReloadAsync(Replace(current, edited));
 
         await harness.AdvanceToAsync(485);
         Assert.True(
             harness.State("archive") == MountState.Mounted,
-            $"{edit}: the drive left Mounted before reload + 290 = +490s.{Environment.NewLine}{harness.Dump("archive")}");
+            $"the drive left Mounted before reload + 290 = +490s.{Environment.NewLine}{harness.Dump("archive")}");
 
         await harness.AdvanceToAsync(495);
         var at = harness.DrainTime("archive", DrainCause.IdleTimeout);
-        Assert.True(at is >= 490 and <= 491, $"{edit}: expected the idle drain at +490s.{Environment.NewLine}{harness.Dump("archive")}");
+        Assert.True(at is >= 490 and <= 491, $"expected the idle drain at +490s.{Environment.NewLine}{harness.Dump("archive")}");
     }
 
     public static TheoryData<string> UnrelatedEdits => new()

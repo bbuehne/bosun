@@ -128,6 +128,6 @@ public sealed class AutostartTerminalTabsTests
         IdentityFile = "/fake/identity",
         Mount = new MountConfig { Mode = mode },
         Session = new SessionConfig { Autostart = autostart },
-        Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = false },
+        Probe = new ProbeConfig { IntervalSeconds = 0 },
     };
 }

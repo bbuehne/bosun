@@ -269,7 +269,7 @@ public interface IMountSupervisor
     /// anything to <c>none</c> drains and stops supervising (a park, if any, stays); <c>none</c> to
     /// anything begins supervising from <c>Disabled</c>, exactly as at startup, and so clears a user
     /// park (bs-uzy.1).</item>
-    /// <item><b>Scheduling-affecting</b> (<c>probe.interval_seconds</c>, <c>probe.deep_probe</c>,
+    /// <item><b>Scheduling-affecting</b> (<c>probe.interval_seconds</c>,
     /// <c>mount.idle_unmount_seconds</c>): timers re-arm; nothing drains.</item>
     /// <item><b>Cosmetic/session-only</b> (<c>display_name</c>, every <c>session.*</c> field):
     /// untouched. These already flow through their own Terminal-fragment rewrite path.</item>

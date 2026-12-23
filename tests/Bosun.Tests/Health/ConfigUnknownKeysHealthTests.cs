@@ -29,7 +29,6 @@ public sealed class ConfigUnknownKeysHealthTests : IDisposable
 
           [hosts.nas.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private static readonly string OneUnknown = Clean.Replace("mode = \"none\"", "mode = \"none\"\n  drve = \"N:\"", StringComparison.Ordinal);
@@ -106,9 +105,9 @@ public sealed class ConfigUnknownKeysHealthTests : IDisposable
         var warning = Assert.Single(Warnings);
         Assert.Contains("2 setting(s)", warning.Message, StringComparison.Ordinal);
         Assert.Contains("hosts.nas.mount.drve (line 10)", warning.Message, StringComparison.Ordinal);
-        Assert.Contains("from_a_newer_bosun (line 16)", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("from_a_newer_bosun (line 15)", warning.Message, StringComparison.Ordinal);
         // One issue, naming both.
-        Assert.Contains("from_a_newer_bosun (line 16)", Assert.IsType<HealthIssue>(UnknownKeysIssue).Detail, StringComparison.Ordinal);
+        Assert.Contains("from_a_newer_bosun (line 15)", Assert.IsType<HealthIssue>(UnknownKeysIssue).Detail, StringComparison.Ordinal);
     }
 
     [Fact]

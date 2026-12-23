@@ -57,7 +57,6 @@ public sealed class HostConfigStoreEventDeliveryTests : IDisposable
 
           [hosts.KEY.probe]
           interval_seconds = 0
-          deep_probe       = false
 
         """;
 
@@ -841,7 +840,7 @@ public sealed class HostConfigStoreEventDeliveryTests : IDisposable
                 TabColor = "#445566",
                 ColorScheme = "Campbell",
             },
-            Probe = new ProbeConfig { IntervalSeconds = 30, DeepProbe = true },
+            Probe = new ProbeConfig { IntervalSeconds = 30 },
         };
 
         public void Dispose() => Store.Dispose();

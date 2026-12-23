@@ -7,7 +7,7 @@
 # Every setting is explained in docs/CONFIG-SCHEMA.md.
 #
 # Required per host: display_name, hostname, port, user, identity_file, [mount] mode, and the
-# [probe] table (interval_seconds, deep_probe). Everything in [session] is optional -- the whole
+# [probe] table with its interval_seconds. Everything in [session] is optional -- the whole
 # table may be left out. Defaults: autostart = false, reconnect = true, tmux = false, and no
 # tab_color / color_scheme (Windows Terminal then uses its own).
 #
@@ -23,8 +23,6 @@ backoff_seconds                 = [5, 15, 30, 60, 300]
 mounted_probe_interval_seconds  = 60
 mounted_deep_probe_interval_seconds = 300
 suspend_unmount_timeout_seconds = 3
-# Has no effect in this release: use "Start with Windows" in the tray icon's menu instead.
-start_with_windows              = true
 
 # NOT IN THIS RELEASE: leave this commented out. Turning it on does nothing yet.
 # Restore Claude Code sessions after a reboot or a Terminal exit (ADR-021). Off unless you set it:
@@ -77,7 +75,6 @@ identity_file = "~/.ssh/id_ed25519"
 
   [hosts.example-nas.probe]
   interval_seconds = 60
-  deep_probe       = true
 
 
 # A remote server that is not always up. On-demand, red tab, no polling.
@@ -108,7 +105,6 @@ identity_file = "~/.ssh/id_ed25519"
   # 0 = not polled while idle. Once mounted it is still probed, at
   # global.mounted_probe_interval_seconds — see ADR-011.
   interval_seconds = 0
-  deep_probe       = true
 
 
 # A jump host: shell only, no mount.
@@ -131,7 +127,6 @@ identity_file = "~/.ssh/id_ed25519"
 
   [hosts.example-jump.probe]
   interval_seconds = 0
-  deep_probe       = false
 
 
 # The smallest valid host: no [session] table at all (shell tab with every default, Terminal's own
@@ -149,4 +144,3 @@ identity_file = "~/.ssh/id_ed25519"
 #
 #   [hosts.example-minimal.probe]
 #   interval_seconds = 0
-#   deep_probe       = false

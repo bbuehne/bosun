@@ -64,7 +64,6 @@ public sealed class HostConfigStoreReloadExceptionTests
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private const string ValidV2 = """
@@ -87,7 +86,6 @@ public sealed class HostConfigStoreReloadExceptionTests
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private const string MalformedToml = "[hosts.jump\nhostname = ";

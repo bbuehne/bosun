@@ -43,7 +43,7 @@ internal static class TerminalHostFixtures
             TabColor = tabColor,
             ColorScheme = colorScheme,
         },
-        Probe = new ProbeConfig { IntervalSeconds = 60, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 60 },
     };
 
     public static GlobalConfig Global() => new();

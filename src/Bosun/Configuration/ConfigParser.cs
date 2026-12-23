@@ -84,7 +84,6 @@ public static class ConfigParser
         MountedProbeIntervalSeconds = raw?.MountedProbeIntervalSeconds ?? GlobalConfig.DefaultMountedProbeIntervalSeconds,
         MountedDeepProbeIntervalSeconds = raw?.MountedDeepProbeIntervalSeconds ?? GlobalConfig.DefaultMountedDeepProbeIntervalSeconds,
         SuspendUnmountTimeoutSeconds = raw?.SuspendUnmountTimeoutSeconds ?? GlobalConfig.DefaultSuspendUnmountTimeoutSeconds,
-        StartWithWindows = raw?.StartWithWindows ?? GlobalConfig.DefaultStartWithWindows,
     };
 
     private static HostConfig MapHost(string key, HostConfigRaw raw)
@@ -129,7 +128,6 @@ public static class ConfigParser
             Probe = new ProbeConfig
             {
                 IntervalSeconds = RequireField(probeRaw.IntervalSeconds, $"hosts.{key}.probe.interval_seconds"),
-                DeepProbe = RequireField(probeRaw.DeepProbe, $"hosts.{key}.probe.deep_probe"),
             },
         };
     }

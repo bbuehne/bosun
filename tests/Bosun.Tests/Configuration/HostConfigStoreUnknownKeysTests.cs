@@ -26,7 +26,6 @@ public sealed class HostConfigStoreUnknownKeysTests : IDisposable
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private static readonly string Misspelt = Clean.Replace("mode = \"none\"", "mode = \"none\"\n  moode = \"none\"", StringComparison.Ordinal);

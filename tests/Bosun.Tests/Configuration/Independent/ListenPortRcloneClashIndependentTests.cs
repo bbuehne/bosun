@@ -235,7 +235,6 @@ public sealed class ListenPortRcloneClashIndependentTests
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     [Fact]

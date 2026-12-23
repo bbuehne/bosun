@@ -105,6 +105,6 @@ public sealed class MountProbeTransportTests
         IdentityFile = "~/.ssh/id_ed25519",
         Mount = new MountConfig { Mode = remotePath is null ? MountMode.None : MountMode.Persistent, Drive = remotePath is null ? null : "N:", RemotePath = remotePath },
         Session = new SessionConfig { Autostart = false, Reconnect = true, Tmux = false, TabColor = "#2D5F3F", ColorScheme = "Campbell" },
-        Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 0 },
     };
 }

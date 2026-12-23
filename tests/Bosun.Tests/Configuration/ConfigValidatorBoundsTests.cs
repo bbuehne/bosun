@@ -382,6 +382,6 @@ public sealed class ConfigValidatorBoundsTests
             Tmux = true,
             TmuxSession = "main",
         },
-        Probe = new ProbeConfig { IntervalSeconds = 60, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 60 },
     };
 }

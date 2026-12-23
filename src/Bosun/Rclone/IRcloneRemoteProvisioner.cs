@@ -6,8 +6,7 @@ namespace Bosun.Rclone;
 /// Ensures an rclone remote exists (and is correctly configured) for a configured host (bs-e26,
 /// WORK-BREAKDOWN E3: "Ensure an sftp remote exists per configured host, derived from config").
 /// Provisioning runs for every host, not only mounting ones -- <see cref="Probe.HostProbe"/>'s
-/// deep probe needs a remote too, and a host can have <c>deep_probe = true</c> while
-/// <c>mount.mode = "none"</c>.
+/// deep probe needs a remote too, and a <c>mount.mode = "none"</c> host can be edited to mount at any time.
 /// </summary>
 /// <remarks>
 /// <b>Who calls it.</b> This interface only writes remotes; WHEN it runs is not decided here.

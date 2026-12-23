@@ -37,7 +37,6 @@ public sealed class ConfigReloadHealthReporterTests : IDisposable
 
           [hosts.nas.probe]
           interval_seconds = 60
-          deep_probe       = true
         """;
 
     private static readonly string BadCacheMode = Valid.Replace("\"writes\"", "\"off\"", StringComparison.Ordinal);
