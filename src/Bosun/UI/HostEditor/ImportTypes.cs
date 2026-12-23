@@ -53,6 +53,39 @@ public sealed record ImportEntry
     /// cannot be picked.</summary>
     public bool IsSelectable { get; init; }
 
+    /// <summary>What a screen reader says for the row (bs-4shq): the name, then what is known about the
+    /// connection, then why it cannot be imported when it cannot. The columns' own text is not enough
+    /// on its own: the row as a whole has no text.</summary>
+    public string AccessibleName
+    {
+        get
+        {
+            var parts = new List<string> { Name };
+            if (Host.Length > 0)
+            {
+                parts.Add(Host);
+            }
+
+            if (User.Length > 0)
+            {
+                parts.Add($"user {User}");
+            }
+
+            if (Port.Length > 0)
+            {
+                parts.Add($"port {Port}");
+            }
+
+            if (!IsSelectable)
+            {
+                parts.Add("cannot be imported");
+            }
+
+            var text = string.Join(", ", parts);
+            return Note.Length > 0 ? $"{text}. {Note}" : text;
+        }
+    }
+
     /// <summary>The connection the source already described, or null for an OpenSSH name that is
     /// resolved (with <c>ssh -G</c>) only when the user imports it.</summary>
     public ImportedConnection? Connection { get; init; }
