@@ -268,7 +268,6 @@ public sealed class ConfigSchemaConformanceTests
 
               [hosts.{key}.probe]
               interval_seconds = {probeInterval}
-              deep_probe       = true
 
             """;
     }

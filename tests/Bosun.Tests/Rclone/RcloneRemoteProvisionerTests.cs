@@ -206,7 +206,7 @@ public sealed class RcloneRemoteProvisionerTests
             Hosts = new Dictionary<string, HostConfig>
             {
                 ["example-nas"] = Host("example-nas"),
-                ["example-jump"] = Host("example-jump"), // mount.mode = none -- still provisioned; deep_probe needs it too
+                ["example-jump"] = Host("example-jump"), // mount.mode = none -- still provisioned
             },
         };
 
@@ -250,6 +250,6 @@ public sealed class RcloneRemoteProvisionerTests
             TabColor = "#2D5F3F",
             ColorScheme = "Campbell",
         },
-        Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 0 },
     };
 }

@@ -1952,16 +1952,21 @@ rejected**, and saves are refused while the loaded file has any.
   `config.unknown-keys` health issue (`ConfigReloadHealthReporter`) until a load with none.
   No repair buttons: the fix is editing the file.
 
-**Amendment (2026-12-23, `bs-t1u3`, proposed): a setting Bosun used to have is ignored, not unknown.** A
-proposed engineering decision, not one the maintainer has made. `global.start_with_windows` was read and
-written back and nothing acted on it, so it is removed from the model, the writer and the first-run
-template. Bosun itself had written the line into every file it created or saved. Under the rule above each
-of those files would then have shown the `config.unknown-keys` issue and refused every save until its owner
-deleted the line by hand. So the raw model names the key as retired (`RetiredTomlKey` on the class of its
-table), and `UnknownConfigKeyFinder` does not report it there, whatever its value or TOML type. The parser
-never binds it, so a value of the wrong type, once a config error, is now ignored too. The next save from
-the host editor leaves the line out; that loses nothing, because it had no effect. In any other table, or
-spelt differently, it is still an unknown key.
+**Amendment (2026-12-23, `bs-t1u3`, `bs-06jr`, proposed): a setting Bosun used to have is ignored, not
+unknown.** A proposed engineering decision, not one the maintainer has made. `global.start_with_windows` and
+`hosts.<key>.probe.deep_probe` were read and written back and nothing acted on them, so they are removed
+from the model, the writer, the first-run template and the host form. The deep probe itself does not change:
+it always ran, whatever `deep_probe` said, and still does (Invariant I1, ADR-016). `[probe]` and its
+`interval_seconds` stay required (ADR-011); `deep_probe` no longer is.
+
+Bosun itself had written both lines into every file it saved. Under the rule above each of those files
+would then have shown the `config.unknown-keys` issue and refused every save until its owner deleted the
+lines by hand. So the raw model names the two keys as retired (`RetiredTomlKey` on the class of their
+table), and `UnknownConfigKeyFinder` does not report them there, whatever their value or TOML type. The
+parser never binds them, so a value of the wrong type, once a config error, is now ignored too. The next
+save from the host editor leaves the lines out; that loses nothing, because they had no effect. In any
+other table, or spelt differently, they are still unknown keys. One cost: an earlier Bosun requires
+`deep_probe`, so it refuses a file this version has saved until the line is added back.
 
 **Amendment (`bs-425x`): the watcher sees renames, and the writer checks the disk and keeps one backup.**
 The two protections above (`bs-kj5`, `bs-0vp`) work only if the watcher fires. It did not for the

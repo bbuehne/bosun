@@ -80,13 +80,12 @@ identity_file = "~/.ssh/id_ed25519"
 
   [hosts.prod-web.probe]
   interval_seconds = 60                 # 0 = never poll while idle (usual for on-demand)
-  deep_probe       = true               # has no effect in this release; Bosun always verifies SFTP before mounting
 ```
 
 ### Required and optional fields
 
 A host with only the "required" rows below is valid. A missing required field is a parse error
-that names the field (`hosts.<key>.probe.deep_probe is required`) and rejects the whole config. So
+that names the field (`hosts.<key>.probe.interval_seconds is required`) and rejects the whole config. So
 is a required text field that is blank.
 
 | Table | Field | Required? | Default when absent |
@@ -96,7 +95,7 @@ is a required text field that is blank.
 | `[hosts.<key>.mount]` | `drive`, `remote_path` | Required when `mode != "none"` (validation) | none |
 | `[hosts.<key>.mount]` | `vfs_cache_mode` | Optional | `writes` |
 | `[hosts.<key>.mount]` | `network_mode`, `idle_unmount_seconds` | Optional | none bound; absent is not an error (only an explicit `network_mode = false` is rejected, I7) |
-| `[hosts.<key>.probe]` | table itself, `interval_seconds`, `deep_probe` | **Required** | none: probe cadence affects safety (ADR-011), so it is a conscious choice per host |
+| `[hosts.<key>.probe]` | table itself, `interval_seconds` | **Required** | none: probe cadence affects safety (ADR-011), so it is a conscious choice per host |
 | `[hosts.<key>.session]` | the whole table | Optional | all session defaults below |
 | `[hosts.<key>.session]` | `autostart` | Optional | `false` |
 | `[hosts.<key>.session]` | `reconnect` | Optional | `true` |
@@ -207,14 +206,18 @@ written for a newer Bosun.
   write nothing and make no backup, and the message names each one. Fix the spelling, or remove the
   setting, in the file; the next reload clears the warning and saves work again.
 - Keys are case-sensitive: `Display_Name` is unknown.
-- **Settings Bosun used to have are ignored, not reported.** An earlier Bosun wrote the setting below
-  into every file it saved, and it never had an effect. In its own table it may have any value: it is
-  not a config error, not an unknown key, and does not stop a save. Saving a host from the window
-  leaves it out. Anywhere else the same name is an unknown key.
+- **Settings Bosun used to have are ignored, not reported.** An earlier Bosun wrote the settings
+  below into every file it saved, and they never had an effect. In its own table each may have any
+  value, or be absent: it is not a config error, not an unknown key, and does not stop a save. Saving a
+  host from the window leaves both out. Anywhere else the same name is an unknown key.
 
-  | Retired setting | Use instead |
+  | Retired setting | Now |
   |---|---|
-  | `global.start_with_windows` | **Start with Windows** in the tray icon's menu |
+  | `global.start_with_windows` | Use **Start with Windows** in the tray icon's menu |
+  | `hosts.<key>.probe.deep_probe` | Bosun always checks that SFTP works before it mounts (Invariant I1), and keeps checking a mounted drive (see `global.mounted_deep_probe_interval_seconds`) |
+
+  An earlier Bosun refuses the whole file when a host has no `deep_probe`. To go back to one after
+  saving from this version, add `deep_probe = true` to every `[hosts.<key>.probe]` table first.
 
 Every table and key this document describes is covered by a test that loads a file using all of them
 with no unknown keys, writes it back through the host editor's writer, and loads the result again.
@@ -228,7 +231,6 @@ with no unknown keys, writes it back through the host editor's writer, and loads
 | `mount.vfs_cache_mode` | `writes` is the floor. Validated as an **allow-list** of `{writes, full}`, compared case-insensitively — anything else, including a typo or a differently-cased spelling of a rejected value (`Off`, `OFF`), is a validation error. Absent is not an error: it is defaulted to `writes` in the config layer (`ConfigParser`), so nothing downstream ever sees a null. |
 | `mount.network_mode` | Must be `true`. Present as a field for debugging only. An explicit `false` is a validation error. |
 | `mount.idle_unmount_seconds` | `0` = never (on-demand only). Negative is a validation error. Otherwise the drive unmounts this many seconds after the last **activity**, not after mounting: activity is a change in rclone's VFS counters (cache bytes or files, uploads running or queued, directory or file listings), sampled about once per `global.mounted_probe_interval_seconds`. It never unmounts while uploads are running, queued or have failed, or while the VFS cannot be read (the unmount is skipped and logged, and the clock restarts). **Known limit:** re-browsing cached folders and re-reading cached files are invisible to rclone and do not keep the drive up. See `ARCHITECTURE.md` §4 rule 7. |
-| `probe.deep_probe` | Required, but **has no effect in this release**. `true` or `false`, Bosun always checks that SFTP works before it mounts (Invariant I1), and keeps checking a mounted drive (see `global.mounted_deep_probe_interval_seconds`). |
 | `probe.interval_seconds` | Polling cadence **while the host is idle** (`Ready` / `Unreachable`). `0` means never poll while idle — the sensible default for on-demand hosts (ADR-008). It does **not** disable probing while the host is `Mounted`; see `mounted_probe_interval_seconds` and ADR-011. |
 | `global.mounted_probe_interval_seconds` | Upper bound on the probe interval for a host in `Mounted`. A mounted host is always probed: at `interval_seconds` when that is greater than zero and smaller than this value, otherwise at this value. Bounds worst-case unmount latency to `mounted_probe_interval_seconds × failures_before_unmount` (default 3 minutes). Range `1`-`300`, default `60` (bs-98hb). A mount that has gone bad stays up for this value times `failures_before_unmount` before it is unmounted (Invariant I2), so an unbounded value defeats I2 by waiting; 300 is five times the default and still bounds the wait at 50 minutes in the worst legal combination (300 × 10). An existing config with a larger value is refused at load from this version on (`mounted-probe-interval-too-large`); without a maximum, a large value would also reach a .NET timer, which rejects delays beyond about 49 days. |
 | `global.mounted_deep_probe_interval_seconds` | Independent, slower cadence at which a `Mounted` host is also DEEP-probed (`vfs/refresh` of the mount's own VFS root, over loopback HTTP to `rclone rcd`, so the read goes through the mount's own SSH connections — never by touching the drive letter itself; ADR-016's 2026-11-22 amendment). A shallow (TCP) probe only proves the host's port answers; it cannot detect a mount whose SSH channel died while the host stayed reachable (sleep/resume, a network blip shorter than `failures_before_unmount × mounted_probe_interval_seconds`). Deep-probe failures accumulate on their own counter (`ConsecutiveDeepProbeFailures`, kept structurally separate from the shallow probe's `ConsecutiveMountedFailures` — see ADR-016) and drain after a fixed 2 consecutive failures, deliberately fewer than `failures_before_unmount`: a dead mount confirmed by `vfs/refresh` is stronger evidence than a TCP timeout. A deep-probe success resets its own counter. Worst case from a mount's last good deep probe to the start of its drain is `2 × mounted_deep_probe_interval_seconds + 2 × probe_timeout_seconds`, because the next probe is scheduled only after the previous one returns and a failing probe can take the whole timeout: 610 s with the defaults (300 and 5), not 600. Range `1`-`900`, default `300` (bs-98hb): at 900 that worst case is 1860 s, about 31 minutes. An existing config with a larger value is refused at load from this version on (`mounted-deep-probe-interval-too-large`). |

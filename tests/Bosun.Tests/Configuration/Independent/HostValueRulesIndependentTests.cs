@@ -54,7 +54,7 @@ public sealed class HostValueRulesIndependentTests
         IdentityFile = "~/.ssh/id_ed25519",
         Mount = new MountConfig { Mode = MountMode.None },
         Session = new SessionConfig(),
-        Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = false },
+        Probe = new ProbeConfig { IntervalSeconds = 0 },
     };
 
     /// <summary>A persistent-mount host, so the rules can be shown to apply whatever the mode.</summary>
@@ -69,7 +69,7 @@ public sealed class HostValueRulesIndependentTests
             NetworkMode = true,
             IdleUnmountSeconds = 0,
         },
-        Probe = new ProbeConfig { IntervalSeconds = 60, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 60 },
     };
 
     private static BosunConfig ConfigOf(params HostConfig[] hosts) => new()
@@ -614,7 +614,7 @@ public sealed class HostValueRulesIndependentTests
         var host = ValidPersistentHost() with
         {
             Mount = ValidPersistentHost().Mount with { Mode = MountMode.OnDemand, IdleUnmountSeconds = 600 },
-            Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = true },
+            Probe = new ProbeConfig { IntervalSeconds = 0 },
         };
         AssertClean(Validate(host));
 
@@ -650,7 +650,6 @@ public sealed class HostValueRulesIndependentTests
 
           [hosts.nas.probe]
           interval_seconds = 0
-          deep_probe       = false
 
         [hosts.jump]
         display_name  = "Jump"
@@ -664,7 +663,6 @@ public sealed class HostValueRulesIndependentTests
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private const string NasIdentityLine = "port          = 2222\nuser          = \"deploy-user\"\nidentity_file = \"~/.ssh/id_ed25519\"";

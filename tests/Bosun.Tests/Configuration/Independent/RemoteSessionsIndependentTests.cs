@@ -81,7 +81,6 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
 
           [hosts.nas.probe]
           interval_seconds = 60
-          deep_probe       = true
 
         [hosts.jump]
         display_name  = "Jump"
@@ -95,7 +94,6 @@ public sealed class RemoteSessionsIndependentTests : IDisposable
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     // ===================================================================================

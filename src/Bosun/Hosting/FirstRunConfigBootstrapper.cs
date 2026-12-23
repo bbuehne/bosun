@@ -193,7 +193,6 @@ internal static class FirstRunConfigTemplate
             #
             #   [hosts.example-nas.probe]
             #   interval_seconds = 60
-            #   deep_probe       = true
             """;
     }
 }

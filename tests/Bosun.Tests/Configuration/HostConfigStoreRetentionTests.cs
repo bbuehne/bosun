@@ -57,7 +57,6 @@ public sealed class HostConfigStoreRetentionTests
 
           [hosts.nas.probe]
           interval_seconds = 60
-          deep_probe       = true
 
         [hosts.jump]
         display_name  = "Jump v1"
@@ -78,7 +77,6 @@ public sealed class HostConfigStoreRetentionTests
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     /// <summary>A single-host rewrite: applying it changes the host set, the global block and the
@@ -112,7 +110,6 @@ public sealed class HostConfigStoreRetentionTests
 
           [hosts.nas.probe]
           interval_seconds = 30
-          deep_probe       = true
         """;
 
     /// <summary>Well-formed TOML violating two rules at once: a reserved drive letter and a
@@ -142,7 +139,6 @@ public sealed class HostConfigStoreRetentionTests
 
           [hosts.nas.probe]
           interval_seconds = 60
-          deep_probe       = true
         """;
 
     /// <summary>

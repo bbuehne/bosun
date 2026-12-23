@@ -46,7 +46,6 @@ public sealed class HostEditorControllerDuplicateKeyTests : IDisposable
 
           [hosts.nas.probe]
           interval_seconds = 60
-          deep_probe       = true
         """;
 
     private static readonly Func<string, bool> AlwaysExists = _ => true;

@@ -7,8 +7,8 @@ namespace Bosun.Tests.Configuration;
 
 /// <summary>
 /// bs-aoq (maintainer decision 2026-11-01): every <c>[session]</c> field is optional, the whole
-/// table is optional, and absent colours mean Terminal's own default. <c>[probe]</c>
-/// <c>interval_seconds</c> and <c>deep_probe</c> stay required. Pure text in, pure text out -- no
+/// table is optional, and absent colours mean Terminal's own default. <c>[probe]</c> and its
+/// <c>interval_seconds</c> stay required. Pure text in, pure text out -- no
 /// file system, no real hosts.toml, no real fragment path.
 /// </summary>
 public sealed class SessionOptionalityTests
@@ -105,22 +105,17 @@ public sealed class SessionOptionalityTests
 
     // -- [probe] stays required ---------------------------------------------------------------
 
+    /// <summary>An empty <c>[probe]</c> table, and one holding only the key it used to have (bs-06jr).</summary>
     [Theory]
-    [InlineData("interval_seconds", "hosts.jump.probe.interval_seconds")]
-    [InlineData("deep_probe", "hosts.jump.probe.deep_probe")]
-    public void Parse_MissingProbeField_FailsNamingTheFieldPath(string omitted, string expectedPath)
+    [InlineData("")]
+    [InlineData("    deep_probe = true")]
+    public void Parse_MissingProbeInterval_FailsNamingTheFieldPath(string body)
     {
-        var fields = new Dictionary<string, string>
-        {
-            ["interval_seconds"] = "interval_seconds = 60",
-            ["deep_probe"] = "deep_probe = true",
-        };
-        var body = string.Join('\n', fields.Where(kv => kv.Key != omitted).Select(kv => "    " + kv.Value));
         var toml = Host(session: null, probe: $"  [hosts.jump.probe]\n{body}\n");
 
         var ex = Assert.Throws<ConfigParseException>(() => ConfigParser.Parse(toml));
 
-        Assert.Contains(expectedPath, ex.Message);
+        Assert.Contains("hosts.jump.probe.interval_seconds", ex.Message);
         Assert.Contains("required", ex.Message);
     }
 
@@ -294,14 +289,13 @@ public sealed class SessionOptionalityTests
     }
 
     [Fact]
-    public void Writer_ProbeFieldsAreAlwaysWritten_EvenWhenSessionIsOmitted()
+    public void Writer_ProbeIntervalIsAlwaysWritten_EvenWhenSessionIsOmitted()
     {
         var config = ConfigParser.Parse(Host(session: null));
 
         var reparsed = ConfigParser.Parse(HostConfigTomlWriter.Write(config));
 
         Assert.Equal(60, reparsed.Hosts["jump"].Probe.IntervalSeconds);
-        Assert.True(reparsed.Hosts["jump"].Probe.DeepProbe);
     }
 
     private static void AssertSessionRoundTrips(BosunConfig config)
@@ -326,6 +320,6 @@ public sealed class SessionOptionalityTests
           mode = "none"
 
         {session}
-        {probe ?? "  [hosts.jump.probe]\n  interval_seconds = 60\n  deep_probe = true\n"}
+        {probe ?? "  [hosts.jump.probe]\n  interval_seconds = 60\n"}
         """;
 }

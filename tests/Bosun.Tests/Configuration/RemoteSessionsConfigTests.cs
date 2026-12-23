@@ -34,7 +34,6 @@ public sealed class RemoteSessionsConfigTests
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private const string FakeProfile = @"C:\FakeProfile";

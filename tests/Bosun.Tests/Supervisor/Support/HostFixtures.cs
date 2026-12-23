@@ -36,7 +36,7 @@ internal static class HostFixtures
             TabColor = "#000000",
             ColorScheme = "Campbell",
         },
-        Probe = new ProbeConfig { IntervalSeconds = probeIntervalSeconds, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = probeIntervalSeconds },
     };
 
     public static HostConfig OnDemand(

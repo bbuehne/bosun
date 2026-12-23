@@ -80,7 +80,7 @@ public sealed class ConfigBoundsAndIdentityLocationIndependentTests
         IdentityFile = identityFile,
         Mount = new MountConfig { Mode = MountMode.None, Drive = drive },
         Session = new SessionConfig(),
-        Probe = new ProbeConfig { IntervalSeconds = 0, DeepProbe = false },
+        Probe = new ProbeConfig { IntervalSeconds = 0 },
     };
 
     private static HostConfig MountingHost(string key, MountMode mode, string drive, string identityFile = GoodKey) =>
@@ -95,7 +95,7 @@ public sealed class ConfigBoundsAndIdentityLocationIndependentTests
                 NetworkMode = true,
                 IdleUnmountSeconds = mode == MountMode.OnDemand ? 600 : 0,
             },
-            Probe = new ProbeConfig { IntervalSeconds = mode == MountMode.Persistent ? 60 : 0, DeepProbe = true },
+            Probe = new ProbeConfig { IntervalSeconds = mode == MountMode.Persistent ? 60 : 0 },
         };
 
     /// <summary>One persistent host on <see cref="PersistentDrive"/>, one on-demand host on
@@ -779,7 +779,6 @@ public sealed class ConfigBoundsAndIdentityLocationIndependentTests
 
           [hosts.files.probe]
           interval_seconds = 60
-          deep_probe       = true
 
         [hosts.jump]
         display_name  = "Jump"
@@ -793,7 +792,6 @@ public sealed class ConfigBoundsAndIdentityLocationIndependentTests
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private const string JumpKeyLine = "user          = \"deploy-user\"\nidentity_file = 'C:\\keys\\id_ed25519'\n\n  [hosts.jump.mount]";

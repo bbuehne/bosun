@@ -135,7 +135,6 @@ public partial class HostEditorWindow : Window
         ColorSchemeComboBox.Text = model.ColorScheme;
 
         ProbeIntervalSecondsTextBox.Text = model.ProbeIntervalSeconds;
-        DeepProbeCheckBox.IsChecked = model.DeepProbe;
 
         ApplyMountDetailEnablement();
         ApplyTmuxSessionEnablement();
@@ -162,7 +161,6 @@ public partial class HostEditorWindow : Window
         TabColor = TabColorTextBox.Text,
         ColorScheme = ColorSchemeComboBox.Text,
         ProbeIntervalSeconds = ProbeIntervalSecondsTextBox.Text,
-        DeepProbe = DeepProbeCheckBox.IsChecked == true,
     };
 
     private void OnModeSelectionChanged(object sender, SelectionChangedEventArgs e) => ApplyMountDetailEnablement();

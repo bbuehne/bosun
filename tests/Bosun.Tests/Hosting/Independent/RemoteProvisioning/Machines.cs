@@ -51,7 +51,6 @@ internal sealed record Machine(string Key, MountMode Mode, string? Drive, Addres
 
         [hosts.{Key}.probe]
         interval_seconds = {(Mode == MountMode.Persistent ? 60 : 0)}
-        deep_probe       = true
         """;
 }
 

@@ -130,7 +130,7 @@ public sealed class HostEditorControllerImportTests
                     IdentityFile = "~/.ssh/id_ed25519",
                     Mount = new MountConfig { Mode = MountMode.OnDemand, Drive = "D:", RemotePath = "/", VfsCacheMode = "writes", NetworkMode = true, IdleUnmountSeconds = 0 },
                     Session = new SessionConfig { Autostart = false, Reconnect = true, Tmux = false, TabColor = "#2D5F3F", ColorScheme = "Campbell" },
-                    Probe = new ProbeConfig { IntervalSeconds = 60, DeepProbe = true },
+                    Probe = new ProbeConfig { IntervalSeconds = 60 },
                 },
             },
         });

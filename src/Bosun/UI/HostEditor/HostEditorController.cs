@@ -160,7 +160,6 @@ public sealed class HostEditorController
         TabColor = host.Session.TabColor ?? string.Empty,
         ColorScheme = host.Session.ColorScheme ?? string.Empty,
         ProbeIntervalSeconds = host.Probe.IntervalSeconds.ToString(CultureInfo.InvariantCulture),
-        DeepProbe = host.Probe.DeepProbe,
     };
 
     /// <summary>
@@ -427,7 +426,6 @@ public sealed class HostEditorController
             Probe = new ProbeConfig
             {
                 IntervalSeconds = probeInterval,
-                DeepProbe = model.DeepProbe,
             },
         };
 

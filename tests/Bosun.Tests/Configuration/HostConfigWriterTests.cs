@@ -63,7 +63,6 @@ public sealed class HostConfigWriterTests : IDisposable
 
           [hosts.nas.probe]
           interval_seconds = 60
-          deep_probe       = true
 
         [hosts.jump]
         display_name  = "Jump"
@@ -84,7 +83,6 @@ public sealed class HostConfigWriterTests : IDisposable
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private readonly string _tempDirectory =
@@ -123,7 +121,7 @@ public sealed class HostConfigWriterTests : IDisposable
             TabColor = "#445566",
             ColorScheme = "Campbell",
         },
-        Probe = new ProbeConfig { IntervalSeconds = 30, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 30 },
     };
 
     /// <summary>

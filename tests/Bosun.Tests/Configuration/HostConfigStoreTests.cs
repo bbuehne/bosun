@@ -32,7 +32,6 @@ public sealed class HostConfigStoreTests
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private const string ValidTomlV2 = """
@@ -55,7 +54,6 @@ public sealed class HostConfigStoreTests
 
           [hosts.jump.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private const string TomlFailingValidation = """
@@ -78,7 +76,6 @@ public sealed class HostConfigStoreTests
 
           [hosts.jump.probe]
           interval_seconds = -1
-          deep_probe       = false
         """;
 
     private const string MalformedToml = """

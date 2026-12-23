@@ -996,7 +996,7 @@ already up (Reconciliation, §6).
    - *`idle_unmount_seconds` changed* (N to M, both above zero). The clock restarts at the
      reload and runs M seconds from then. It counts from the reload, not from the last
      activity or from the deadline the old value had set. The activity baseline is kept. The
-     same restart happens when the host's `probe.interval_seconds` or `probe.deep_probe`
+     same restart happens when the host's `probe.interval_seconds`
      changes, because that reload re-arms the mounted-probe timer and the idle clock
      together. Setting it to `0` disarms the clock for that mount.
    - *`idle_unmount_seconds` changed from `0` to N.* A drive mounted while the value was `0`

@@ -288,6 +288,4 @@ public sealed record ProbeConfig
     /// probing while <c>Mounted</c> — see <see cref="GlobalConfig.MountedProbeIntervalSeconds"/>
     /// and ADR-011.</summary>
     public required int IntervalSeconds { get; init; }
-
-    public required bool DeepProbe { get; init; }
 }

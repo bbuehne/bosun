@@ -115,7 +115,6 @@ internal sealed class ConfigChangeRig : IDisposable
 
         [hosts.{key}.probe]
         interval_seconds = 60
-        deep_probe       = true
 
         """.ReplaceLineEndings("\n");
 

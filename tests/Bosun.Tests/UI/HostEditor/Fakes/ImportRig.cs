@@ -191,7 +191,7 @@ internal sealed class ImportRig
         IdentityFile = @"C:\keys\id",
         Mount = new MountConfig { Mode = mode, Drive = drive, RemotePath = "/", VfsCacheMode = "writes", NetworkMode = true, IdleUnmountSeconds = 0 },
         Session = new SessionConfig { Autostart = false, Reconnect = true, Tmux = false, TabColor = "#2D5F3F", ColorScheme = "Campbell" },
-        Probe = new ProbeConfig { IntervalSeconds = 60, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 60 },
     };
 
     public ImportRig WithHosts(params HostConfig[] hosts)

@@ -34,7 +34,6 @@ public sealed class RemoteMcpListenerTests : IDisposable
 
           [hosts.nas.probe]
           interval_seconds = 0
-          deep_probe       = false
         """;
 
     private readonly AppHealthService _health = new(new FakeTimeProvider());

@@ -31,7 +31,7 @@ public sealed class DriveLetterPickerTests
             IdleUnmountSeconds = 0,
         },
         Session = new SessionConfig(),
-        Probe = new ProbeConfig { IntervalSeconds = 60, DeepProbe = true },
+        Probe = new ProbeConfig { IntervalSeconds = 60 },
     };
 
     private static BosunConfig ConfigWith(params HostConfig[] hosts) => new()

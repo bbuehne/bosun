@@ -17,7 +17,7 @@ namespace Bosun.Configuration;
 /// new key added to the raw model is known here with no second edit; a key the model lacks is reported
 /// here whatever the docs say. There is no hand-kept list to fall out of step. The one exception is a key
 /// Bosun used to have: <see cref="RetiredTomlKeyAttribute"/> on the raw class of its table keeps it, and
-/// anything written below it, from being reported there (bs-t1u3).
+/// anything written below it, from being reported there (bs-t1u3, bs-06jr).
 /// </para>
 /// <para>
 /// <b>Line numbers</b> come from Tomlyn's syntax tree (<see cref="SyntaxParser"/>), which the deserializer

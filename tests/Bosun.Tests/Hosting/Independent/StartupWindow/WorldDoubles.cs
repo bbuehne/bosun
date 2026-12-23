@@ -537,7 +537,6 @@ internal sealed record HostSpec(string Key, MountMode Mode, string? Drive, strin
 
             [hosts.{Key}.probe]
             interval_seconds = {(Mode == MountMode.Persistent ? 60 : 0)}
-            deep_probe       = true
             """;
     }
 

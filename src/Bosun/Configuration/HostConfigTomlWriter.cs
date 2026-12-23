@@ -136,7 +136,6 @@ internal static class HostConfigTomlWriter
 
         sb.Append("  [").Append("hosts.").Append(tomlKey).Append(".probe]\n");
         AppendInt(sb, "interval_seconds", host.Probe.IntervalSeconds, indent: "  ");
-        AppendBool(sb, "deep_probe", host.Probe.DeepProbe, indent: "  ");
     }
 
     // bs-aoq: every [session] field is optional, with a documented default (SessionConfig.Default*).

@@ -673,6 +673,5 @@ public sealed class ConfigValidatorTests
     private static ProbeConfig ValidProbe() => new()
     {
         IntervalSeconds = 60,
-        DeepProbe = true,
     };
 }

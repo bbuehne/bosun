@@ -74,7 +74,6 @@ public sealed class ConfigInputFormatIndependentTests : IDisposable
           {session}
           [hosts.{key}.probe]
           interval_seconds = 0
-          deep_probe       = false
 
         """;
 

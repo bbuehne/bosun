@@ -12,7 +12,7 @@ namespace Bosun.Configuration;
 //     exists, without fighting the deserializer over exactly how it constructs objects.
 
 /// <summary>
-/// A key that an earlier Bosun read and wrote and this one does not (bs-t1u3). It is not a property, so
+/// A key that an earlier Bosun read and wrote and this one does not (bs-t1u3, bs-06jr). It is not a property, so
 /// nothing binds it, whatever value it has. It is named on the class of the table it belonged to only so
 /// that <see cref="UnknownConfigKeyFinder"/> does not report it there: a file an earlier Bosun wrote then
 /// loads without a warning and can be saved from the host editor, which leaves the line out. In any other
@@ -170,11 +170,10 @@ internal sealed class SessionConfigRaw
     public string? ColorScheme { get; set; }
 }
 
+// deep_probe never did anything: the deep probe always runs (ADR-016), and still does (bs-06jr).
+[RetiredTomlKey("deep_probe")]
 internal sealed class ProbeConfigRaw
 {
     [TomlPropertyName("interval_seconds")]
     public int? IntervalSeconds { get; set; }
-
-    [TomlPropertyName("deep_probe")]
-    public bool? DeepProbe { get; set; }
 }

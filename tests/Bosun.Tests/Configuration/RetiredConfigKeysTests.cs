@@ -6,7 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Bosun.Tests.Configuration;
 
 /// <summary>
-/// Settings Bosun used to have and no longer does (bs-t1u3; docs/CONFIG-SCHEMA.md "Unknown tables and
+/// Settings Bosun used to have and no longer does (bs-t1u3, bs-06jr; docs/CONFIG-SCHEMA.md "Unknown tables and
 /// keys"). An earlier Bosun wrote them into every file it saved, so such a file must go on loading
 /// without a warning and must not block a save, whatever the setting holds; the save leaves it out.
 /// Everything else Bosun does not know is still reported, including the same name in another table.
@@ -38,7 +38,6 @@ public sealed class RetiredConfigKeysTests : IDisposable
     private const string ProbeTable = """
         [hosts.nas.probe]
         interval_seconds = 45
-        deep_probe       = true
         """;
 
     private static readonly string Clean = TomlFile();
@@ -65,13 +64,14 @@ public sealed class RetiredConfigKeysTests : IDisposable
     private static string FileWithRetired(string key, string lines) => key switch
     {
         "start_with_windows" => TomlFile(inGlobal: Fill(lines, key, "global")),
+        "deep_probe" => TomlFile(inProbe: Fill(lines, key, "hosts.nas.probe")),
         _ => throw new ArgumentOutOfRangeException(nameof(key), key, null),
     };
 
     private static string Fill(string lines, string key, string table) =>
         lines.Replace("KEY", key, StringComparison.Ordinal).Replace("TABLE", table, StringComparison.Ordinal);
 
-    private static readonly string[] RetiredKeys = ["start_with_windows"];
+    private static readonly string[] RetiredKeys = ["start_with_windows", "deep_probe"];
 
     /// <summary>One of every TOML type, and every way of spelling a table under the name.</summary>
     private static readonly string[] Spellings =
@@ -148,10 +148,23 @@ public sealed class RetiredConfigKeysTests : IDisposable
     {
         const string toml = """
             global = { rclone_rc_port = 5599, start_with_windows = true }
+            hosts = { nas = { display_name = "NAS", hostname = "nas.example.internal", port = 22, user = "u", identity_file = "k", mount = { mode = "none" }, probe = { interval_seconds = 45, deep_probe = "no" } } }
             """;
 
         Assert.Empty(UnknownConfigKeyFinder.Find(toml));
         Assert.Equal(5599, ConfigParser.Parse(toml).Global.RcloneRcPort);
+        Assert.Equal(45, ConfigParser.Parse(toml).Hosts["nas"].Probe.IntervalSeconds);
+    }
+
+    /// <summary>What an earlier Bosun wrote for a host on every save: both keys, on every host.</summary>
+    [Fact]
+    public void AFileHoldingBothRetiredKeys_LoadsWithNothingReported()
+    {
+        using var rig = Rig.Load(_tempDirectory, TomlFile("start_with_windows = true", "deep_probe = false"));
+
+        Assert.Empty(rig.Store.UnknownKeys);
+        Assert.True(rig.Health.Current.IsOk);
+        HostConfigTomlWriterTests.AssertConfigsEquivalent(ConfigParser.Parse(Clean), rig.Store.Current);
     }
 
     // -- every other unknown key is still reported -----------------------------------------------
@@ -164,6 +177,13 @@ public sealed class RetiredConfigKeysTests : IDisposable
     [InlineData("", "", "[hosts.nas.session]\nstart_with_windows = true", "hosts.nas.session.start_with_windows")]
     [InlineData("", "", "[claude_sessions]\nstart_with_windows = true", "claude_sessions.start_with_windows")]
     [InlineData("", "", "[hosts.start_with_windows]\nstart_with_windows = true", "hosts.start_with_windows.start_with_windows")]
+    [InlineData("deep_probe = true", "", "", "deep_probe")]
+    [InlineData("", "deep_probe = true", "", "global.deep_probe")]
+    [InlineData("", "", "deep_prob = true", "hosts.nas.probe.deep_prob")]
+    [InlineData("", "", "Deep_Probe = true", "hosts.nas.probe.Deep_Probe")]
+    [InlineData("", "", "[hosts.nas.session]\ndeep_probe = true", "hosts.nas.session.deep_probe")]
+    [InlineData("", "", "[hosts.jump]\ndeep_probe = true", "hosts.jump.deep_probe")]
+    [InlineData("", "", "[hosts.deep_probe.mount]\ndeep_probe = true", "hosts.deep_probe.mount.deep_probe")]
     public void ARetiredName_AnywhereButItsOwnTable_IsStillReported(
         string atRoot, string inGlobal, string inProbe, string expectedPath)
     {

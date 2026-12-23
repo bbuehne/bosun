@@ -52,7 +52,6 @@ public sealed class ConfigParserTests
         Assert.Equal("Campbell", host.Session.ColorScheme);
 
         Assert.Equal(60, host.Probe.IntervalSeconds);
-        Assert.True(host.Probe.DeepProbe);
     }
 
     [Fact]
@@ -85,7 +84,6 @@ public sealed class ConfigParserTests
         // ADR-008 default for on-demand: not polled while idle. Still parses and binds cleanly
         // — rejecting it is explicitly out of scope (ADR-011); it must NOT be treated as absent.
         Assert.Equal(0, host.Probe.IntervalSeconds);
-        Assert.True(host.Probe.DeepProbe);
     }
 
     [Fact]
@@ -121,7 +119,6 @@ public sealed class ConfigParserTests
         Assert.Equal("Campbell", host.Session.ColorScheme);
 
         Assert.Equal(0, host.Probe.IntervalSeconds);
-        Assert.False(host.Probe.DeepProbe);
     }
 
     [Fact]
@@ -155,7 +152,6 @@ public sealed class ConfigParserTests
 
               [hosts.prod-web.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var config = ConfigParser.Parse(toml);
@@ -189,7 +185,6 @@ public sealed class ConfigParserTests
 
               [hosts.jump.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var config = ConfigParser.Parse(toml);
@@ -244,7 +239,6 @@ public sealed class ConfigParserTests
 
               [hosts.jump.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var config = ConfigParser.Parse(toml);
@@ -281,7 +275,6 @@ public sealed class ConfigParserTests
 
               [hosts.jump.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var config = ConfigParser.Parse(toml);
@@ -318,7 +311,6 @@ public sealed class ConfigParserTests
 
               [hosts.jump.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var config = ConfigParser.Parse(toml);
@@ -363,7 +355,6 @@ public sealed class ConfigParserTests
 
               [hosts.jump.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var ex = Assert.Throws<ConfigParseException>(() => ConfigParser.Parse(toml));
@@ -394,7 +385,6 @@ public sealed class ConfigParserTests
 
               [hosts.jump.probe]
               interval_seconds = 0
-              deep_probe       = false
             """;
 
         var ex = Assert.Throws<ConfigParseException>(() => ConfigParser.Parse(toml));
