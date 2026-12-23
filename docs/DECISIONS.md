@@ -7,6 +7,41 @@ new situation is covered.
 **Do not silently deviate.** If a decision looks wrong, say so, explain what
 changed, and propose an amendment.
 
+## Index
+
+Each ADR keeps its original text. Where an amendment, addendum or note differs from it, the later text
+wins. "Amended" means amendments are in the ADR itself. "Proposed" marks an engineering choice that is already in
+the code but that the maintainer has not yet confirmed.
+
+| ADR | Decision in one line | Status |
+|---|---|---|
+| [001](#adr-001--net-10--wpf-rather-than-python) | The app is .NET 10, C# 14 and WPF, not Python. | Accepted; amended |
+| [002](#adr-002--rclone--winfsp-rather-than-sshfs-win) | SFTP drives are mounted with rclone over WinFsp, not sshfs-win. | Accepted |
+| [003](#adr-003--mount-via-the-rclone-rc-http-api-not-spawned-processes) | All mount work goes through one `rclone rcd` and its HTTP API. | Accepted |
+| [004](#adr-004--supervisor-in-process-not-a-windows-service) | The supervisor runs inside the tray app, not as a Windows Service. | Accepted |
+| [005](#adr-005--unmount-on-failure-never-retry-through-failure) | After N failed probes Bosun unmounts; it remounts only after a fresh good probe. | Accepted |
+| [006](#adr-006--windows-terminal-fragment-extensions-not-settingsjson) | Terminal profiles are written as a fragment; `settings.json` is never touched. | Accepted; GUID rule changed by ADR-013 |
+| [007](#adr-007--key-based-authentication-only-no-connection-multiplexing) | SSH keys only; no passwords, MFA or connection multiplexing. | Accepted |
+| [008](#adr-008--three-independent-per-host-axes) | Mounting, the terminal session and probing are set separately per host. | Accepted; amended by ADR-011 and ADR-014 |
+| [009](#adr-009--beads-is-the-work-queue-docs-are-the-spec-github-issues-is-an-inbox) | Beads is the work queue, the docs are the spec, GitHub Issues is an inbox. | Accepted |
+| [010](#adr-010--public-repository-personal-tool) | A public repository for a personal tool: MIT, no roadmap, no support. | Accepted |
+| [011](#adr-011--a-mounted-host-is-always-probed) | A mounted host is always probed, whatever its idle probe setting. | Accepted; amended by ADR-014 and ADR-016; `bs-98hb` amendment proposed |
+| [012](#adr-012--the-startup-contract-ordered-start-and-a-channel-per-failure) | One owner starts everything in order, and each kind of startup failure has its own way to reach the user. | Accepted; amended; Amendment 3 proposed |
+| [013](#adr-013--the-terminal-profile-contract-the-config-key-is-the-identity) | The config key is a host's identity and gives the profile its GUID; the command line uses the host's own connection details. | Accepted; Decision 1 reversed and Decision 3 withdrawn by Amendment 1; Amendment 3 proposed |
+| [014](#adr-014--unreachable-hosts-poll-by-tier-and-make-the-mount-click-mean-something) | An unreachable host is polled only if persistent; clicking Mount probes at once. | Accepted |
+| [015](#adr-015--a-user-requested-unmount-parks-the-host) | A drive the user unmounts stays unmounted until the user acts. | Accepted; amended |
+| [016](#adr-016--a-mounted-host-is-also-deep-probed-on-its-own-cadence) | A mounted host also gets a deep probe through its own SSH connections. | Accepted; amended |
+| [017](#adr-017--state-that-survived-a-transition-is-not-trusted) | After a sleep, resume or network change, Bosun checks what is really mounted. | Accepted; extended by ADR-023 and ADR-026 |
+| [018](#adr-018--a-windowed-application-that-lives-in-the-tray-not-a-tray-applet) | Bosun has a real main window but lives in the tray. | Accepted; one clause superseded by ADR-019 |
+| [019](#adr-019--the-window-edits-hosts-hoststoml-gets-a-single-writer) | The window edits hosts, and one writer owns `hosts.toml`. Also covers importing. | Accepted; amended; two amendments proposed |
+| [020](#adr-020--bosun-detects-and-repairs-its-own-failures) | Bosun detects and repairs its own failures: watchdog, health banner, repair actions, diagnostics. | Accepted; amended; `bs-qdry` amendment proposed |
+| [021](#adr-021--restore-claude-code-sessions-that-windows-terminal-lost) | Bosun restores Claude Code sessions that Windows Terminal lost. | Accepted; mostly not built |
+| [022](#adr-022--an-on-demand-drive-the-user-mounted-comes-back-after-a-sleep) | An on-demand drive the user mounted comes back after a sleep. | Accepted; amended; two implementation readings still to confirm |
+| [023](#adr-023--a-suspend-preempts-routine-checks) | A suspend cancels routine checks and unmounts every drive at once. | Accepted; amended |
+| [024](#adr-024--start-and-resume-claude-code-sessions-remotely-from-a-claude-conversation) | Claude Code sessions can be started and resumed from a Claude conversation elsewhere. | Accepted; partly built; assumptions not recorded as verified; last addendum proposed |
+| [025](#adr-025--mounts-verify-the-ssh-host-key-against-the-users-known_hosts) | Mounts check the server's SSH host key against the user's `known_hosts`. | Accepted; real-rclone check not recorded as run |
+| [026](#adr-026--an-automatic-wake-counts-as-a-resume) | A wake with nobody at the machine counts as a resume. | Accepted; hardware check not recorded as run |
+
 ---
 
 ## ADR-001 — .NET 10 + WPF rather than Python
@@ -129,6 +164,9 @@ application.
 is a hard Windows constraint, not a preference. It also simplifies the design —
 one process, one lifetime, no IPC.
 
+**Note (2026-12-23, documentation review; a fact, not a decision).** The supervisor is in-process as decided,
+but it is not a `BackgroundService`: `StartupOrchestrator` starts its loop (ADR-012 Decision 1).
+
 **Consequence.** Mounts exist only while the user is logged in and Bosun is
 running. That is correct for this tool.
 
@@ -156,7 +194,8 @@ communicated in the UI, not hidden.
 
 ## ADR-006 — Windows Terminal fragment extensions, not settings.json
 
-**Status:** Accepted
+**Status:** Accepted. The profile GUID is now derived from the config key, not the profile name
+(ADR-013 Decision 2).
 
 **Decision.** Write profiles to a fragment file under
 `%LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\Bosun\bosun.json`. Never
@@ -320,7 +359,7 @@ occasional angry issue fair rather than surprising.
 
 ## ADR-011 — A mounted host is always probed
 
-**Status:** Accepted. Amends ADR-008.
+**Status:** Accepted. Amends ADR-008. Amended below (`bs-98hb`, proposed).
 
 **Context.** ADR-008 established that on-demand hosts are not polled, and
 `docs/CONFIG-SCHEMA.md` gives `probe.interval_seconds = 0` as their sensible
@@ -384,7 +423,7 @@ two constants in `ConfigValidator`.
 ## ADR-012 — The startup contract: ordered start, and a channel per failure
 
 **Status:** Accepted (2026-08-16). Resolves `bs-bw4`, `bs-127`, `bs-o09`. Makes
-`bs-16b` a blocker rather than a nice-to-have.
+`bs-16b` a blocker rather than a nice-to-have. Amended below; Amendment 3 is proposed.
 
 **Context.** Five epics landed with no agreed answer to a question none of them
 owned: *what happens, in what order, when Bosun starts?* Each deferred it
@@ -423,6 +462,11 @@ I1 forbids mounting without one. Adopt-or-clear must precede the supervisor loop
 `docs/ARCHITECTURE.md` §6 requires surviving mounts to be reconciled "before doing
 anything else", because a mount left over from a crashed run is the drive letter
 most likely to be pointing somewhere wrong.
+
+*Note (2026-12-23, documentation review; a fact, not a decision):* the sequence built is: load config,
+write the Terminal fragment, open the `session.autostart` tabs, detect WinFsp, start rclone rcd, request
+provisioning, then start the supervisor, whose own start adopts or clears existing mounts first. Provisioning is
+no longer awaited (the `bs-dh6n` amendments): a host whose remote is not confirmed is refused instead.
 
 One owner rather than several independent `IHostedService` registrations, because
 ordering *is* the problem — registration order encodes the sequence somewhere
@@ -891,7 +935,7 @@ the restart nudge, the snapshot).
 ## ADR-013 — The Terminal profile contract: the config key is the identity
 
 **Status:** Accepted (2026-08-16). Resolves `bs-z0q` and `bs-08g`. Amends ADR-006's
-implementation note.
+implementation note. **Amendment 1 reverses Decision 1 and withdraws Decision 3.** Amendment 3 is proposed.
 
 **Context.** `docs/ARCHITECTURE.md` §3 said a host's profile commandline is
 `ssh <host>` without ever saying what `<host>` expands to, and ADR-006 described
@@ -984,6 +1028,9 @@ documented is still a trap.
 ssh -i "<identity_file>" -p <port> <user>@<hostname>
 ssh -t -i "<identity_file>" -p <port> <user>@<hostname> tmux new -A -s <session>
 ```
+
+*Note (2026-12-23, documentation review; a fact, not a decision):* Bosun now also emits `--` before
+`<user>@<hostname>`, so a value that starts with `-` is never read as an option (`FragmentProfileGenerator`).
 
 *Why the original reasoning does not survive.* It rested on a false dichotomy —
 that a fully-specified invocation means "`ssh_config` is bypassed". It does not.
@@ -1129,7 +1176,8 @@ coming back).
 ## ADR-015 — A user-requested unmount parks the host
 
 **Status:** Accepted (2026-08-16). Resolves `bs-cql`. Clarifies ADR-005 and
-`docs/ARCHITECTURE.md` §4 rule 6.
+`docs/ARCHITECTURE.md` §4 rule 6. Amended below: a config reload no
+longer un-parks (`bs-7ck`); a change of mode to `persistent`, or out of `none`, does (`bs-uzy`).
 
 **Context.** Independent adversarial testing of E5 found that a **persistent**
 host the user unmounted from the tray drained and then **remounted itself within
@@ -1271,7 +1319,9 @@ restart.
 
 ## ADR-016 — A mounted host is also deep-probed, on its own cadence
 
-**Status:** Accepted (2026-08-16). Resolves `bs-2eg`. Amends ADR-011.
+**Status:** Accepted (2026-08-16). Resolves `bs-2eg`. Amends ADR-011. Amended below: the
+probe of a mounted host is now `vfs/refresh`, not `operations/list` (`bs-8cm`), and the detection bound is 610 s
+with the defaults, not 600 s (`bs-gbf`).
 
 **Context.** ADR-011 settled *that* a `Mounted` host is always probed; it did
 not revisit *what the probe checks*. `HandleMountedProbeDueAsync` calls only
@@ -1613,6 +1663,7 @@ lands on the one user this tool exists for.
 
 **Status:** Accepted. Supersedes the "no main window" clause of
 `docs/ARCHITECTURE.md` §2. Extends ADR-012 rather than replacing it.
+ADR-019 supersedes the "not a management UI" clause for host definitions.
 
 **Context.** The original design was a tray applet: no main window, a context
 menu, and a status window popped on demand. That was a reasonable default for a
@@ -1721,6 +1772,11 @@ or a marker file because it is visible in the shortcut's own Target field (so th
 autostart registration is self-documenting to anyone who inspects it) and needs no
 process-wide state that could leak into a manual launch started from the same shell.
 
+*Note (2026-12-23, documentation review; a fact, not a decision):* the autostart registration was built as a
+value under the per-user registry `Run` key, not a `shell:startup` shortcut. It passes the same `--autostart`
+flag. The reasons are in `RegistryAutostartStore`'s remarks; no ADR recorded the change until this note. Read
+`shell:startup` in this ADR and in ADR-012 as "Windows starts Bosun at login".
+
 **Amendment (`bs-e28`): the launch context also gates `session.autostart`.**
 `hosts.<key>.session.autostart = true` opens a Windows Terminal tab for that host only
 when Bosun starts with `--autostart` at Windows login (`LaunchContext.Autostart`). A
@@ -1737,7 +1793,8 @@ autostart is a terminal-session axis, independent of mounting (ADR-008).
 ## ADR-019 — The window edits hosts; `hosts.toml` gets a single writer
 
 **Status:** Accepted. Supersedes ADR-018's "not a management UI" clause and the
-"no settings UI" sentence of `CLAUDE.md` §5 **for host definitions specifically**.
+"no settings UI" sentence of `CLAUDE.md` §5 **for host definitions specifically**. Amended below;
+the `bs-25g0` and `bs-coy8.3` amendments are proposed.
 
 **Context.** ADR-018 drew the window's scope deliberately narrow: *"The window is
 for seeing, not configuring. Host tiers, drives, colours and probe intervals stay
@@ -2052,7 +2109,7 @@ left room, for the maintainer to confirm or change.
 
 ## ADR-020 — Bosun detects and repairs its own failures
 
-**Status:** Accepted (2026-10-01).
+**Status:** Accepted (2026-10-01). Amended below; the `bs-qdry` amendment is proposed.
 
 **Context.** On 2026-09-28 a drain's `mount/unmount` call timed out. `HttpClient`
 reports a timeout as `TaskCanceledException`, which every rc catch site treated as
@@ -2431,6 +2488,10 @@ restarts and the manual Restart rclone repair.
 **Status:** Accepted (2026-11-01; proposed the same day). Extends Bosun's scope (`CLAUDE.md` §1),
 narrows `CLAUDE.md` §4's trimming rule and the interop rule for one new, non-WPF project,
 and amends ADR-020 §6 (what the diagnostics bundle may contain).
+
+*Note (2026-12-23, documentation review; a fact, not a decision):* **mostly not built** (`bs-vqh`). The code has the
+`[claude_sessions]` settings, the `wt.exe` argument builder and the process snapshot. It does not have the hook
+helper, the plugin writer, the classifier or the restore service, so turning the setting on restores nothing yet.
 
 **Context.** The maintainer runs several Claude Code sessions at once, each in its own
 Windows Terminal tab, and drives most of them through Remote Control from the Desktop app,
@@ -3366,8 +3427,13 @@ a mount, so this is accepted.
 **Status:** Accepted (2026-11-08; proposed 2026-11-07). The maintainer asked for the capability,
 made each choice in the addenda in conversation on 2026-11-07, and accepted it on 2026-11-08 with
 the assumptions listed under "Where this stands" still unverified. A failed assumption reopens the
-decision resting on it. Nothing here is built. Extends Bosun's scope (`CLAUDE.md` §1), adds the first
+decision resting on it. Nothing here was built at acceptance. Extends Bosun's scope (`CLAUDE.md` §1), adds the first
 network-reachable surface Bosun has had, and shares machinery with ADR-021.
+
+*Note (2026-12-23, documentation review; a fact, not a decision):* **partly built** (`bs-4xw`). The code has the
+`[remote_sessions]` settings, the tool framework, the development-area path guard, and an MCP listener on loopback
+that checks Cloudflare Access tokens. It does not have any tool, the pseudo console, or any tunnel or connector
+setup. No result is recorded yet for the assumptions below. The addendum of 2026-12-22 (`bs-4xw.24`) is proposed.
 
 **Where this stands (2026-11-07).** The text below is kept as first written; dated addenda at the end
 record what has been decided since, and they win where the two differ.
