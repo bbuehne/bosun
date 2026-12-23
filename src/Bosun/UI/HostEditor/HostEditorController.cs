@@ -290,9 +290,7 @@ public sealed class HostEditorController
         {
             errors.Add(new HostFormValidationError(
                 HostFormFieldId.Key,
-                "A short name is required -- an identifier for this host, not a security key. "
-                + "Bosun's Terminal profile runs \"ssh <this name>\", so it should match a Host alias in "
-                + "~/.ssh/config; the drive mount works either way."));
+                "A short name is required -- an identifier for this host, not a security key."));
         }
 
         var displayName = model.DisplayName.Trim();

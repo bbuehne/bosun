@@ -15,8 +15,8 @@ namespace Bosun.UI.HostEditor;
 /// </remarks>
 public sealed class HostFormModel
 {
-    /// <summary>The TOML key -- also the <c>~/.ssh/config</c> Host alias the generated Terminal
-    /// profile runs (<c>ssh &lt;key&gt;</c>, ADR-013). Editable only when <see cref="IsNewHost"/>:
+    /// <summary>The TOML key, which also names the rclone remote and derives the Terminal profile's
+    /// GUID (ADR-013). Editable only when <see cref="IsNewHost"/>:
     /// changing an existing host's key is a rename, which <see cref="Configuration.IHostConfigWriter.SaveHostAsync"/>
     /// does not do: saving under a different key would leave the old entry behind. A new host's key
     /// is checked against the existing ones again on save (<see cref="Configuration.HostSaveMode.Add"/>).

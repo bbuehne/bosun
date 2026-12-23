@@ -147,11 +147,13 @@ internal static class FirstRunConfigTemplate
             suspend_unmount_timeout_seconds = {{GlobalConfig.DefaultSuspendUnmountTimeoutSeconds}}
             start_with_windows              = {{startWithWindows}}
 
+            # NOT BUILT YET: this setting has no effect in this version.
             # Restore Claude Code sessions after a reboot or a Terminal exit (ADR-021). Off unless
             # you set it: turning it on leads to a plugin you install into your own Claude Code.
             # [claude_sessions]
             # enabled = false
 
+            # NOT BUILT YET: leave this off. There are no remote tools in this version.
             # Start and resume Claude Code sessions remotely, from a Claude chat (ADR-024). Off unless
             # you set it. When enabled, development_area is required. If the folder goes missing the
             # remote tools stop working, but Bosun itself keeps running. The tunnel and Access settings
