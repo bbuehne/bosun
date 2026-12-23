@@ -1952,6 +1952,17 @@ rejected**, and saves are refused while the loaded file has any.
   `config.unknown-keys` health issue (`ConfigReloadHealthReporter`) until a load with none.
   No repair buttons: the fix is editing the file.
 
+**Amendment (2026-12-23, `bs-t1u3`, proposed): a setting Bosun used to have is ignored, not unknown.** A
+proposed engineering decision, not one the maintainer has made. `global.start_with_windows` was read and
+written back and nothing acted on it, so it is removed from the model, the writer and the first-run
+template. Bosun itself had written the line into every file it created or saved. Under the rule above each
+of those files would then have shown the `config.unknown-keys` issue and refused every save until its owner
+deleted the line by hand. So the raw model names the key as retired (`RetiredTomlKey` on the class of its
+table), and `UnknownConfigKeyFinder` does not report it there, whatever its value or TOML type. The parser
+never binds it, so a value of the wrong type, once a config error, is now ignored too. The next save from
+the host editor leaves the line out; that loses nothing, because it had no effect. In any other table, or
+spelt differently, it is still an unknown key.
+
 **Amendment (`bs-425x`): the watcher sees renames, and the writer checks the disk and keeps one backup.**
 The two protections above (`bs-kj5`, `bs-0vp`) work only if the watcher fires. It did not for the
 commonest way of saving a file, writing a temp file and renaming it over the original: the watcher's

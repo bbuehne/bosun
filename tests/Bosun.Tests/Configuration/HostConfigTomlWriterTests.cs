@@ -281,7 +281,6 @@ public sealed class HostConfigTomlWriterTests
         MountedProbeIntervalSeconds = 45,
         MountedDeepProbeIntervalSeconds = 120,
         SuspendUnmountTimeoutSeconds = 6,
-        StartWithWindows = false,
     };
 
     internal static void AssertConfigsEquivalent(BosunConfig expected, BosunConfig actual)
@@ -309,7 +308,6 @@ public sealed class HostConfigTomlWriterTests
         Assert.Equal(expected.MountedProbeIntervalSeconds, actual.MountedProbeIntervalSeconds);
         Assert.Equal(expected.MountedDeepProbeIntervalSeconds, actual.MountedDeepProbeIntervalSeconds);
         Assert.Equal(expected.SuspendUnmountTimeoutSeconds, actual.SuspendUnmountTimeoutSeconds);
-        Assert.Equal(expected.StartWithWindows, actual.StartWithWindows);
     }
 
     private static void AssertHostEquivalent(HostConfig expected, HostConfig actual)

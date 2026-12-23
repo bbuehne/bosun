@@ -118,7 +118,6 @@ internal static class FirstRunConfigTemplate
     {
         var backoffSeconds = string.Join(", ", GlobalConfig.DefaultBackoffSeconds);
         var rcloneConfigPath = GlobalConfig.DefaultRcloneConfigPath.Replace("\\", "\\\\", StringComparison.Ordinal);
-        var startWithWindows = GlobalConfig.DefaultStartWithWindows ? "true" : "false";
 
         return $$"""
             # Bosun host configuration
@@ -145,7 +144,6 @@ internal static class FirstRunConfigTemplate
             mounted_probe_interval_seconds  = {{GlobalConfig.DefaultMountedProbeIntervalSeconds}}
             mounted_deep_probe_interval_seconds = {{GlobalConfig.DefaultMountedDeepProbeIntervalSeconds}}
             suspend_unmount_timeout_seconds = {{GlobalConfig.DefaultSuspendUnmountTimeoutSeconds}}
-            start_with_windows              = {{startWithWindows}}
 
             # NOT BUILT YET: this setting has no effect in this version.
             # Restore Claude Code sessions after a reboot or a Terminal exit (ADR-021). Off unless

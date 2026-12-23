@@ -65,7 +65,6 @@ internal static class HostConfigTomlWriter
         AppendInt(sb, "mounted_probe_interval_seconds", global.MountedProbeIntervalSeconds);
         AppendInt(sb, "mounted_deep_probe_interval_seconds", global.MountedDeepProbeIntervalSeconds);
         AppendInt(sb, "suspend_unmount_timeout_seconds", global.SuspendUnmountTimeoutSeconds);
-        AppendBool(sb, "start_with_windows", global.StartWithWindows);
     }
 
     // Always emitted, with an explicit value, exactly as [global] is (every global key is written

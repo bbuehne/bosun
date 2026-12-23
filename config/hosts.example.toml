@@ -23,8 +23,6 @@ backoff_seconds                 = [5, 15, 30, 60, 300]
 mounted_probe_interval_seconds  = 60
 mounted_deep_probe_interval_seconds = 300
 suspend_unmount_timeout_seconds = 3
-# Has no effect in this release: use "Start with Windows" in the tray icon's menu instead.
-start_with_windows              = true
 
 # NOT IN THIS RELEASE: leave this commented out. Turning it on does nothing yet.
 # Restore Claude Code sessions after a reboot or a Terminal exit (ADR-021). Off unless you set it:

@@ -42,11 +42,10 @@ backoff_seconds         = [5, 15, 30, 60, 300]   # holds at last value
 mounted_probe_interval_seconds = 60   # 1-300; ceiling for probing while Mounted; see ADR-011
 mounted_deep_probe_interval_seconds = 300   # 1-900; deep (SFTP-level) probe cadence while Mounted; see ADR-016
 suspend_unmount_timeout_seconds = 3   # 1-10; Windows allows ~2 s for PBT_APMSUSPEND; see below
-start_with_windows      = true        # has no effect in this release; see below
 ```
 
-`start_with_windows` is read and written back, but nothing uses it yet. To start Bosun when you sign
-in, tick **Start with Windows** in the tray icon's menu. It is off until you do.
+No setting here starts Bosun when you sign in. Tick **Start with Windows** in the tray icon's menu;
+it is off until you do.
 
 `rclone_config_path` may contain `%VAR%` environment-variable tokens. They are kept
 literal in the bound config (so a config rewrite writes back what you wrote) and
@@ -208,6 +207,14 @@ written for a newer Bosun.
   write nothing and make no backup, and the message names each one. Fix the spelling, or remove the
   setting, in the file; the next reload clears the warning and saves work again.
 - Keys are case-sensitive: `Display_Name` is unknown.
+- **Settings Bosun used to have are ignored, not reported.** An earlier Bosun wrote the setting below
+  into every file it saved, and it never had an effect. In its own table it may have any value: it is
+  not a config error, not an unknown key, and does not stop a save. Saving a host from the window
+  leaves it out. Anywhere else the same name is an unknown key.
+
+  | Retired setting | Use instead |
+  |---|---|
+  | `global.start_with_windows` | **Start with Windows** in the tray icon's menu |
 
 Every table and key this document describes is covered by a test that loads a file using all of them
 with no unknown keys, writes it back through the host editor's writer, and loads the result again.

@@ -75,7 +75,6 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
         mounted_probe_interval_seconds      = 60
         mounted_deep_probe_interval_seconds = 300
         suspend_unmount_timeout_seconds     = 3
-        start_with_windows                  = true
         """;
 
     private const string ClaudeSessions = """
@@ -450,7 +449,7 @@ public sealed class UnknownConfigKeysSpecTests : IDisposable
     public void ACapitalisedKnownTableName_IsAnUnknownTable_ReportedOnce()
     {
         // Bug caught: case-insensitive table matching, or an unknown table reported per key.
-        var toml = Toml(NasTop, NasMount, NasProbe, "[Global]", "rclone_rc_port = 5572", "start_with_windows = true");
+        var toml = Toml(NasTop, NasMount, NasProbe, "[Global]", "rclone_rc_port = 5572", "probe_timeout_seconds = 5");
 
         AssertSingleUnknown(UnknownsOf(toml), "Global", LineOf(toml, "[Global]"));
     }

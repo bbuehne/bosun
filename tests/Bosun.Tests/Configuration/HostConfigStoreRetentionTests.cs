@@ -31,7 +31,6 @@ public sealed class HostConfigStoreRetentionTests
         backoff_seconds                 = [3, 9, 27]
         mounted_probe_interval_seconds  = 45
         suspend_unmount_timeout_seconds = 6
-        start_with_windows              = false
 
         [hosts.nas]
         display_name  = "NAS v1"
@@ -181,7 +180,6 @@ public sealed class HostConfigStoreRetentionTests
         Assert.Equal([3, 9, 27], after.Global.BackoffSeconds);
         Assert.Equal(45, after.Global.MountedProbeIntervalSeconds);
         Assert.Equal(6, after.Global.SuspendUnmountTimeoutSeconds);
-        Assert.False(after.Global.StartWithWindows);
     }
 
     /// <summary>

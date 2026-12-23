@@ -22,7 +22,6 @@ public sealed class ConfigParserTests
         Assert.Equal(60, config.Global.MountedProbeIntervalSeconds);
         Assert.Equal(300, config.Global.MountedDeepProbeIntervalSeconds);
         Assert.Equal(3, config.Global.SuspendUnmountTimeoutSeconds);
-        Assert.True(config.Global.StartWithWindows);
     }
 
     [Fact]
@@ -203,7 +202,6 @@ public sealed class ConfigParserTests
         Assert.Equal(GlobalConfig.DefaultMountedProbeIntervalSeconds, config.Global.MountedProbeIntervalSeconds);
         Assert.Equal(GlobalConfig.DefaultMountedDeepProbeIntervalSeconds, config.Global.MountedDeepProbeIntervalSeconds);
         Assert.Equal(GlobalConfig.DefaultSuspendUnmountTimeoutSeconds, config.Global.SuspendUnmountTimeoutSeconds);
-        Assert.Equal(GlobalConfig.DefaultStartWithWindows, config.Global.StartWithWindows);
     }
 
     [Fact]

@@ -84,7 +84,6 @@ public static class ConfigParser
         MountedProbeIntervalSeconds = raw?.MountedProbeIntervalSeconds ?? GlobalConfig.DefaultMountedProbeIntervalSeconds,
         MountedDeepProbeIntervalSeconds = raw?.MountedDeepProbeIntervalSeconds ?? GlobalConfig.DefaultMountedDeepProbeIntervalSeconds,
         SuspendUnmountTimeoutSeconds = raw?.SuspendUnmountTimeoutSeconds ?? GlobalConfig.DefaultSuspendUnmountTimeoutSeconds,
-        StartWithWindows = raw?.StartWithWindows ?? GlobalConfig.DefaultStartWithWindows,
     };
 
     private static HostConfig MapHost(string key, HostConfigRaw raw)

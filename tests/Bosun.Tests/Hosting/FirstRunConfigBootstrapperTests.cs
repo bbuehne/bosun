@@ -112,7 +112,6 @@ public sealed class FirstRunConfigBootstrapperTests : IDisposable
         Assert.Equal(GlobalConfig.DefaultMountedProbeIntervalSeconds, parsed.Global.MountedProbeIntervalSeconds);
         Assert.Equal(GlobalConfig.DefaultMountedDeepProbeIntervalSeconds, parsed.Global.MountedDeepProbeIntervalSeconds);
         Assert.Equal(GlobalConfig.DefaultSuspendUnmountTimeoutSeconds, parsed.Global.SuspendUnmountTimeoutSeconds);
-        Assert.Equal(GlobalConfig.DefaultStartWithWindows, parsed.Global.StartWithWindows);
     }
 
     /// <summary>
