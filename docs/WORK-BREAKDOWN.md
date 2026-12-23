@@ -1,9 +1,22 @@
 # Work Breakdown — seed for Beads
 
-Seed the Beads graph from this document on first run, using prefix `bs-`.
-Preserve the epic grouping and the dependency edges. After seeding, this file is
-historical; **Beads becomes the source of truth** and this document is not
-updated.
+> **Historical. This is not the current plan.** The Beads issues were created from
+> this list (prefix `bs-`, same epics and dependency edges), and Beads (`bd ready`,
+> exported to `.beads/issues.jsonl`) has been the source of truth since. The list
+> below is kept as written and is not updated.
+>
+> Where it differs from what was built, these are right instead:
+>
+> - Design as built: `docs/ARCHITECTURE.md`. Reasons: `docs/DECISIONS.md`.
+> - E4, the deep probe: it lists the mount's own directory, not the remote's root, and
+>   a mounted host is probed with `vfs/refresh` (ADR-016).
+> - E7, the `ssh` command line: it uses the host's own connection details, not a bare
+>   host name (ADR-013 Amendment 1).
+> - E8: the interop is in several files, and nothing shows the session count today (`bs-jifz`).
+> - E9, the status window: it became the main window (ADR-018), which also edits hosts (ADR-019).
+> - E10, autostart: it is a registry `Run` value, not a `shell:startup` shortcut.
+> - Work added later is not listed, such as Claude Code session restore (ADR-021, `bs-vqh`)
+>   and remote sessions (ADR-024, `bs-4xw`).
 
 Dependency notation: `E3 ← E2` means E3 is blocked by E2.
 
