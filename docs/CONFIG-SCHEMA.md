@@ -1,9 +1,36 @@
 # Configuration Schema
 
-`config/hosts.toml` — **gitignored**. `config/hosts.example.toml` is the
-committed template and must contain no real hostnames, usernames, or key paths.
+Every setting in `hosts.toml`, for anyone who edits that file by hand. You do not have to: the
+**Add Host...** and **Edit Host...** forms in Bosun's window write the settings of a
+host for you.
+
+**Where the file is.** Bosun reads `%LOCALAPPDATA%\Bosun\hosts.toml`, and writes a starter file there the
+first time it runs. It does not read `config/hosts.toml` in a copy of the repository.
+[`config/hosts.example.toml`](../config/hosts.example.toml) is a full example to copy from.
+
+**When a change takes effect.** Save the file and Bosun applies it while it runs. Only
+`rclone_rc_port` and `rclone_config_path` need a restart of Bosun, because rclone is started with them.
+If the new text is wrong, Bosun keeps using the last good configuration and a banner in the window
+says what is wrong. If the file is already wrong when Bosun *starts*, there is no last good
+configuration: nothing is mounted until you fix the file and restart Bosun.
+
+**Saving from the window rewrites the whole file.** Your comments are lost, and the previous text is
+kept next to it as `hosts.toml.bak`.
+
+**On this page:** [Global](#global), [Per host](#per-host),
+[Unknown tables and keys](#unknown-tables-and-keys), [Field semantics](#field-semantics) and
+[Validation rules](#validation-rules). [Claude Code sessions](#claude-code-sessions) and
+[Remote sessions](#remote-sessions) describe features that are not in this release.
+
+Names such as `bs-3ip` are issue numbers and `ADR-011` is an entry in [`DECISIONS.md`](DECISIONS.md).
+They say where a rule came from; you do not need them to use the file.
+
+**For contributors:** `config/hosts.example.toml` is committed, so it must contain no real hostnames,
+usernames, or key paths. `config/hosts.toml` is gitignored.
 
 ## Global
+
+The `[global]` table and every key in it are optional. The values below are the defaults.
 
 ```toml
 [global]
@@ -15,8 +42,11 @@ backoff_seconds         = [5, 15, 30, 60, 300]   # holds at last value
 mounted_probe_interval_seconds = 60   # 1-300; ceiling for probing while Mounted; see ADR-011
 mounted_deep_probe_interval_seconds = 300   # 1-900; deep (SFTP-level) probe cadence while Mounted; see ADR-016
 suspend_unmount_timeout_seconds = 3   # 1-10; Windows allows ~2 s for PBT_APMSUSPEND; see below
-start_with_windows      = true
+start_with_windows      = true        # has no effect in this release; see below
 ```
+
+`start_with_windows` is read and written back, but nothing uses it yet. To start Bosun when you sign
+in, tick **Start with Windows** in the tray icon's menu. It is off until you do.
 
 `rclone_config_path` may contain `%VAR%` environment-variable tokens. They are kept
 literal in the bound config (so a config rewrite writes back what you wrote) and
@@ -30,7 +60,7 @@ expansion happens (bs-3ip).
 display_name  = "Prod Web"
 hostname      = "prod-web.example.internal"
 port          = 22
-user          = "barry"
+user          = "youruser"
 identity_file = "~/.ssh/id_ed25519"
 
   [hosts.prod-web.mount]
@@ -50,14 +80,15 @@ identity_file = "~/.ssh/id_ed25519"
   color_scheme = "Campbell"
 
   [hosts.prod-web.probe]
-  interval_seconds = 60                 # 0 = never poll (on-demand default)
-  deep_probe       = true               # verify SFTP before mounting
+  interval_seconds = 60                 # 0 = never poll while idle (usual for on-demand)
+  deep_probe       = true               # has no effect in this release; Bosun always verifies SFTP before mounting
 ```
 
 ### Required and optional fields
 
 A host with only the "required" rows below is valid. A missing required field is a parse error
-that names the field (`hosts.<key>.probe.deep_probe is required`) and rejects the whole config.
+that names the field (`hosts.<key>.probe.deep_probe is required`) and rejects the whole config. So
+is a required text field that is blank.
 
 | Table | Field | Required? | Default when absent |
 |---|---|---|---|
@@ -88,6 +119,10 @@ future change to one would change the meaning of files saved by an earlier Bosun
 
 ## Claude Code sessions
 
+> **Not in this release.** The setting is read and written back, but nothing acts on it: Bosun does
+> not track or restore Claude Code sessions. Leave the table out. This section describes the plan in
+> ADR-021.
+
 ```toml
 [claude_sessions]
 enabled = false   # restore Claude Code sessions after a reboot or a Terminal exit; ADR-021
@@ -96,6 +131,11 @@ enabled = false   # restore Claude Code sessions after a reboot or a Terminal ex
 Not per host: a Claude Code session is not tied to a configured SSH host.
 
 ## Remote sessions
+
+> **Not in this release.** Leave `enabled = false`, or leave the table out. If you turn it on with
+> valid settings, Bosun opens the local listener described below, but the listener offers no tools,
+> so nothing can be started or resumed through it. Bosun does not set up or run the Cloudflare
+> Tunnel. This section is for people working on the feature (ADR-024).
 
 ```toml
 [remote_sessions]
@@ -181,6 +221,7 @@ with no unknown keys, writes it back through the host editor's writer, and loads
 | `mount.vfs_cache_mode` | `writes` is the floor. Validated as an **allow-list** of `{writes, full}`, compared case-insensitively — anything else, including a typo or a differently-cased spelling of a rejected value (`Off`, `OFF`), is a validation error. Absent is not an error: it is defaulted to `writes` in the config layer (`ConfigParser`), so nothing downstream ever sees a null. |
 | `mount.network_mode` | Must be `true`. Present as a field for debugging only. An explicit `false` is a validation error. |
 | `mount.idle_unmount_seconds` | `0` = never (on-demand only). Negative is a validation error. Otherwise the drive unmounts this many seconds after the last **activity**, not after mounting: activity is a change in rclone's VFS counters (cache bytes or files, uploads running or queued, directory or file listings), sampled about once per `global.mounted_probe_interval_seconds`. It never unmounts while uploads are running, queued or have failed, or while the VFS cannot be read (the unmount is skipped and logged, and the clock restarts). **Known limit:** re-browsing cached folders and re-reading cached files are invisible to rclone and do not keep the drive up. See `ARCHITECTURE.md` §4 rule 7. |
+| `probe.deep_probe` | Required, but **has no effect in this release**. `true` or `false`, Bosun always checks that SFTP works before it mounts (Invariant I1), and keeps checking a mounted drive (see `global.mounted_deep_probe_interval_seconds`). |
 | `probe.interval_seconds` | Polling cadence **while the host is idle** (`Ready` / `Unreachable`). `0` means never poll while idle — the sensible default for on-demand hosts (ADR-008). It does **not** disable probing while the host is `Mounted`; see `mounted_probe_interval_seconds` and ADR-011. |
 | `global.mounted_probe_interval_seconds` | Upper bound on the probe interval for a host in `Mounted`. A mounted host is always probed: at `interval_seconds` when that is greater than zero and smaller than this value, otherwise at this value. Bounds worst-case unmount latency to `mounted_probe_interval_seconds × failures_before_unmount` (default 3 minutes). Range `1`-`300`, default `60` (bs-98hb). A mount that has gone bad stays up for this value times `failures_before_unmount` before it is unmounted (Invariant I2), so an unbounded value defeats I2 by waiting; 300 is five times the default and still bounds the wait at 50 minutes in the worst legal combination (300 × 10). An existing config with a larger value is refused at load from this version on (`mounted-probe-interval-too-large`); without a maximum, a large value would also reach a .NET timer, which rejects delays beyond about 49 days. |
 | `global.mounted_deep_probe_interval_seconds` | Independent, slower cadence at which a `Mounted` host is also DEEP-probed (`vfs/refresh` of the mount's own VFS root, over loopback HTTP to `rclone rcd`, so the read goes through the mount's own SSH connections — never by touching the drive letter itself; ADR-016's 2026-11-22 amendment). A shallow (TCP) probe only proves the host's port answers; it cannot detect a mount whose SSH channel died while the host stayed reachable (sleep/resume, a network blip shorter than `failures_before_unmount × mounted_probe_interval_seconds`). Deep-probe failures accumulate on their own counter (`ConsecutiveDeepProbeFailures`, kept structurally separate from the shallow probe's `ConsecutiveMountedFailures` — see ADR-016) and drain after a fixed 2 consecutive failures, deliberately fewer than `failures_before_unmount`: a dead mount confirmed by `vfs/refresh` is stronger evidence than a TCP timeout. A deep-probe success resets its own counter. Worst case from a mount's last good deep probe to the start of its drain is `2 × mounted_deep_probe_interval_seconds + 2 × probe_timeout_seconds`, because the next probe is scheduled only after the previous one returns and a failing probe can take the whole timeout: 610 s with the defaults (300 and 5), not 600. Range `1`-`900`, default `300` (bs-98hb): at 900 that worst case is 1860 s, about 31 minutes. An existing config with a larger value is refused at load from this version on (`mounted-deep-probe-interval-too-large`). |
@@ -192,7 +233,7 @@ with no unknown keys, writes it back through the host editor's writer, and loads
 | `global.suspend_unmount_timeout_seconds` | How long the suspend handler waits for the unmount-everything drain before handing control back to Windows, and the deadline for a forced unmount of any host draining at that moment (Invariant I8; ARCHITECTURE.md §3 and §4 rule 5). Range `1`-`10`, default `3` (`bs-ajh`; maximum bs-1jg). Microsoft documents that "the system allows approximately two seconds for an application to handle this notification" ([PBT_APMSUSPEND](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmsuspend)); `3` leaves one second of headroom over that figure. A larger value only blocks `SystemEvents`' single notification thread for longer than Windows will wait, delaying every other subscriber in the process. Whatever the drain did not finish is recovered on resume by re-derivation (ADR-017). |
 | `session.reconnect` | Wraps the ssh invocation in a `cmd.exe` loop (`FragmentProfileGenerator.WrapWithReconnectLoop`, bs-ew1, reshaped by bs-ghrz). Exit code 255 (the connection dropped) reconnects; **any other exit code ends the tab with that code**, 0 (the user typed `exit`) included. **Exit 9009**, `cmd.exe`'s "command not found" (here `ssh.exe` is not on `PATH`), prints `Bosun: ssh.exe was not found ...` and stops at once; it is at least 255, so the loop compares for equality rather than with `if errorlevel 255`, which would retry it forever. **Growing pause:** after each dropped connection the tab prints `Bosun: connection lost -- reconnecting in N s -- Ctrl+C to stop` and waits, 5 s first, doubling each time (5, 10, 20, 40), then tries again, so the network has about 75 s to come back after a drop or a resume. The wait is `ping -n N+1 127.0.0.1`, not `timeout`: `timeout.exe` needs a console for input and returns at once without one (checked: with stdin redirected it exits with "Input redirection is not supported" and no delay), `ping` does not need one, and Ctrl+C ends the wait and the loop (checked in a real console). **Give-up:** `MaxReconnectAttempts` = 5 quick failures in a row end the tab with `Bosun: giving up after 5 failed attempts in a row -- last exit code N`. **Reset:** a connection that lasted 60 s or longer (`ReconnectStableSeconds`) starts the count and the pause again from the beginning, so a tab that survives several separate drops is not ended by their total. The run time is measured with `!TIME!` (seconds since midnight, a day added if the clock wrapped): a run longer than 24 hours reads as shorter and counts as one quick failure, and a clock change during a run skews that one reading; neither does more than that. Ctrl+C reaches the loop only while it is waiting, because while ssh runs it sends Ctrl+C to the remote side. |
 | `session.tmux` | Strongly recommended. Reconnect gives a *new shell* otherwise — scrollback and working directory are lost. tmux makes reconnection resume the actual session. |
-| `claude_sessions.enabled` | `true` makes Bosun generate its Claude Code plugin, watch session records, and restore sessions lost to a reboot, shutdown, logoff, or Terminal exit (ADR-021). Absent, whether the field or the whole `[claude_sessions]` table, means `false`: turning it on leads to a plugin the user installs into their own Claude Code configuration, so it is never on by default. `HostConfigTomlWriter` must round-trip this table (ADR-019). |
+| `claude_sessions.enabled` | **Not in this release: nothing acts on it.** As planned, `true` makes Bosun generate its Claude Code plugin, watch session records, and restore sessions lost to a reboot, shutdown, logoff, or Terminal exit (ADR-021). Absent, whether the field or the whole `[claude_sessions]` table, means `false`: turning it on leads to a plugin the user installs into their own Claude Code configuration, so it is never on by default. `HostConfigTomlWriter` must round-trip this table (ADR-019). |
 
 ## Validation rules
 
@@ -208,8 +249,13 @@ violation reachable from a config file, not a code bug. Every numeric
 floor, unmount trigger), gets the same treatment: a range, in this table, with
 a validation rule enforcing it.
 
-Reject the whole config, keep the previous one, and surface the error if any of:
+Reject the whole config and surface the error if any of the following holds. On a reload, Bosun keeps
+the previous config. At startup there is none, so mounting stays off until the file is fixed and Bosun
+is restarted.
 
+- a missing or blank required field, a value of the wrong type, or a `mount.mode` other than
+  `persistent`, `on-demand` or `none`. These are found while the file is read (`ConfigParser`), before
+  the rules below
 - duplicate host key (see note below — this cannot reach `ConfigValidator`) or
   duplicate `display_name` (compared **case-insensitively**: `"Prod"` and
   `"prod"` collide, because `wt -p` resolution is undocumented on a tie and
