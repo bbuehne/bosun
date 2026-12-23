@@ -523,7 +523,7 @@ public sealed class StartupOrchestrator : IHostedService, IAsyncDisposable
             {
                 logger.LogInformation(
                     "No configuration found at {ConfigPath}; wrote a first-run template. Bosun will not " +
-                    "reach or mount anything until hosts are added and Bosun is restarted.", options.ConfigPath);
+                    "reach or mount anything until a host is added; no restart is needed.", options.ConfigPath);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

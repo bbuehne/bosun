@@ -24,13 +24,12 @@
         </TextBlock>
         <TextBlock TextWrapping="Wrap" Margin="0,0,0,8" Foreground="#555555" FontSize="11">
             Lowercase, no spaces — e.g. "mediaserver". This is an identifier, not a security key;
-            the private key is the Identity file field on the next screen.
+            the private key file is a field on the next screen.
         </TextBlock>
         <TextBox x:Name="KeyTextBox" TextChanged="OnKeyTextChanged" />
         <TextBlock TextWrapping="Wrap" Margin="0,6,0,0" Foreground="#555555" FontSize="11">
-            Bosun's Windows Terminal profile for this host runs "ssh &lt;this name&gt;", so it
-            should match a Host alias in ~/.ssh/config. The drive mount does not depend on that
-            file and will work either way — only the terminal profile needs it.
+            Bosun uses it to tell your hosts apart, in hosts.toml and in rclone. It cannot be
+            changed later; the display name, which is what you see, can.
         </TextBlock>
         <TextBlock x:Name="ErrorTextBlock" Foreground="#C0392B" FontSize="11" TextWrapping="Wrap"
                    Margin="0,4,0,0" Visibility="Collapsed" />
