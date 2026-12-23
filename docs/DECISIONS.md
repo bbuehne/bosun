@@ -2168,6 +2168,19 @@ an accurate explanation. Fixing them must not need a coding agent.**
    asked only after `core/version` answers) and `%TEMP%\Bosun\bootstrap-failures.log` if present.
    A failure to write the bundle, and a bundle written with collection problems, are shown through
    the dispatched, window-owned prompt (the bs-3hx pattern), never an inline `MessageBox`.
+   *Amended (bs-idzn; proposed engineering decision, for the maintainer to accept or change):* three things.
+   (1) `summary.txt` says in plain words which personal details remain in the bundle (host names and
+   addresses, user names, key file paths, mounted folders, drive letters, the `remote_sessions` identifiers,
+   the Windows user name in paths, log and event text) and what was removed, so a person can decide whether
+   to share the zip. The text is one table in `DiagnosticsPrivacyNotice`, and tests hold it to what the
+   collectors write. (2) After a new bundle is written, only the newest 5 are kept in `diagnostics\`: Bosun
+   deletes older ones whose whole name is one it writes (`bosun-diagnostics-yyyyMMdd-HHmmss[-n].zip`), as
+   plain files directly in that folder, never a link or a folder, never the new one; a file it cannot delete
+   is logged and skipped. Five is a fixed number, not a setting. (3) The redactor also covers Bearer tokens,
+   `CF-Access-*` header values and the `CF_Authorization` cookie, JWTs, URL user-info with or without a
+   password, and secret-named `name = value` and `"name": "value"` pairs, including inside TOML inline
+   tables. Every pattern has a match timeout and all but one cannot backtrack; a line that times out is
+   removed, not passed through.
 7. **Application shutdown is bounded.** Exit completes within a fixed bound even
    when the supervisor is wedged. If the loop has died, pending
    `EnqueueAndWait` callers are failed rather than left waiting forever.

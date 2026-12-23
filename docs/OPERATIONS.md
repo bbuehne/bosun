@@ -258,6 +258,15 @@ collection problems" and lists the first few; `summary.txt` lists them all. A se
 `unavailable` because the supervisor or rclone is down is the state being diagnosed, not a
 collection problem.
 
+**Before you share a bundle.** It is not anonymous. `summary.txt` has a **PRIVACY** section that lists, in
+plain words, which personal details are still in the zip (host names and addresses, user names, key file
+paths, mounted folders, drive letters, remote-session identifiers, your Windows user name in paths, log and
+event text) and what Bosun removed (passwords, tokens, private keys, Bearer and Cloudflare Access values,
+URL user names and passwords). Read it, and open the files it names if you are unsure. Bosun keeps the 5
+newest bundles in `%LOCALAPPDATA%\Bosun\diagnostics\` and deletes older ones each time it writes a new
+one; it deletes only files named like `bosun-diagnostics-<yyyyMMdd-HHmmss>.zip`. Copy a bundle somewhere
+else to keep it.
+
 ## Updating and uninstalling
 
 To update, and to remove Bosun, follow [*Update*](../README.md#update) and
@@ -1276,15 +1285,21 @@ Do **F4** at the end.
    (a mount marked `-- NOT among the logical drives` is a disagreement worth
    reporting); a `supervisor: running` line under `STARTUP`; either `COLLECTION
    PROBLEMS: none` or a list you can account for.
+   Near the end, a **PRIVACY** section lists what is still in the zip about you and what was
+   removed; it names the files each detail is in and says Bosun keeps the 5 newest bundles.
 4. Secrets: `Select-String -Path (Get-ChildItem $env:TEMP\bosun-diag -Recurse -File).FullName -Pattern 'RCLONE_RC_PASS|rc-pass|BEGIN OPENSSH PRIVATE KEY'`.
    **Expected:** no private key block; any `RCLONE_RC_*` or `rc-pass` occurrence is
    followed by `***`, never a value.
 5. `hosts.json` > `recentTransitions` is newest first and includes the transitions
    from your recent tests, with `from`, `to`, `trigger` and `drainCause`.
 6. Delete `$env:TEMP\bosun-diag` (it holds your logs).
+7. Old bundles: press **Copy diagnostics** until `%LOCALAPPDATA%\Bosun\diagnostics\` has held more
+   than 5 bundles (open the folder and count the `bosun-diagnostics-*.zip` files after each).
+   **Expected:** after the sixth, the oldest is gone and 5 remain, the newest being the one just
+   written; any other file you put in that folder is still there.
 
 The failure path (a write failure shown through the window-owned prompt, `bs-6bc`) is
-not provoked here. **PASS** when steps 1 to 5 match. **FAIL** otherwise.
+not provoked here. **PASS** when steps 1 to 5 and 7 match. **FAIL** otherwise.
 
 ### T15 — A wake with nobody at the machine is still a resume  *(ADR-026; bs-4gv; Invariant I8)*
 

@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Bosun.Health;
 using Bosun.Hosting;
 using Bosun.Rclone;
@@ -128,6 +129,10 @@ public sealed class DiagnosticsBundleBuilder : IDiagnosticsBundleBuilder
 {
     /// <summary>1000 Application Error, 1001 Windows Error Reporting, 1002 Application Hang.</summary>
     internal static readonly int[] EventIds = [1000, 1001, 1002];
+
+    /// <summary>How many bundles stay in the output directory (bs-idzn). Each one holds up to three days of
+    /// logs and names the user's hosts, so they are not left to pile up.</summary>
+    internal const int BundlesToKeep = 5;
 
     private static readonly string[] EventProgramMarkers = ["Bosun.exe", "rclone.exe"];
 
@@ -324,8 +329,84 @@ public sealed class DiagnosticsBundleBuilder : IDiagnosticsBundleBuilder
         }
 
         _logger?.LogInformation("Wrote diagnostics bundle {Path} ({Problems} collection problem(s))", finalPath, problems.Count);
+
+        // Only after the new bundle is safely in place, so a failed build never costs an old one.
+        PruneOldBundles(finalPath);
         return new DiagnosticsBundleResult(finalPath, problems);
     }
+
+    /// <summary>
+    /// Deletes the oldest bundles beyond <see cref="BundlesToKeep"/> (bs-idzn). Deliberately narrow: only
+    /// regular files, directly inside the output directory, whose whole name is one Bosun writes
+    /// (<see cref="WrittenBundleName"/>); never a link, a folder or anything below one, and never the bundle
+    /// just written. A file that cannot be deleted (open in a zip tool, say) is logged and skipped, and
+    /// pruning never fails the bundle.
+    /// </summary>
+    private void PruneOldBundles(string newBundlePath)
+    {
+        try
+        {
+            var directory = new DirectoryInfo(_options.OutputDirectory);
+            var newBundleFullPath = Path.GetFullPath(newBundlePath);
+            var older = new List<(DateTime Stamp, int Sequence, FileInfo File)>();
+            foreach (var entry in directory.EnumerateFileSystemInfos("bosun-diagnostics-*.zip", SearchOption.TopDirectoryOnly))
+            {
+                if (entry is not FileInfo file
+                    || (file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0
+                    || string.Equals(file.FullName, newBundleFullPath, StringComparison.OrdinalIgnoreCase)
+                    || !TryParseWrittenBundleName(file.Name, out var stamp, out var sequence))
+                {
+                    continue;
+                }
+
+                older.Add((stamp, sequence, file));
+            }
+
+            // The new bundle is one of the BundlesToKeep, so it leaves room for one fewer old one. Names
+            // order by time, then by the "-2" suffix a same-second bundle gets; file times can be reset
+            // by copying or unzipping and say nothing about when Bosun wrote it.
+            foreach (var (_, _, file) in older
+                .OrderByDescending(o => o.Stamp)
+                .ThenByDescending(o => o.Sequence)
+                .Skip(BundlesToKeep - 1))
+            {
+                try
+                {
+                    file.Delete();
+                    _logger?.LogInformation("Deleted old diagnostics bundle {Path}", file.FullName);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger?.LogWarning(ex, "Could not delete old diagnostics bundle {Path}; leaving it", file.FullName);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger?.LogWarning(ex, "Could not look for old diagnostics bundles in {Directory}; leaving them", _options.OutputDirectory);
+        }
+    }
+
+    /// <summary>The names <see cref="UniquePath"/> writes: <c>bosun-diagnostics-yyyyMMdd-HHmmss.zip</c>, or
+    /// the same with <c>-2</c>, <c>-3</c> ... before <c>.zip</c> when that second was taken.</summary>
+    private static bool TryParseWrittenBundleName(string name, out DateTime stamp, out int sequence)
+    {
+        stamp = default;
+        sequence = 1;
+        var match = WrittenBundleName.Match(name);
+        if (!match.Success
+            || !DateTime.TryParseExact(
+                match.Groups["stamp"].Value, "yyyyMMdd-HHmmss", CultureInfo.InvariantCulture, DateTimeStyles.None, out stamp))
+        {
+            return false;
+        }
+
+        return !match.Groups["n"].Success || int.TryParse(match.Groups["n"].Value, CultureInfo.InvariantCulture, out sequence);
+    }
+
+    private static readonly Regex WrittenBundleName = new(
+        @"^bosun-diagnostics-(?<stamp>[0-9]{8}-[0-9]{6})(?:-(?<n>[0-9]{1,6}))?\.zip$",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromSeconds(1));
 
     private string UniquePath(DateTimeOffset local)
     {
@@ -747,6 +828,7 @@ public sealed class DiagnosticsBundleBuilder : IDiagnosticsBundleBuilder
             ? "Bosun: version unavailable (see problems below)"
             : $"Bosun: {info.InformationalVersion} (assembly {info.AssemblyVersion}), pid {info.CurrentProcessId}");
         s.AppendLine($"rclone: {rclone.Version}");
+        s.AppendLine("Before you share this zip, read PRIVACY near the end of this file: it lists the personal details that are still in it.");
         s.AppendLine();
 
         // The issues come first: they are why the maintainer clicked the button.
@@ -888,8 +970,7 @@ public sealed class DiagnosticsBundleBuilder : IDiagnosticsBundleBuilder
         }
 
         s.AppendLine();
-        s.AppendLine("Redaction: the rc credential, --rc-user/--rc-pass values, RCLONE_RC_* values, secret-looking config values and private key blocks are replaced with ***.");
-        s.AppendLine("Environment variables are never collected.");
+        s.Append(DiagnosticsPrivacyNotice.Render(BundlesToKeep));
         s.AppendLine();
         s.AppendLine("FILES");
         foreach (var entry in entries.Order(StringComparer.Ordinal))
