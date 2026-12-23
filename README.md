@@ -18,8 +18,6 @@ supervised SFTP drive mounts.
 - **Supervised SFTP mounts** via rclone + WinFsp. Each host is independently
   configured as persistent (mounted whenever reachable), on-demand (mounted from
   the tray), or none.
-- **Session monitoring** — which hosts have live `ssh.exe` sessions, and their
-  connection state.
 - **Sleep and network awareness** — mounts are dropped before the machine
   suspends and re-established after it resumes, on whatever network it wakes up
   on. Sleeping overnight, or losing the network for a while, should leave nothing
