@@ -11,9 +11,10 @@ namespace Bosun.UI;
 /// <summary>
 /// Add/edit-one-host dialog (bs-ww9.8, ADR-019). Deliberately thin: every parsing, defaulting, and
 /// validation-mapping decision lives in <see cref="HostEditorController"/>, which is what
-/// <c>tests/Bosun.Tests/UI/HostEditor</c> exercises. This class only reads/writes named controls
-/// and is therefore left untested, per CLAUDE.md's XAML/layout carve-out and the rule that no
-/// default-suite test may construct a WPF <see cref="Window"/>.
+/// <c>tests/Bosun.Tests/UI/HostEditor</c> exercises. This class only reads/writes named controls.
+/// What the window itself is tested for is that a screen reader can name every control and that its
+/// colours are readable (bs-4shq, <c>tests/Bosun.Tests/UI/Accessibility</c>): those tests load it on a
+/// thread of their own and never show it.
 /// </summary>
 public partial class HostEditorWindow : Window
 {
@@ -65,7 +66,7 @@ public partial class HostEditorWindow : Window
             [HostFormFieldId.IdleUnmountSeconds] = (IdleUnmountSecondsTextBox, IdleUnmountSecondsError),
             [HostFormFieldId.TmuxSession] = (TmuxSessionTextBox, TmuxSessionError),
             [HostFormFieldId.ProbeIntervalSeconds] = (ProbeIntervalSecondsTextBox, ProbeIntervalSecondsError),
-            [HostFormFieldId.TabColor] = (TabColorTextBox, null),
+            [HostFormFieldId.TabColor] = (TabColorTextBox, TabColorError),
         };
 
         // Enum names are not UI text: bound directly, this showed "OnDemand" and left all three
@@ -108,10 +109,6 @@ public partial class HostEditorWindow : Window
 
         KeyTextBox.Text = model.Key;
         KeyTextBox.IsReadOnly = !model.IsNewHost;
-        if (!model.IsNewHost)
-        {
-            KeyTextBox.Background = SystemColors.ControlLightBrush;
-        }
 
         DisplayNameTextBox.Text = model.DisplayName;
         HostnameTextBox.Text = model.Hostname;
@@ -315,11 +312,15 @@ public partial class HostEditorWindow : Window
             {
                 target.ErrorBlock.Text = error.Message;
                 target.ErrorBlock.Visibility = Visibility.Visible;
+
+                // bs-4shq: the border turning red says nothing to a screen reader; the message does.
+                ScreenReaderAnnouncements.TextChanged(target.ErrorBlock);
             }
         }
 
         ErrorSummaryTextBlock.Text = generalError ?? "Save failed.";
         ErrorSummaryTextBlock.Visibility = Visibility.Visible;
+        ScreenReaderAnnouncements.TextChanged(ErrorSummaryTextBlock);
     }
 
     /// <summary>Keeps the swatch in step with whatever is typed, so an invalid hex is visible as a

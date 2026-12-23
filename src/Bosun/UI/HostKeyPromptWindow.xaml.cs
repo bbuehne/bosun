@@ -61,6 +61,10 @@ public partial class HostKeyPromptWindow : Window
         ContinueButton.IsEnabled = message is null && KeyTextBox.Text.Trim().Length > 0;
         ErrorTextBlock.Text = message ?? string.Empty;
         ErrorTextBlock.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+        if (message is not null)
+        {
+            ScreenReaderAnnouncements.TextChanged(ErrorTextBlock);
+        }
     }
 
     private void OnContinueClick(object sender, RoutedEventArgs e)

@@ -4,62 +4,109 @@
         Title="Host" Width="480" MinWidth="420" SizeToContent="Height" MinHeight="200"
         MaxHeight="820"
         WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip"
-        Icon="pack://application:,,,/Assets/bosun.ico">
+        Icon="pack://application:,,,/Bosun;component/Assets/bosun.ico">
     <Window.Resources>
-        <Style x:Key="FieldErrorStyle" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#C0392B" />
-            <Setter Property="FontSize" Value="11" />
-            <Setter Property="TextWrapping" Value="Wrap" />
-            <Setter Property="Margin" Value="0,2,0,0" />
-            <Setter Property="Visibility" Value="Collapsed" />
-        </Style>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/Bosun;component/UI/ContrastStyles.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- bs-4shq: the message under a field. LiveSetting makes a screen reader speak it when it
+                 appears (HostEditorWindow.ShowErrors raises the event); each field also carries the same
+                 text as its HelpText, so the message is tied to the field it is about. -->
+            <Style x:Key="FieldErrorStyle" TargetType="TextBlock" BasedOn="{StaticResource ErrorTextStyle}">
+                <Setter Property="FontSize" Value="11" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+                <Setter Property="Margin" Value="0,2,0,0" />
+                <Setter Property="Visibility" Value="Collapsed" />
+                <Setter Property="AutomationProperties.LiveSetting" Value="Assertive" />
+            </Style>
+
+            <!-- The sentence shown for a choice is also its name for a screen reader (the items are records,
+                 whose own text would be the type's name). -->
+            <Style x:Key="ChoiceItemStyle" TargetType="ComboBoxItem">
+                <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
+            </Style>
+
+            <!-- A key that cannot be changed is shown tinted. The tint and its text colour travel together,
+                 and a high-contrast theme keeps its own colours. -->
+            <Style x:Key="KeyTextBoxStyle" TargetType="TextBox">
+                <Style.Triggers>
+                    <MultiDataTrigger>
+                        <MultiDataTrigger.Conditions>
+                            <Condition Binding="{Binding RelativeSource={RelativeSource Self}, Path=IsReadOnly}" Value="True" />
+                            <Condition Binding="{Binding Path=(SystemParameters.HighContrast)}" Value="False" />
+                        </MultiDataTrigger.Conditions>
+                        <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.ControlLightBrushKey}}" />
+                        <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.ControlTextBrushKey}}" />
+                    </MultiDataTrigger>
+                </Style.Triggers>
+            </Style>
+        </ResourceDictionary>
     </Window.Resources>
     <!--
         bs-ww9.8 / ADR-019: add/edit one host. Chrome only: every field's parsing, defaulting,
         the I6/I7 floors, and the dependent-field enable rules live in HostEditorController, which
-        is unit-tested without this window (CLAUDE.md: no default-suite test constructs a WPF
-        Window). This file wires named controls to that controller and does no logic of its own
-        beyond enabling/disabling controls, which is why it is left untested per the XAML/layout
-        carve-out.
+        is unit-tested without this window. This file wires named controls to that controller and
+        does no logic of its own beyond enabling/disabling controls.
+
+        bs-4shq: every field is named for a screen reader by the visible words above it
+        (AutomationProperties.LabeledBy), not by a second copy of them, and carries its error text as
+        HelpText. tests/Bosun.Tests/UI/Accessibility fails if a control is added without a name.
     -->
     <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="4">
         <StackPanel Margin="16">
 
             <TextBlock x:Name="ErrorSummaryTextBlock"
-                       Foreground="#C0392B" TextWrapping="Wrap" Margin="0,0,0,12"
+                       Style="{StaticResource ErrorTextStyle}"
+                       AutomationProperties.LiveSetting="Assertive"
+                       TextWrapping="Wrap" Margin="0,0,0,12"
                        Visibility="Collapsed" />
 
             <TextBlock Text="Connection" FontWeight="Bold" Margin="0,0,0,4" />
 
-            <TextBlock Text="Short name"
-                       TextWrapping="Wrap" Foreground="Gray" Margin="0,0,0,2" FontSize="11" />
-            <TextBox x:Name="KeyTextBox" Margin="0,0,0,2" />
+            <TextBlock x:Name="KeyLabel" Text="Short name" Style="{StaticResource HintTextStyle}"
+                       TextWrapping="Wrap" Margin="0,0,0,2" FontSize="11" />
+            <TextBox x:Name="KeyTextBox" Margin="0,0,0,2" Style="{StaticResource KeyTextBoxStyle}"
+                     AutomationProperties.LabeledBy="{Binding ElementName=KeyLabel}"
+                     AutomationProperties.HelpText="{Binding Text, ElementName=KeyError}" />
             <TextBlock x:Name="KeyError" Style="{StaticResource FieldErrorStyle}" />
 
-            <TextBlock Text="Display name (shown in Bosun and as the Terminal profile name)" Margin="0,8,0,2" />
-            <TextBox x:Name="DisplayNameTextBox" />
+            <TextBlock x:Name="DisplayNameLabel" Text="Display name (shown in Bosun and as the Terminal profile name)" Margin="0,8,0,2" />
+            <TextBox x:Name="DisplayNameTextBox"
+                     AutomationProperties.LabeledBy="{Binding ElementName=DisplayNameLabel}"
+                     AutomationProperties.HelpText="{Binding Text, ElementName=DisplayNameError}" />
             <TextBlock x:Name="DisplayNameError" Style="{StaticResource FieldErrorStyle}" />
 
-            <TextBlock Text="Hostname or IP address" Margin="0,8,0,2" />
-            <TextBox x:Name="HostnameTextBox" />
+            <TextBlock x:Name="HostnameLabel" Text="Hostname or IP address" Margin="0,8,0,2" />
+            <TextBox x:Name="HostnameTextBox"
+                     AutomationProperties.LabeledBy="{Binding ElementName=HostnameLabel}"
+                     AutomationProperties.HelpText="{Binding Text, ElementName=HostnameError}" />
             <TextBlock x:Name="HostnameError" Style="{StaticResource FieldErrorStyle}" />
 
-            <TextBlock Text="Port" Margin="0,8,0,2" />
-            <TextBox x:Name="PortTextBox" />
+            <TextBlock x:Name="PortLabel" Text="Port" Margin="0,8,0,2" />
+            <TextBox x:Name="PortTextBox"
+                     AutomationProperties.LabeledBy="{Binding ElementName=PortLabel}"
+                     AutomationProperties.HelpText="{Binding Text, ElementName=PortError}" />
             <TextBlock x:Name="PortError" Style="{StaticResource FieldErrorStyle}" />
 
-            <TextBlock Text="Username on that host" Margin="0,8,0,2" />
-            <TextBox x:Name="UserTextBox" />
+            <TextBlock x:Name="UserLabel" Text="Username on that host" Margin="0,8,0,2" />
+            <TextBox x:Name="UserTextBox"
+                     AutomationProperties.LabeledBy="{Binding ElementName=UserLabel}"
+                     AutomationProperties.HelpText="{Binding Text, ElementName=UserError}" />
             <TextBlock x:Name="UserError" Style="{StaticResource FieldErrorStyle}" />
 
-            <TextBlock Text="Private key file (an OpenSSH key that already exists)" Margin="0,8,0,2" />
+            <TextBlock x:Name="IdentityFileLabel" Text="Private key file (an OpenSSH key that already exists)" Margin="0,8,0,2" />
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="IdentityFileTextBox" Grid.Column="0" />
-                <Button x:Name="BrowseIdentityFileButton" Grid.Column="1" Content="Browse..." Margin="6,0,0,0" Click="OnBrowseIdentityFileClick" />
+                <TextBox x:Name="IdentityFileTextBox" Grid.Column="0"
+                         AutomationProperties.LabeledBy="{Binding ElementName=IdentityFileLabel}"
+                         AutomationProperties.HelpText="{Binding Text, ElementName=IdentityFileError}" />
+                <Button x:Name="BrowseIdentityFileButton" Grid.Column="1" Content="Browse..." Margin="6,0,0,0" Click="OnBrowseIdentityFileClick"
+                        AutomationProperties.Name="Browse for the private key file" />
             </Grid>
             <TextBlock x:Name="IdentityFileError" Style="{StaticResource FieldErrorStyle}" />
             <!-- bs-ww9.9 / ADR-019: only shown when this form was opened from "Import from
@@ -67,41 +114,53 @@
                  expect it to do, so it is said plainly right next to the field it affects rather
                  than leaving the field mysteriously blank. -->
             <TextBlock x:Name="ImportNoticeTextBlock"
-                       Foreground="#8A6D00" Background="#FFF6DC" TextWrapping="Wrap"
+                       Style="{StaticResource NoticeBoxStyle}" TextWrapping="Wrap"
                        Padding="6" Margin="0,4,0,0" Visibility="Collapsed" />
 
             <Separator Margin="0,16,0,8" />
             <TextBlock Text="Mount" FontWeight="Bold" Margin="0,0,0,4" />
 
-            <TextBlock Text="When to mount" Margin="0,4,0,2" />
-            <ComboBox x:Name="ModeComboBox" SelectionChanged="OnModeSelectionChanged" />
+            <TextBlock x:Name="ModeLabel" Text="When to mount" Margin="0,4,0,2" />
+            <ComboBox x:Name="ModeComboBox" SelectionChanged="OnModeSelectionChanged"
+                      AutomationProperties.LabeledBy="{Binding ElementName=ModeLabel}"
+                      ItemContainerStyle="{StaticResource ChoiceItemStyle}" />
 
             <StackPanel x:Name="MountDetailPanel">
-                <TextBlock Text="Drive letter (D: to Z:)" Margin="0,8,0,2" />
-                <ComboBox x:Name="DriveComboBox" DisplayMemberPath="Label">
+                <TextBlock x:Name="DriveLabel" Text="Drive letter (D: to Z:)" Margin="0,8,0,2" />
+                <ComboBox x:Name="DriveComboBox" DisplayMemberPath="Label"
+                          AutomationProperties.LabeledBy="{Binding ElementName=DriveLabel}"
+                          AutomationProperties.HelpText="{Binding Text, ElementName=DriveError}">
                     <ComboBox.ItemContainerStyle>
                         <Style TargetType="ComboBoxItem">
                             <!-- Taken letters are shown but not selectable: hiding them makes a
                                  missing letter look like a bug, and the label says who has it. -->
                             <Setter Property="IsEnabled" Value="{Binding IsAvailable}" />
+                            <Setter Property="AutomationProperties.Name" Value="{Binding Label}" />
                         </Style>
                     </ComboBox.ItemContainerStyle>
                 </ComboBox>
                 <TextBlock x:Name="DriveError" Style="{StaticResource FieldErrorStyle}" />
 
-                <TextBlock Text="Folder on the host to mount (e.g. /home/you)" Margin="0,8,0,2" />
-                <TextBox x:Name="RemotePathTextBox" />
+                <TextBlock x:Name="RemotePathLabel" Text="Folder on the host to mount (e.g. /home/you)" Margin="0,8,0,2" />
+                <TextBox x:Name="RemotePathTextBox"
+                         AutomationProperties.LabeledBy="{Binding ElementName=RemotePathLabel}"
+                         AutomationProperties.HelpText="{Binding Text, ElementName=RemotePathError}" />
                 <TextBlock x:Name="RemotePathError" Style="{StaticResource FieldErrorStyle}" />
 
-                <TextBlock Text="Write caching" Margin="0,8,0,2" />
-                <ComboBox x:Name="VfsCacheModeComboBox" />
+                <TextBlock x:Name="VfsCacheModeLabel" Text="Write caching" Margin="0,8,0,2" />
+                <ComboBox x:Name="VfsCacheModeComboBox"
+                          ItemContainerStyle="{StaticResource ChoiceItemStyle}"
+                          AutomationProperties.LabeledBy="{Binding ElementName=VfsCacheModeLabel}"
+                          AutomationProperties.HelpText="{Binding Text, ElementName=VfsCacheModeError}" />
                 <TextBlock x:Name="VfsCacheModeError" Style="{StaticResource FieldErrorStyle}" />
 
                 <TextBlock Text="Mounted as a network drive (always — Windows mishandles SFTP shown as a local disk)"
-                           Margin="0,8,0,2" Foreground="Gray" FontSize="11" TextWrapping="Wrap" />
+                           Margin="0,8,0,2" Style="{StaticResource HintTextStyle}" FontSize="11" TextWrapping="Wrap" />
 
-                <TextBlock Text="Unmount after idle, in seconds (0 = never; on-demand hosts only)" Margin="0,8,0,2" />
-                <TextBox x:Name="IdleUnmountSecondsTextBox" />
+                <TextBlock x:Name="IdleUnmountSecondsLabel" Text="Unmount after idle, in seconds (0 = never; on-demand hosts only)" Margin="0,8,0,2" />
+                <TextBox x:Name="IdleUnmountSecondsTextBox"
+                         AutomationProperties.LabeledBy="{Binding ElementName=IdleUnmountSecondsLabel}"
+                         AutomationProperties.HelpText="{Binding Text, ElementName=IdleUnmountSecondsError}" />
                 <TextBlock x:Name="IdleUnmountSecondsError" Style="{StaticResource FieldErrorStyle}" />
             </StackPanel>
 
@@ -113,13 +172,18 @@
             <CheckBox x:Name="TmuxCheckBox" Content="Attach to tmux" Margin="0,4,0,0" Checked="OnTmuxCheckedChanged" Unchecked="OnTmuxCheckedChanged" />
 
             <StackPanel x:Name="TmuxSessionPanel">
-                <TextBlock Text="Tmux session name" Margin="0,8,0,2" />
-                <TextBox x:Name="TmuxSessionTextBox" />
+                <TextBlock x:Name="TmuxSessionLabel" Text="Tmux session name" Margin="0,8,0,2" />
+                <TextBox x:Name="TmuxSessionTextBox"
+                         AutomationProperties.LabeledBy="{Binding ElementName=TmuxSessionLabel}"
+                         AutomationProperties.HelpText="{Binding Text, ElementName=TmuxSessionError}" />
                 <TextBlock x:Name="TmuxSessionError" Style="{StaticResource FieldErrorStyle}" />
             </StackPanel>
 
-            <TextBlock Text="Terminal tab color (pick one, or type any #RRGGBB)" Margin="0,8,0,2" />
-            <ItemsControl x:Name="TabColorPaletteItems" Margin="0,0,0,6">
+            <TextBlock x:Name="TabColorLabel" Text="Terminal tab color (pick one, or type any #RRGGBB)" Margin="0,8,0,2" />
+            <!-- Each swatch is a button named for its colour ("Forest", "Teal"...): the colour alone says
+                 nothing to a screen reader, and the tooltip is not read as a name. -->
+            <ItemsControl x:Name="TabColorPaletteItems" Margin="0,0,0,6"
+                          AutomationProperties.Name="Terminal tab color choices">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
                 </ItemsControl.ItemsPanel>
@@ -127,6 +191,7 @@
                     <DataTemplate>
                         <Button Width="26" Height="26" Margin="0,0,4,4" Padding="0"
                                 Background="{Binding Swatch}" ToolTip="{Binding Name}"
+                                AutomationProperties.Name="{Binding Name}"
                                 Tag="{Binding Hex}" Click="OnPaletteSwatchClick" />
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
@@ -136,20 +201,28 @@
                     <ColumnDefinition Width="28" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
+                <!-- Shows the typed colour; the text box beside it says the same in words. A Border has no
+                     automation peer, so it is not in the screen reader's tree. -->
                 <Border x:Name="TabColorSwatch" Grid.Column="0" Width="20" Height="20"
                         BorderBrush="#888888" BorderThickness="1" Margin="0,0,8,0"
                         HorizontalAlignment="Left" VerticalAlignment="Center" />
-                <TextBox x:Name="TabColorTextBox" Grid.Column="1" TextChanged="OnTabColorTextChanged" />
+                <TextBox x:Name="TabColorTextBox" Grid.Column="1" TextChanged="OnTabColorTextChanged"
+                         AutomationProperties.LabeledBy="{Binding ElementName=TabColorLabel}"
+                         AutomationProperties.HelpText="{Binding Text, ElementName=TabColorError}" />
             </Grid>
+            <TextBlock x:Name="TabColorError" Style="{StaticResource FieldErrorStyle}" />
 
-            <TextBlock Text="Terminal color scheme" Margin="0,8,0,2" />
-            <ComboBox x:Name="ColorSchemeComboBox" IsEditable="True" />
+            <TextBlock x:Name="ColorSchemeLabel" Text="Terminal color scheme" Margin="0,8,0,2" />
+            <ComboBox x:Name="ColorSchemeComboBox" IsEditable="True"
+                      AutomationProperties.LabeledBy="{Binding ElementName=ColorSchemeLabel}" />
 
             <Separator Margin="0,16,0,8" />
             <TextBlock Text="Health checks" FontWeight="Bold" Margin="0,0,0,4" />
 
-            <TextBlock Text="Check the host every N seconds while unmounted (0 = only when you ask)" Margin="0,4,0,2" />
-            <TextBox x:Name="ProbeIntervalSecondsTextBox" />
+            <TextBlock x:Name="ProbeIntervalSecondsLabel" Text="Check the host every N seconds while unmounted (0 = only when you ask)" Margin="0,4,0,2" />
+            <TextBox x:Name="ProbeIntervalSecondsTextBox"
+                     AutomationProperties.LabeledBy="{Binding ElementName=ProbeIntervalSecondsLabel}"
+                     AutomationProperties.HelpText="{Binding Text, ElementName=ProbeIntervalSecondsError}" />
             <TextBlock x:Name="ProbeIntervalSecondsError" Style="{StaticResource FieldErrorStyle}" />
 
             <CheckBox x:Name="DeepProbeCheckBox" Content="Verify SFTP really works, not just that the host answers" Margin="0,8,0,0" />

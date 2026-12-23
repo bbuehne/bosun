@@ -3,7 +3,14 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Import hosts" Width="760" Height="500" MinWidth="560" MinHeight="380"
         WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip"
-        Icon="pack://application:,,,/Assets/bosun.ico">
+        Icon="pack://application:,,,/Bosun;component/Assets/bosun.ico">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/Bosun;component/UI/ContrastStyles.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
     <!--
         bs-coy8.3 / ADR-019: pick a connection saved by another tool and carry it into the ordinary
         new-host form. Chrome only: which source is read from where, which rows can be picked, what runs
@@ -11,6 +18,11 @@
         ImportHostsController and ImportTexts, which tests/Bosun.Tests/UI/HostEditor covers without a
         Window. This window shows a busy state while it reads, blocks a second action while one runs,
         cancels the read when it is closed, and never touches itself once it is closed.
+
+        bs-4shq: the controls are named for a screen reader by the words beside them; each row is named
+        by ImportEntry.AccessibleName (the reason a row cannot be picked is in it); the status line is a
+        live region, so a read finishing or failing is spoken. tests/Bosun.Tests/UI/Accessibility fails if
+        a control is added without a name.
     -->
     <Grid Margin="16">
         <Grid.RowDefinitions>
@@ -30,23 +42,33 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <TextBlock Grid.Column="0" Text="Import from:" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <TextBlock x:Name="SourceLabel" Grid.Column="0" Text="Import from:" VerticalAlignment="Center" Margin="0,0,8,0" />
             <ComboBox x:Name="SourceComboBox" Grid.Column="1" DisplayMemberPath="Name"
-                      SelectionChanged="OnSourceSelectionChanged" />
+                      AutomationProperties.LabeledBy="{Binding ElementName=SourceLabel}"
+                      SelectionChanged="OnSourceSelectionChanged">
+                <ComboBox.ItemContainerStyle>
+                    <!-- The source's name is also its name for a screen reader (the items are records). -->
+                    <Style TargetType="ComboBoxItem">
+                        <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                    </Style>
+                </ComboBox.ItemContainerStyle>
+            </ComboBox>
             <Button x:Name="ChooseFileButton" Grid.Column="2" Content="Choose file..." Margin="8,0,0,0" Padding="10,2"
                     Visibility="Collapsed" Click="OnChooseFileClick" />
         </Grid>
 
-        <TextBlock x:Name="IntroTextBlock" Grid.Row="1" TextWrapping="Wrap" Foreground="#555555" Margin="0,8,0,0" />
-        <TextBlock x:Name="SshNoteTextBlock" Grid.Row="2" TextWrapping="Wrap" Foreground="#555555" FontSize="11"
+        <TextBlock x:Name="IntroTextBlock" Grid.Row="1" TextWrapping="Wrap" Style="{StaticResource HintTextStyle}" Margin="0,8,0,0" />
+        <TextBlock x:Name="SshNoteTextBlock" Grid.Row="2" TextWrapping="Wrap" Style="{StaticResource HintTextStyle}" FontSize="11"
                    Margin="0,4,0,0" Visibility="Collapsed" />
 
         <StackPanel Grid.Row="3" Margin="0,10,0,6">
-            <TextBlock x:Name="StatusTextBlock" TextWrapping="Wrap" />
-            <ProgressBar x:Name="BusyBar" IsIndeterminate="True" Height="4" Margin="0,4,0,0" Visibility="Collapsed" />
+            <TextBlock x:Name="StatusTextBlock" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+            <ProgressBar x:Name="BusyBar" IsIndeterminate="True" Height="4" Margin="0,4,0,0" Visibility="Collapsed"
+                         AutomationProperties.LabeledBy="{Binding ElementName=StatusTextBlock}" />
         </StackPanel>
 
         <ListView x:Name="EntriesListView" Grid.Row="4" SelectionMode="Single"
+                  AutomationProperties.Name="Connections found"
                   SelectionChanged="OnEntrySelectionChanged"
                   ScrollViewer.HorizontalScrollBarVisibility="Disabled">
             <ListView.ItemContainerStyle>
@@ -56,6 +78,7 @@
                     <Setter Property="ToolTip" Value="{Binding Note}" />
                     <!-- A greyed-out row is the one whose reason matters most. -->
                     <Setter Property="ToolTipService.ShowOnDisabled" Value="True" />
+                    <Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}" />
                 </Style>
             </ListView.ItemContainerStyle>
             <ListView.View>
@@ -75,7 +98,7 @@
             </ListView.View>
         </ListView>
 
-        <TextBlock x:Name="NoticesTextBlock" Grid.Row="5" TextWrapping="Wrap" Foreground="#8A6D00" FontSize="11"
+        <TextBlock x:Name="NoticesTextBlock" Grid.Row="5" TextWrapping="Wrap" Style="{StaticResource NoticeTextStyle}" FontSize="11"
                    Margin="0,6,0,0" Visibility="Collapsed" />
 
         <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">

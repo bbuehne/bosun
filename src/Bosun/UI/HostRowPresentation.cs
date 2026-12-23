@@ -59,6 +59,13 @@ public sealed record HostRowPresentation
     /// <summary>The State column's full cell text: the glyph, then <see cref="StateLabel"/>.</summary>
     public string StateDisplay => $"{Glyph} {StateLabel}";
 
+    /// <summary>What a screen reader says for the row (bs-4shq): the host, the State column's word, then the
+    /// causal sentence, e.g. "Mercury, Parked. P: is parked at your request". The grid has no text of its own
+    /// for the row as a whole, and the type's name is not an answer.</summary>
+    public string AccessibleName => string.IsNullOrWhiteSpace(StatusText)
+        ? $"{DisplayName}, {StateLabel}"
+        : $"{DisplayName}, {StateLabel}. {StatusText}";
+
     /// <summary>The tray menu item's header, e.g. "Mercury — parked" or "Mercury — mounted (P:)".</summary>
     public required string TrayHeader { get; init; }
 

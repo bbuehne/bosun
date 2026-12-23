@@ -3,7 +3,14 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="New host — name it" Width="440" SizeToContent="Height"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize"
-        Icon="pack://application:,,,/Assets/bosun.ico">
+        Icon="pack://application:,,,/Bosun;component/Assets/bosun.ico">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/Bosun;component/UI/ContrastStyles.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
     <!--
         bs-ww9.8 / ADR-019: the first step of "Add Host": the key must exist before
         NewHostDefaults.Create can run (it picks the first free drive letter and needs a key to
@@ -19,20 +26,23 @@
         into a UI where it reads as something else entirely, and it was read as a security key on
         first use. The MODEL still calls it Key, which is right for TOML; only the label changes.
     -->
-        <TextBlock TextWrapping="Wrap" Margin="0,0,0,4" FontWeight="Bold">
+        <TextBlock x:Name="KeyLabel" TextWrapping="Wrap" Margin="0,0,0,4" FontWeight="Bold">
             Short name for this host
         </TextBlock>
-        <TextBlock TextWrapping="Wrap" Margin="0,0,0,8" Foreground="#555555" FontSize="11">
+        <TextBlock TextWrapping="Wrap" Margin="0,0,0,8" Style="{StaticResource HintTextStyle}" FontSize="11">
             Lowercase, no spaces — e.g. "mediaserver". This is an identifier, not a security key;
             the private key is the Identity file field on the next screen.
         </TextBlock>
-        <TextBox x:Name="KeyTextBox" TextChanged="OnKeyTextChanged" />
-        <TextBlock TextWrapping="Wrap" Margin="0,6,0,0" Foreground="#555555" FontSize="11">
+        <TextBox x:Name="KeyTextBox" TextChanged="OnKeyTextChanged"
+                 AutomationProperties.LabeledBy="{Binding ElementName=KeyLabel}"
+                 AutomationProperties.HelpText="{Binding Text, ElementName=ErrorTextBlock}" />
+        <TextBlock TextWrapping="Wrap" Margin="0,6,0,0" Style="{StaticResource HintTextStyle}" FontSize="11">
             Bosun's Windows Terminal profile for this host runs "ssh &lt;this name&gt;", so it
             should match a Host alias in ~/.ssh/config. The drive mount does not depend on that
             file and will work either way — only the terminal profile needs it.
         </TextBlock>
-        <TextBlock x:Name="ErrorTextBlock" Foreground="#C0392B" FontSize="11" TextWrapping="Wrap"
+        <TextBlock x:Name="ErrorTextBlock" Style="{StaticResource ErrorTextStyle}" FontSize="11" TextWrapping="Wrap"
+                   AutomationProperties.LiveSetting="Assertive"
                    Margin="0,4,0,0" Visibility="Collapsed" />
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
             <Button x:Name="CancelButton" Content="Cancel" Width="90" Margin="0,0,8,0" Click="OnCancelClick" IsCancel="True" />

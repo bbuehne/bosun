@@ -84,7 +84,7 @@ public partial class ImportWindow : Window
                 _chosenFile = _filePicker.PickFile(option.FileTitle!, option.FileFilter!);
                 if (_chosenFile is null)
                 {
-                    StatusTextBlock.Text = ImportTexts.ChooseBitviseFirst;
+                    SetStatus(ImportTexts.ChooseBitviseFirst);
                     return;
                 }
             }
@@ -176,7 +176,7 @@ public partial class ImportWindow : Window
 
                 if (!outcome.Succeeded)
                 {
-                    StatusTextBlock.Text = outcome.Failure ?? ImportTexts.NotPickable;
+                    SetStatus(outcome.Failure ?? ImportTexts.NotPickable);
                     return;
                 }
 
@@ -208,10 +208,17 @@ public partial class ImportWindow : Window
     private void ShowEntries(IReadOnlyList<ImportEntry> entries, IReadOnlyList<string> notices, string message)
     {
         EntriesListView.ItemsSource = entries;
-        StatusTextBlock.Text = message.Length > 0 ? message : ImportTexts.ChooseSource;
+        SetStatus(message.Length > 0 ? message : ImportTexts.ChooseSource);
         NoticesTextBlock.Text = string.Join(Environment.NewLine, notices);
         NoticesTextBlock.Visibility = notices.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateImportButton();
+    }
+
+    // The status line is a live region (bs-4shq): a read that finishes or fails is spoken, not only drawn.
+    private void SetStatus(string text)
+    {
+        StatusTextBlock.Text = text;
+        ScreenReaderAnnouncements.TextChanged(StatusTextBlock);
     }
 
     private void SetBusy(bool busy, string? message)
@@ -223,7 +230,7 @@ public partial class ImportWindow : Window
         EntriesListView.IsEnabled = !busy;
         if (message is not null)
         {
-            StatusTextBlock.Text = message;
+            SetStatus(message);
         }
 
         UpdateImportButton();
@@ -241,7 +248,7 @@ public partial class ImportWindow : Window
         }
 
         SetBusy(false, null);
-        StatusTextBlock.Text = "Something went wrong, and nothing was imported or saved. The log has the details.";
+        SetStatus("Something went wrong, and nothing was imported or saved. The log has the details.");
     }
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
