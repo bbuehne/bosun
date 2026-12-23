@@ -189,6 +189,15 @@ Mark such a test with `[Trait(TestCategories.Category, TestCategories.Integratio
 > `--filter "Category=Integration"` yields `(Category!=Integration)&(Category=Integration)` and
 > silently matches nothing — it looks like a clean run. Use `--settings` as shown above.
 
+## Updating your own copy from a checkout
+
+`scripts/update-local.ps1` (PowerShell 7.6 or later, not as administrator) builds the checkout and
+replaces `publish\Bosun.exe`. It builds and checks your `hosts.toml` with the new build's own rules
+while the current Bosun keeps running, then waits for you to choose Exit from the tray, installs,
+starts Bosun, and checks that each persistent drive comes back. It never stops Bosun itself and never
+writes `hosts.toml`. The old build is kept as `publish\Bosun.exe.previous`. `-CheckOnly` stops after
+the checks.
+
 ## Releasing
 
 A release is a `v*` tag on a commit that is already on `main`. Pushing the tag runs
@@ -200,6 +209,9 @@ A release is a `v*` tag on a commit that is already on `main`. Pushing the tag r
 3. publishes `Bosun.exe` (the publish shape lives in `src/Bosun/Bosun.csproj`);
 4. attaches `Bosun.exe` and `Bosun.exe.sha256` to the GitHub release. Check a download with
    `sha256sum --check Bosun.exe.sha256`, or compare `(Get-FileHash Bosun.exe).Hash` with the file.
+
+The exe's version is the tag without its `v`; the workflow refuses a tag that is not `v1.2.3` or
+`v1.2.3-suffix`. Any other build says `0.0.0-local` plus the commit.
 
 To re-run a release for an existing tag, use *Run workflow* and pick the **tag**, not a branch.
 
